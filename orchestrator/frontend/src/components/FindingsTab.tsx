@@ -255,7 +255,8 @@ import { findingToMarkdown, pocBody } from "../lib/findingMarkdown";
 import { FindingRemediation } from "./FindingRemediation";
 import { RecordBody, RecordCopyButton, RecordCopyLinkButton, RecordTabs, RecordView, useResultsScrollMemory } from "./record/RecordView";
 import { FindingRecordHeader } from "./FindingRecordHeader";
-import { AWAITING_VERIFICATION, operatorAuthorityIntelRef, operatorAuthorityLabel, operatorAuthorityOf, operatorAuthoritySentence } from "../lib/findingWorkflow";
+import { compareSeverity, SEVERITY_ORDER } from "./ui/SeverityTag";
+import { AWAITING_VERIFICATION, RETIRED_WORKFLOWS, operatorAuthorityIntelRef, operatorAuthorityLabel, operatorAuthorityOf, operatorAuthoritySentence } from "../lib/findingWorkflow";
 import { listNavigation } from "./record/recordNavigation";
 
 // ── Types & helpers ───────────────────────────────────────────────────
@@ -295,11 +296,6 @@ export type RuntimeProofSlotFinding = {
   verification_status: string;
   next_test?: ProofNextTest | null;
 };
-
-const SEVERITY_ORDER = ["critical", "high", "medium", "low", "info"] as const;
-const SEV_RANK: Record<string, number> = Object.fromEntries(
-  SEVERITY_ORDER.map((s, i) => [s, i]),
-);
 
 const KNOWN_DETAIL_KEYS = new Set<string>([
   "discovered_by",
@@ -406,16 +402,8 @@ function SourceSnapshotPill({ status, size = "md" }: { status: string; size?: "s
   return <StatusPill domain="finding-source-snapshot" value={status} size={size} />;
 }
 
-/** Workflow states outside the current findings (the summary's finding_count, the rail, Overview). */
-export const RETIRED_WORKFLOWS: ReadonlySet<string> = new Set(["merged", "false_positive"]);
-
 function plural(count: number, one: string, many = `${one}s`): string {
   return `${count.toLocaleString("en-US")} ${count === 1 ? one : many}`;
-}
-
-/** Severity order (critical first); unknown severities sort last. */
-export function compareSeverity(a: string, b: string): number {
-  return (SEV_RANK[a] ?? 99) - (SEV_RANK[b] ?? 99);
 }
 
 function compareSeverityThenTitle(a: Derived, b: Derived): number {
@@ -599,6 +587,7 @@ export type Derived = {
   merged_into_slug?: string | null;
   notes?: string;
   evidence_ref?: string;
+  source_repository_name?: string | null;
   code_snapshot_status?: "current" | "stale" | "unbound" | "not_applicable";
   verification_audit?: AssessmentVerificationAudit;
   // derived
@@ -1111,6 +1100,7 @@ export function FindingsTab({
         merged_into_slug: isDetail(f) ? f.merged_into_slug ?? null : undefined,
         notes: isDetail(f) ? f.notes : undefined,
         evidence_ref: isDetail(f) ? f.evidence_ref : undefined,
+        source_repository_name: isDetail(f) ? f.source_repository_name : undefined,
         code_snapshot_status: isDetail(f) ? f.code_snapshot_status : undefined,
         verification_audit: isDetail(f) ? f.verification_audit : undefined,
         details,
@@ -1271,7 +1261,7 @@ export function FindingsTab({
         const group = ensureGroup(d.root_cause_slug);
         if (group) {
           group.siblings.push(d);
-          if ((SEV_RANK[d.severity] ?? 99) < (SEV_RANK[group.highestSeverity] ?? 99)) {
+          if (compareSeverity(d.severity, group.highestSeverity) < 0) {
             group.highestSeverity = d.severity;
           }
           continue;
@@ -1291,7 +1281,7 @@ export function FindingsTab({
           const aOrder = a.sibling_order ?? 999999;
           const bOrder = b.sibling_order ?? 999999;
           if (aOrder !== bOrder) return aOrder - bOrder;
-          const severityDelta = (SEV_RANK[a.severity] ?? 99) - (SEV_RANK[b.severity] ?? 99);
+          const severityDelta = compareSeverity(a.severity, b.severity);
           if (severityDelta !== 0) return severityDelta;
           return a.title.localeCompare(b.title);
         });
@@ -1300,7 +1290,7 @@ export function FindingsTab({
     const groupList = [...groups.values()]
       .filter((group) => group.siblings.length > 0 || filteredSlugs.has(group.root.slug))
       .sort((a, b) => {
-        const severityDelta = (SEV_RANK[a.highestSeverity] ?? 99) - (SEV_RANK[b.highestSeverity] ?? 99);
+        const severityDelta = compareSeverity(a.highestSeverity, b.highestSeverity);
         if (severityDelta !== 0) return severityDelta;
         return a.root.title.localeCompare(b.root.title);
       });
@@ -2589,7 +2579,10 @@ function OverviewPane({ engagementKey, d, receipts, receiptsLoading, proseMode, 
           <h3>Source & root cause</h3>
           {hasSource ? (
             <>
+              <KV k="Repository" v={d.source_repository_name} toast={toast} />
               {d.canonical_location.startsWith("file:") && <KV k="Source location" v={d.canonical_location} mono toast={toast} />}
+              <KV k="Function or method" v={typeof d.details.function === "string" ? d.details.function : undefined} mono toast={toast} />
+              <KV k="Source anchor" v={typeof d.details.source_anchor === "string" ? d.details.source_anchor : undefined} mono toast={toast} />
               <KV k="Entry point" v={d.entry_point} mono toast={toast} />
               <KV k="Sink" v={d.sink} mono toast={toast} />
               <KV k="Snapshot state" v={d.code_snapshot_status || "Unrecorded"} />

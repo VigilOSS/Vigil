@@ -92,6 +92,7 @@ from .finding_snapshots import (
     _serialize_finding_with_code_snapshot_status,
     _serialize_findings_with_code_snapshot_status,
     code_snapshot_attestation_status,
+    finding_code_snapshot_metadata,
     finding_code_snapshot_status,
     finding_has_current_code_snapshot as finding_has_current_code_snapshot,
     is_file_finding,
@@ -2712,7 +2713,7 @@ def create_finding(
                 (_json_text(stored_provenance), int(finding["id"])),
             )
             finding["provenance_json"] = _json_text(stored_provenance)
-        code_snapshot_status = finding_code_snapshot_status(
+        code_snapshot_status, source_repository_name = finding_code_snapshot_metadata(
             connection, engagement.id, finding
         )
         if code_snapshot_status_before is not None:
@@ -3134,6 +3135,7 @@ def create_finding(
     # evidence-artifact back-fill above cannot change it.
     record = _serialize_finding_record(finding)
     record["code_snapshot_status"] = code_snapshot_status
+    record["source_repository_name"] = source_repository_name
     record["code_snapshot_attestation_status"] = code_snapshot_attestation_status(
         record
     )

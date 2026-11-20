@@ -601,6 +601,24 @@ describe("finding investigation workspace", () => {
     return render(<ToastProvider><FindingsTab engagementKey="demo" findings={[current] as never[]} fallbackFindings={[]} chains={[]} chainLinks={[]} assessmentRefreshVersion={0} initialFindingSlug="VA-012" /><ToastViewport /></ToastProvider>);
   }
 
+  it("shows the bound repository and recorded archive symbol together", async () => {
+    workspace({
+      canonical_location: "file:plugins/acme.jar:null",
+      source_repository_name: "Acme plugin snapshots",
+      details: {
+        ...finding.details,
+        function: "com.example.acme.AccountController.show",
+        source_anchor: "return account.name();",
+      },
+    });
+
+    const source = (await screen.findByRole("heading", { name: "Source & root cause" })).parentElement!;
+    expect(within(source).getByText("Acme plugin snapshots")).toBeTruthy();
+    expect(within(source).getByText("file:plugins/acme.jar:null")).toBeTruthy();
+    expect(within(source).getByText("com.example.acme.AccountController.show")).toBeTruthy();
+    expect(within(source).getByText("return account.name();")).toBeTruthy();
+  });
+
   const variance = (id: number, over = {}) => ({
     id, transition_id: id, normal_band: "medium", chosen_severity: "low", actor: `vulnerability-analyst:ver-${id}`,
     reason: `Reason ${id}: program priority follows demonstrated impact.`, proof_receipt_id: 40 + id, created_at: "2026-10-02T12:00:00Z", ...over,

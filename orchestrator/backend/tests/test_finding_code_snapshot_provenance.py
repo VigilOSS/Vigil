@@ -349,8 +349,9 @@ def test_file_finding_record_accepts_current_verified_snapshot(
     response = _record(client, _finding_payload("VA-004", binding))
 
     assert response.status_code == 201, response.text
-    stored = response.json()["finding"]["provenance"]
-    assert stored["code_snapshot"] == binding
+    stored = response.json()["finding"]
+    assert stored["provenance"]["code_snapshot"] == binding
+    assert stored["source_repository_name"] == "Bound repo"
 
 
 def test_runtime_verifier_reuses_current_source_binding_with_own_command_proof(
@@ -434,12 +435,14 @@ def test_verify_is_the_only_path_that_can_rebind_a_stale_file_finding(
     ).json()
     assert listed[0]["provenance"]["code_snapshot"] == stale_binding
     assert listed[0]["code_snapshot_status"] == "stale"
+    assert listed[0]["source_repository_name"] == "Bound repo"
 
     fetched = client.get(
         f"/engagements/{_ENGAGEMENT_KEY}/assessment/findings/VA-005"
     )
     assert fetched.status_code == 200, fetched.text
     assert fetched.json()["code_snapshot_status"] == "stale"
+    assert fetched.json()["source_repository_name"] == "Bound repo"
 
     _dispatch(client, "cvv-005", role="code-vuln-verifier")
     proof_receipt_id = _verification_receipt(client, "cvv-005", "VA-005")
@@ -520,6 +523,7 @@ def test_finding_reads_distinguish_unbound_legacy_and_non_file_records(
 
     assert rows["VA-016"]["code_snapshot_status"] == "current"
     assert rows["VA-017"]["code_snapshot_status"] == "unbound"
+    assert rows["VA-017"]["source_repository_name"] is None
     # The derived status is only self-explaining beside the PARSED binding that
     # produced it. While provenance was an opaque string with no parsed twin,
     # two findings differing solely in provenance.code_snapshot read identically

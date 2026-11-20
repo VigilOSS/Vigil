@@ -42,6 +42,7 @@ import { ActivityTab } from "../components/ActivityTab";
 import { CodeAnalysisTab } from "../components/CodeAnalysisTab";
 import { CommandsTab } from "../components/CommandsTab";
 import { CoverageTab } from "../components/CoverageTab";
+import { EngagementExportDialog } from "../components/EngagementExportDialog";
 import { FilesTab } from "../components/FilesTab";
 import { FindingRuntimeProof } from "../components/FindingRuntimeProof";
 import { FindingsTab } from "../components/FindingsTab";
@@ -58,7 +59,9 @@ import type { TabKey } from "../components/TabBar";
 import { ThemeToggle } from "../components/ThemeToggle";
 import { CardSkeleton, Skeleton, TableSkeleton } from "../components/Skeletons";
 import { StatusPill } from "../components/ui";
+import type { FindingSeverity } from "../components/ui/SeverityTag";
 import { useToast } from "../contexts/ToastContext";
+import { renderFindingsHandoff } from "../lib/findingsHandoff";
 import { engagementHref, writeWorkspaceHash } from "../lib/workspaceRoutes";
 import "../styles/workspace.css";
 
@@ -316,6 +319,8 @@ function EngagementWorkspace({
   const [runsCommandVersion, setRunsCommandVersion] = useState(0);
   const runsCommandTimerRef = useRef<number | null>(null);
   const [exportingReport, setExportingReport] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const exportButtonRef = useRef<HTMLButtonElement>(null);
   // Failed refreshes by data source. `loadError` is the engagement record
   // itself; a dropped live socket is tracked separately in `liveUpdates`
   // because polling keeps the data current while it reconnects.
@@ -812,26 +817,43 @@ function EngagementWorkspace({
     writeWorkspaceHash(engagementHref(engagementKey, { tab }));
   };
 
-  const handleExportReport = async () => {
-    if (exportingReport) return;
+  const handleExportReport = async (minimumSeverity?: FindingSeverity) => {
+    if (exportingReport || !activeEngagement) return;
     setExportingReport(true);
     try {
-      // Draft export — no readiness gate. (A future "final" control can pass
-      // mode="final"; the helper + backend already enforce the 409 gate.)
-      const result = await exportReport(engagementKey, "draft");
-      if (!mountedRef.current) return;
-      toast("Report exported", "success");
-      // Trigger a browser download by pointing a transient hidden anchor at
-      // the attachment endpoint. Same-origin app URL, so no popup blocker.
       const anchor = document.createElement("a");
-      anchor.href = reportDownloadUrl(engagementKey, result.artifact_id);
+      if (minimumSeverity) {
+        const ledger = await listAssessmentFindingSummaries(engagementKey);
+        if (!mountedRef.current) return;
+        const generatedAt = new Date().toISOString();
+        const html = renderFindingsHandoff(activeEngagement, ledger, minimumSeverity, generatedAt);
+        const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+        anchor.href = url;
+        const stamp = generatedAt.replace(/[:.]/g, "-");
+        anchor.download = `vigil-${engagementKey}-findings-${minimumSeverity}-plus-${stamp}.html`;
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } else {
+        const result = await exportReport(engagementKey, "draft");
+        if (!mountedRef.current) return;
+        anchor.href = reportDownloadUrl(engagementKey, result.artifact_id);
+      }
       anchor.rel = "noopener";
       anchor.style.display = "none";
       document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
+      try {
+        anchor.click();
+      } finally {
+        anchor.remove();
+      }
+      setExportOpen(false);
+      toast(minimumSeverity ? "Findings handoff exported" : "Report exported", "success");
     } catch (error) {
+      if (!mountedRef.current) return;
       const message = error instanceof Error ? error.message : String(error);
+      if (minimumSeverity) {
+        toast(`Findings handoff failed: ${message}`, "error");
+        return;
+      }
       // The export endpoint returns 503 with a template-not-built hint and
       // 409 (final mode only) with the readiness payload. Classify by the
       // HTTP status (carried on ApiError); only fall back to the message-text
@@ -851,7 +873,7 @@ function EngagementWorkspace({
         toast(`Report export failed: ${message}`, "error");
       }
     } finally {
-      setExportingReport(false);
+      if (mountedRef.current) setExportingReport(false);
     }
   };
 
@@ -882,18 +904,26 @@ function EngagementWorkspace({
             </div>
           </div>
           <button
+            ref={exportButtonRef}
+            type="button"
             className="ghost-button export-report-button"
-            onClick={handleExportReport}
-            disabled={exportingReport || !activeEngagement}
-            title="Generate a single-file HTML report (draft)"
+            onClick={() => setExportOpen(true)}
+            disabled={!activeEngagement}
+            aria-haspopup="dialog"
           >
             <FileDown size={15} aria-hidden="true" />
-            {exportingReport ? "Exporting…" : "Export report"}
+            Export report
           </button>
           <ThemeToggle />
           <button className="ghost-button" onClick={onBack}>Back</button>
         </div>
       </section>
+      {exportOpen && <EngagementExportDialog
+        exporting={exportingReport}
+        onClose={() => setExportOpen(false)}
+        onExport={handleExportReport}
+        triggerRef={exportButtonRef}
+      />}
       {!activeEngagement && loadError && <div className="workspace-refresh-error error-text" role="status">Engagement unavailable: {loadError}</div>}
       {activeEngagement && refreshFailures.length > 0 && (
         <div className="workspace-refresh-error error-text" role="status">

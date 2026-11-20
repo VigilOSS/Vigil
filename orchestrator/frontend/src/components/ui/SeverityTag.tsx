@@ -2,6 +2,16 @@ import type { CSSProperties } from "react";
 
 import "../../styles/ui.css";
 
+export const SEVERITY_ORDER = ["critical", "high", "medium", "low", "info"] as const;
+export type FindingSeverity = (typeof SEVERITY_ORDER)[number];
+
+const SEVERITY_RANK = new Map<string, number>(SEVERITY_ORDER.map((value, index) => [value, index]));
+
+/** Critical sorts first and unknown severities sort last. */
+export function compareSeverity(a: string, b: string): number {
+  return (SEVERITY_RANK.get(a) ?? 99) - (SEVERITY_RANK.get(b) ?? 99);
+}
+
 const SEVERITY_COLORS: Record<string, string> = {
   critical: "var(--sev-critical)",
   high: "var(--sev-high)",

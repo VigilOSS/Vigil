@@ -56,7 +56,7 @@ vi.mock("../lib/commandsApi", async (importOriginal) => ({ ...(await importOrigi
 vi.mock("../lib/submissionsApi", async (importOriginal) => ({ ...(await importOriginal<typeof submissionsApi>()), listSubmissionDesk: vi.fn() }));
 vi.mock("../lib/api", async (importOriginal) => {
   const original = await importOriginal<typeof api>();
-  return { ...original, getEngagement: vi.fn(), getAssessmentSummary: vi.fn(), getIntelSummary: vi.fn(), listIntel: vi.fn(), listIntelCredentials: vi.fn(), getIntelReadiness: vi.fn(), listAssessmentFindings: vi.fn(), listAssessmentFindingSummaries: vi.fn(), listAssessmentRuns: vi.fn(), listSurfaces: vi.fn(), listAssessmentAttackChains: vi.fn(), listAssessmentAttackChainLinks: vi.fn(), listProofWork: vi.fn(), listOobProbes: vi.fn(), getCodeQueueStats: vi.fn() };
+  return { ...original, exportReport: vi.fn(), getEngagement: vi.fn(), getAssessmentSummary: vi.fn(), getIntelSummary: vi.fn(), listIntel: vi.fn(), listIntelCredentials: vi.fn(), getIntelReadiness: vi.fn(), listAssessmentFindings: vi.fn(), listAssessmentFindingSummaries: vi.fn(), listAssessmentRuns: vi.fn(), listSurfaces: vi.fn(), listAssessmentAttackChains: vi.fn(), listAssessmentAttackChainLinks: vi.fn(), listProofWork: vi.fn(), listOobProbes: vi.fn(), getCodeQueueStats: vi.fn() };
 });
 // The engagement's target name in the workspace header (the open view's title is the page heading).
 const targetName = (name: string) => screen.findByText(name, { selector: ".workspace-header .workspace-target" });
@@ -85,6 +85,92 @@ beforeEach(() => {
   vi.mocked(commandsApi.fetchCommandFacets).mockResolvedValue({ total: 0, scope_totals: { attention: 0, all: 0 }, engagement_totals: { attention: 0, all: 0 } } as unknown as commandsApi.CommandLedgerFacets);
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+it.each([
+  { minimum: "medium", slugs: ["VA-003", "VA-002", "VA-001"] },
+  { minimum: "high", slugs: ["VA-003", "VA-002"] },
+  { minimum: "critical", slugs: [] },
+])("downloads a fresh $minimum findings handoff with current verification states", async ({ minimum, slugs }) => {
+  const createObjectURL = vi.fn((_blob: Blob) => "blob:acme-handoff");
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL: vi.fn() }));
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  try {
+    render(<EngagementPage engagementKey="one" onBack={vi.fn()} />);
+    await screen.findByText("Finding one");
+    const findings = [
+      { slug: "VA-001", title: "Acme medium <img src=x>", severity: "medium", verification_status: "unreviewed", workflow_status: "draft", summary: "Acme triage summary" },
+      { slug: "VA-002", title: "Acme high", severity: "high", verification_status: "confirmed", workflow_status: "verified", provenance: { operator_authority: { kind: "out_of_snapshot", intel_id: 17, intel_type: "note" } } },
+      { slug: "VA-003", title: "Acme critical", severity: "critical", verification_status: "blocked", workflow_status: "draft" },
+      { slug: "VA-004", title: "Acme low", severity: "low", verification_status: "confirmed", workflow_status: "verified" },
+      { slug: "VA-005", title: "Acme merged", severity: "high", verification_status: "confirmed", workflow_status: "merged" },
+      { slug: "VA-006", title: "Acme false positive", severity: "medium", verification_status: "false_positive", workflow_status: "false_positive" },
+    ].map((finding, index): api.AssessmentFindingSummary => ({
+      id: index + 1,
+      row_version: 1,
+      submission_status: "none",
+      canonical_location: "https://acme.example/",
+      summary: "",
+      source_name: "",
+      updated_at: "2026-10-01T00:00:00Z",
+      evidence_ref: "",
+      notes: "",
+      defect_family: "",
+      root_cause_key: "",
+      auth_context: "",
+      provenance: {},
+      ...finding,
+    }));
+    vi.mocked(api.listAssessmentFindingSummaries).mockResolvedValueOnce(minimum === "critical" ? findings.filter((finding) => finding.severity !== "critical") : findings);
+
+    fireEvent.click(screen.getByRole("button", { name: "Export report" }));
+    const dialog = screen.getByRole("dialog", { name: "Export report" });
+    const severity = within(dialog).getByLabelText("Minimum severity") as HTMLSelectElement;
+    expect(severity.value).toBe("medium");
+    if (minimum !== "medium") fireEvent.change(severity, { target: { value: minimum } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Download findings handoff" }));
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalledOnce());
+    expect(api.exportReport).not.toHaveBeenCalled();
+    const filename = (click.mock.contexts[0] as HTMLAnchorElement).download;
+    expect(filename).toMatch(/^vigil-one-findings-.*\.html$/);
+    expect(filename).toContain(`findings-${minimum}-plus-`);
+
+    const html = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(createObjectURL.mock.calls[0][0]);
+    });
+    const report = new DOMParser().parseFromString(html, "text/html");
+    expect(Array.from(report.querySelectorAll("h2"), (heading) => heading.textContent)).toEqual(
+      slugs.map((slug) => `${slug} · ${findings.find((finding) => finding.slug === slug)?.title}`),
+    );
+    expect(report.querySelector("img")).toBeNull();
+    if (minimum === "medium") {
+      expect(report.body.textContent).toContain("Unreviewed");
+      expect(report.body.textContent).toContain("Acme triage summary");
+      expect(report.body.textContent).toContain("Cited intel note 17.");
+    }
+    if (slugs.length === 0) expect(report.body.textContent).toContain("No current findings meet the selected minimum severity.");
+  } finally {
+    click.mockRestore();
+  }
+});
+
+it("offers the existing full draft report from the export dialog", async () => {
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  try {
+    vi.mocked(api.exportReport).mockResolvedValue({ artifact_id: 27, relative_path: "reports/acme.html", mode: "draft", size_bytes: 10 });
+    render(<EngagementPage engagementKey="one" onBack={vi.fn()} />);
+    await targetName("Target one");
+    fireEvent.click(screen.getByRole("button", { name: "Export report" }));
+    fireEvent.click(screen.getByRole("button", { name: "Export full draft report" }));
+    await waitFor(() => expect(click).toHaveBeenCalledOnce());
+    expect(api.exportReport).toHaveBeenCalledWith("one", "draft");
+    expect((click.mock.contexts[0] as HTMLAnchorElement).href).toContain("/assessment/report-export/27/download");
+  } finally {
+    click.mockRestore();
+  }
+});
 
 it("keeps the Intel route authoritative through a native Back and Forward handoff", async () => {
   window.history.replaceState({}, "", "#/engagements/one?tab=intel&intel_type=cve&intel_id=44");

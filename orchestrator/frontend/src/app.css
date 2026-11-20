@@ -483,18 +483,11 @@ textarea {
   filter: saturate(0.4);
 }
 
-/* Export-report header control: align the lucide FileDown icon with its
- * label and dim it while a draft export is in flight. Additive — leaves the
- * base .ghost-button shape (pill, padding, border) untouched. */
+/* Align the export button's download icon with its label. */
 .export-report-button {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-}
-
-.export-report-button:disabled {
-  opacity: 0.6;
-  cursor: progress;
 }
 
 /* ── Timeline ───────────────────────────────────────────── */

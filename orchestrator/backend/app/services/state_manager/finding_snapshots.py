@@ -495,7 +495,7 @@ def load_code_repo_snapshot_states(
         int(row["id"]): dict(row)
         for row in connection.execute(
             """
-            SELECT id, active_generation, source_manifest_digest,
+            SELECT id, name, active_generation, source_manifest_digest,
                    source_snapshot_quality
             FROM code_repos
             WHERE engagement_id = ?
@@ -512,25 +512,39 @@ def finding_code_snapshot_status(
     *,
     repo_states: dict[int, dict[str, Any]] | None = None,
 ) -> str:
-    """Classify file-like or explicitly bound findings against verified source."""
+    status, _ = finding_code_snapshot_metadata(
+        connection, engagement_id, finding, repo_states=repo_states
+    )
+    return status
+
+
+def finding_code_snapshot_metadata(
+    connection: sqlite3.Connection,
+    engagement_id: int,
+    finding: dict[str, Any] | sqlite3.Row,
+    *,
+    repo_states: dict[int, dict[str, Any]] | None = None,
+) -> tuple[str, str | None]:
+    """Return snapshot status and the bound repository's display name."""
 
     record = dict(finding)
     provenance = _finding_provenance(record)
     if CODE_SNAPSHOT_PROVENANCE_KEY not in provenance:
-        return (
+        status = (
             "unbound"
             if is_file_finding(str(record.get("canonical_location", "")))
             else "not_applicable"
         )
+        return status, None
     binding = _code_snapshot_binding(provenance, strict=False)
     if binding is None:
-        return "stale"
+        return "stale", None
     repo = (
         repo_states.get(binding["repo_id"])
         if repo_states is not None
         else connection.execute(
             """
-            SELECT active_generation, source_manifest_digest, source_snapshot_quality
+            SELECT name, active_generation, source_manifest_digest, source_snapshot_quality
             FROM code_repos
             WHERE id = ? AND engagement_id = ?
             """,
@@ -538,14 +552,13 @@ def finding_code_snapshot_status(
         ).fetchone()
     )
     if repo is None:
-        return "stale"
-    if str(repo["source_snapshot_quality"]) != "verified":
-        return "stale"
-    if int(repo["active_generation"]) != binding["repo_generation"]:
-        return "stale"
-    if str(repo["source_manifest_digest"]) != binding["source_manifest_digest"]:
-        return "stale"
-    return "current"
+        return "stale", None
+    current = (
+        str(repo["source_snapshot_quality"]) == "verified"
+        and int(repo["active_generation"]) == binding["repo_generation"]
+        and str(repo["source_manifest_digest"]) == binding["source_manifest_digest"]
+    )
+    return ("current" if current else "stale"), str(repo["name"])
 
 
 def finding_has_current_code_snapshot(
@@ -569,7 +582,7 @@ def _serialize_finding_with_code_snapshot_status(
     validate_stored_reply_sequence_identity(
         record["details"], finding_slug=str(record.get("slug") or "")
     )
-    record["code_snapshot_status"] = finding_code_snapshot_status(
+    record["code_snapshot_status"], record["source_repository_name"] = finding_code_snapshot_metadata(
         connection, engagement_id, record, repo_states=repo_states
     )
     # Beside the binding's currency, how much that binding is WORTH: the gate can

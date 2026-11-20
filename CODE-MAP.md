@@ -74,6 +74,8 @@ Import contracts from their owner; pin standalone mirrors with regressions.
   See: `agent/scripts/assess/tests/test_finding_corroborate_and_chains.py`.
 - `finding_snapshots.py:resolve_snapshot_location` owns whether a cited path and line exist in the sealed
   generation, for finding locations, lead bindings and trigger targets.
+  `finding_snapshots.py:finding_code_snapshot_metadata` supplies `source_repository_name` on full finding
+  records from the engagement's bound repository entry.
 - `repro_currentness.py:reproduction_basis` owns `source`, `runtime`, or `unknown` reproduction; readiness, the report,
   the `repro_rehearsal` gate and the export marker read it.
 - `code_analysis_support.py:structural_review_obligation` owns the review proof a file owes (a function, each

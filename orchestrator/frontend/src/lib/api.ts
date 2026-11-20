@@ -180,6 +180,8 @@ export type FindingDetails = {
   slot_type?: string;
   entry_point?: string;
   sink?: string;
+  function?: string;
+  source_anchor?: string;
   taint_path?: string | string[];
   guards_evaluated?: string | string[] | Record<string, unknown>;
   // Variant panel.
@@ -217,6 +219,7 @@ export type AssessmentFindingDetail = AssessmentFinding & {
   // would leave every reader guessing which one is authoritative.
   details: FindingDetails;
   provenance: FindingProvenance;
+  source_repository_name?: string | null;
   code_snapshot_status?: "current" | "stale" | "unbound" | "not_applicable";
   code_snapshot_status_before?: string;
   submission_platform?: string;

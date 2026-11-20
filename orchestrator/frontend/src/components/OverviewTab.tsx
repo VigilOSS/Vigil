@@ -21,7 +21,7 @@ import { createCoalescedRunner } from "../lib/coalesce";
 import { compareServerTime } from "../lib/serverTime";
 import { engagementHref } from "../lib/workspaceRoutes";
 import { EntityChips } from "./activity/ActivityEntries";
-import { compareSeverity, RETIRED_WORKFLOWS } from "./FindingsTab";
+import { compareSeverity } from "./ui/SeverityTag";
 import { TimeStamp } from "./formatting";
 import { PhaseWaterfall } from "./PhaseWaterfall";
 import { CardSkeleton, ChartSkeleton, Skeleton, SlowLoadHint } from "./Skeletons";
@@ -33,7 +33,7 @@ import "../styles/overview.css";
 
 // Verification states that still need a verifier's decision. The attention
 // count, the Finding queue and the filtered Findings link all use this set.
-import { AWAITING_VERIFICATION } from "../lib/findingWorkflow";
+import { AWAITING_VERIFICATION, RETIRED_WORKFLOWS } from "../lib/findingWorkflow";
 const QUEUE_LIMIT = 5;
 
 // Below-the-fold list caps (scroll-length reduction). Lists render up to the

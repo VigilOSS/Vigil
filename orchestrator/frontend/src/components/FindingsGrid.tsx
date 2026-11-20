@@ -19,7 +19,8 @@ import {
   focusGridInvoker,
   registerAgGrid,
 } from "../lib/agGrid";
-import { compareSeverity, type Derived, type TableColumnSort } from "./FindingsTab";
+import type { Derived, TableColumnSort } from "./FindingsTab";
+import { compareSeverity } from "./ui/SeverityTag";
 import { TimeStamp } from "./formatting";
 import { SeverityTag, StatusPill, compareStatus, type SortKind, type StatusDomain } from "./ui";
 import { gridTimeComparator } from "../lib/serverTime";
