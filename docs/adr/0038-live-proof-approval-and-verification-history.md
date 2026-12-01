@@ -1,6 +1,6 @@
 # ADR 0038 — Live proof approval and verification history
 
-- Status: Accepted — implemented; finding-edit verdict effects amended by [ADR 0039](0039-one-change-policy-decides-finding-verdict-effects.md)
+- Status: Accepted — implemented; finding-edit verdict effects amended by [ADR 0039](0039-one-change-policy-decides-finding-verdict-effects.md), protected approval added by [ADR 0048](0048-webauthn-confirms-exact-live-proof-approvals.md)
 - Date: 2026-10-19
 
 ## Context

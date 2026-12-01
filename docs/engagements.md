@@ -158,22 +158,27 @@ vigil engagement prove <key> --work 9 --reconcile
 vigil engagement prove <key> --work 9 --release --reason "Ended worker and terminal jobs inspected"
 ```
 
-Live approval is recorded in the UI or through the assess CLI:
+### Live proof approval
+
+In protected mode, use **Proof work → Approve this live proof**. Review the exact plan and
+hosts in the card, then confirm with your registered passkey or security key. This mode requires
+a verified confirmation for each web proof item, including engagements with `full_send`.
+[Set up a proof approval authenticator](installation.md#protected-proof-approval).
+
+In standard mode the operator can record the human's answer in the UI or from the CLI:
 
 ```bash
 vigil assess proof-work approve 9 --human-confirmation "Yes, run the bounded Acme test."
 vigil assess proof-work revoke 9 --reason "Stop this test while access is reviewed."
 ```
 
-The operator asks once and records the answer; the specialist checks the current work and
-proceeds under that decision. `full_send` permits live proof without an additional per-work
-grant, but an explicit revoke blocks that work until it is re-approved. Selected exploit
-candidates do not authorize parked proof. New roots require explicit admission. Changes to
-source, claim or admitted scope require current preparation; approval changes alone retain
-ownership and context. Revocation does not terminate an already running command: use the
-canonical run/job controls and inspect the result. Evidence remains in its original ledger.
-The audit history records actor, confirmation or revocation reason verbatim. These fields
-record the operator's assertion; they do not authenticate a separate human principal.
+Standard mode records the operator's assertion. Applicable `full_send` permits initial live proof.
+Re-preparation requires a fresh exact-work approval in both modes. Selected exploit-candidate
+approval does not approve parked proof. New roots require explicit admission.
+
+An explicit revoke blocks further authorized progress until that work is re-approved. To stop an
+active command, use its run or job controls and inspect the result. Source, claim or scope changes
+require a current plan. Approval changes retain ownership, and evidence stays in its original ledger.
 
 A write to a verified finding has a fixed effect on its verdict. Presentation edits (title, notes,
 workflow, remediation, references, filling an empty evidence reference) and a root-cause link with

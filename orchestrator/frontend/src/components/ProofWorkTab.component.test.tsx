@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ToastProvider } from '../contexts/ToastContext';
-import { approveProofWork, getProofWork, listProofWork, prepareProofWork, reconcileProofWork, releaseProofWork } from '../lib/api';
+import { approveProofWork, approveProofWorkWithAuthenticator, getProofWork, listProofWork, prepareProofWork, reconcileProofWork, releaseProofWork, startProofWorkApproval } from '../lib/api';
 import type { ProofWork } from '../lib/api';
 import { defaultProofRoute, nextFindingAction, nextWorkAction } from '../lib/proofWorkApi';
 import { ProofWorkCard } from './ProofWorkCard';
 import { ProofWorkTab } from './ProofWorkTab';
 
-vi.mock('../lib/api', () => ({ getProofWork: vi.fn(), listProofWork: vi.fn(), prepareProofWork: vi.fn(), approveProofWork: vi.fn(), reconcileProofWork: vi.fn(), releaseProofWork: vi.fn() }));
+vi.mock('../lib/api', () => ({ getProofWork: vi.fn(), listProofWork: vi.fn(), prepareProofWork: vi.fn(), approveProofWork: vi.fn(), approveProofWorkWithAuthenticator: vi.fn(), startProofWorkApproval: vi.fn(), reconcileProofWork: vi.fn(), releaseProofWork: vi.fn() }));
 
 const work = { id: 9, finding_slug: 'VA-001', finding_title: 'Acme export hypothesis', finding_severity: 'high', route: 'web', objective: 'Challenge export access', target_hosts: ['app.example.com'], status: 'prepared', current: true, owed: true, approved: false, approval_required: true, approval_renewal_required: false, owner_agent_id: null, owner_dispatch_id: null, owner_dispatch_status: null, blocker: '', run_ids: [], runs: [], queue_state: 'needs_approval', next_test: null, created_at: '2026-10-10 10:00:00', updated_at: '' };
 const owed = { finding_slug: 'VA-001', finding_id: 1, title: 'Acme export hypothesis', canonical_location: 'https://app.example.com/export', severity: 'high', parked_reason: 'Static review cannot show whether the export checks the tenant.', parked_at: '2026-10-09 17:03:48', source_bound: false, suggested_hosts: ['app.example.com', 'api.example.com'], work_ids: [9], queue_state: 'needs_approval', next_test: null };
@@ -51,6 +51,65 @@ const openRecord = async (slug: string) => {
   return record();
 };
 const recordTitle = (view: HTMLElement, name: string) => within(view).findByRole('heading', { level: 2, name });
+
+const AUTHENTICATOR_WORK = {
+  ...work, approval_authenticator_required: true, binding_digest: 'acme-binding',
+  next_test: {
+    hypothesis: 'The Acme review has sufficient evidence.',
+    confirm_if: 'The signed reviewer record identifies the control.',
+    falsify_if: 'The reviewer record leaves the control unresolved.',
+    route_hint: 'live',
+  },
+};
+const originalCredentials = Object.getOwnPropertyDescriptor(navigator, 'credentials');
+afterEach(() => {
+  if (originalCredentials) Object.defineProperty(navigator, 'credentials', originalCredentials);
+  else Reflect.deleteProperty(navigator, 'credentials');
+});
+
+function installAuthenticator() {
+  const get = vi.fn<(options: CredentialRequestOptions) => Promise<Credential | null>>();
+  Object.defineProperty(navigator, 'credentials', { configurable: true, value: { get } });
+  return get;
+}
+
+function fixtureAssertion(): PublicKeyCredential {
+  const response: AuthenticatorAssertionResponse = {
+    clientDataJSON: Uint8Array.of(7).buffer,
+    authenticatorData: Uint8Array.of(8).buffer,
+    signature: Uint8Array.of(251, 255).buffer,
+    userHandle: null,
+  };
+  return {
+    id: 'BAUG',
+    rawId: Uint8Array.of(4, 5, 6).buffer,
+    type: 'public-key',
+    response,
+    authenticatorAttachment: null,
+    getClientExtensionResults: () => ({}),
+    toJSON: () => ({}),
+  };
+}
+
+async function openAuthenticatorReview() {
+  vi.mocked(listProofWork).mockResolvedValue(queue({ items: [AUTHENTICATOR_WORK] }));
+  vi.mocked(startProofWorkApproval).mockResolvedValue({
+    challenge_id: 'acme-challenge',
+    binding_digest: AUTHENTICATOR_WORK.binding_digest,
+    public_key: {
+      challenge: 'AQID',
+      rpId: 'vigil.example.com',
+      allowCredentials: [{ id: 'BAUG', type: 'public-key' }],
+      timeout: 60000,
+      userVerification: 'required',
+    },
+  });
+  vi.mocked(approveProofWorkWithAuthenticator).mockResolvedValue({ ...AUTHENTICATOR_WORK, approved: true } as never);
+  render(tab());
+  const view = await openRecord('VA-001');
+  fireEvent.click(within(view).getByRole('button', { name: 'Approve live proof 9' }));
+  return within(view).getByRole('group', { name: 'Confirm approval for proof 9' });
+}
 
 describe('proof work decisions', () => {
   it('defaults the route from the plan hint, then the finding location', () => {
@@ -441,6 +500,82 @@ describe('ProofWorkTab record', () => {
     await waitFor(() => expect(approveProofWork).toHaveBeenCalledWith('acme', 9, true));
     await waitFor(() => expect(listProofWork).toHaveBeenCalledTimes(2));
     expect(approveProofWork).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires browser verification for an authenticator-protected approval', async () => {
+    const review = await openAuthenticatorReview();
+    const credential = fixtureAssertion();
+    const get = installAuthenticator().mockResolvedValue(credential);
+
+    expect(review.textContent).toContain('app.example.com');
+    expect(review.textContent).toContain('Challenge export access');
+    expect(review.textContent).toContain(AUTHENTICATOR_WORK.next_test.confirm_if);
+    expect(startProofWorkApproval).not.toHaveBeenCalled();
+    fireEvent.click(within(review).getByRole('button', { name: 'Confirm with passkey' }));
+
+    await waitFor(() => expect(approveProofWorkWithAuthenticator).toHaveBeenCalledOnce());
+    expect(startProofWorkApproval).toHaveBeenCalledWith('acme', 9, AUTHENTICATOR_WORK.binding_digest, expect.any(AbortSignal));
+    expect(get).toHaveBeenCalledWith({
+      publicKey: {
+        challenge: Uint8Array.of(1, 2, 3),
+        rpId: 'vigil.example.com',
+        allowCredentials: [{ id: Uint8Array.of(4, 5, 6), type: 'public-key' }],
+        timeout: 60000,
+        userVerification: 'required',
+      },
+      signal: expect.any(AbortSignal),
+    });
+    expect(approveProofWorkWithAuthenticator).toHaveBeenCalledWith('acme', 9, {
+      challenge_id: 'acme-challenge',
+      credential: {
+        id: 'BAUG', rawId: 'BAUG', type: 'public-key',
+        response: { clientDataJSON: 'Bw', authenticatorData: 'CA', signature: '-_8' },
+      },
+    });
+    expect(approveProofWork).not.toHaveBeenCalled();
+  });
+
+  it('labels an approval verified by the configured authenticator', async () => {
+    vi.mocked(listProofWork).mockResolvedValue(queue({
+      items: [{
+        ...AUTHENTICATOR_WORK,
+        approved: true,
+        approval_required: false,
+        approval_decision: 'approved',
+        approval_authenticator_verified: true,
+        queue_state: 'ready',
+      }],
+    }));
+    render(tab());
+    const view = await openRecord('VA-001');
+    expect(within(view).getByText('Approved with a passkey for this work')).toBeTruthy();
+  });
+
+  it('keeps protected approval pending when the browser declines verification', async () => {
+    const review = await openAuthenticatorReview();
+    installAuthenticator().mockRejectedValue(new DOMException('User declined', 'NotAllowedError'));
+    fireEvent.click(within(review).getByRole('button', { name: 'Confirm with passkey' }));
+
+    expect((await within(review).findByRole('alert')).textContent).toContain('Passkey verification was not completed');
+    expect((within(review).getByRole('button', { name: 'Confirm with passkey' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(approveProofWorkWithAuthenticator).not.toHaveBeenCalled();
+    expect(approveProofWork).not.toHaveBeenCalled();
+  });
+
+  it('aborts verification when cancelling and ignores a late browser result', async () => {
+    const review = await openAuthenticatorReview();
+    let finish: (credential: PublicKeyCredential) => void = () => {};
+    const get = installAuthenticator().mockImplementation(() => new Promise<PublicKeyCredential>((resolve) => { finish = resolve; }));
+    fireEvent.click(within(review).getByRole('button', { name: 'Confirm with passkey' }));
+    await within(review).findByRole('status');
+    await waitFor(() => expect(get).toHaveBeenCalledOnce());
+    fireEvent.click(within(review).getByRole('button', { name: 'Cancel' }));
+    expect(get.mock.calls[0][0].signal?.aborted).toBe(true);
+
+    await act(async () => { finish(fixtureAssertion()); });
+    expect(screen.getByRole('button', { name: 'Approve live proof 9' })).toBeTruthy();
+    expect(approveProofWorkWithAuthenticator).not.toHaveBeenCalled();
+    expect(approveProofWork).not.toHaveBeenCalled();
   });
 
   it('closes an open approval confirmation when stepping to another finding, and approves nothing', async () => {

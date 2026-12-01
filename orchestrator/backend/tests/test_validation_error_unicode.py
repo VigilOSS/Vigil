@@ -18,7 +18,7 @@ def _post_json(payload: dict) -> httpx.Response:
     async def request():
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
         async with httpx.AsyncClient(
-            transport=transport, base_url="http://acme.example"
+            transport=transport, base_url="http://127.0.0.1:18000"
         ) as client:
             return await client.post(
                 BASE,
@@ -163,7 +163,7 @@ def test_existing_activity_metadata_surrogates_remain_readable(
     async def request():
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
         async with httpx.AsyncClient(
-            transport=transport, base_url="http://acme.example"
+            transport=transport, base_url="http://127.0.0.1:18000"
         ) as raw:
             return await raw.get(f"/engagements/{ENGAGEMENT_KEY}/{suffix}")
 

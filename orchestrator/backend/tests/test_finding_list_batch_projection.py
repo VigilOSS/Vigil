@@ -197,7 +197,7 @@ def test_six_large_ledger_reads_leave_readiness_responsive_and_preserve_evidence
 
     async def check():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                     base_url="http://acme.example") as reader:
+                                     base_url="http://127.0.0.1:18000") as reader:
             lanes = [asyncio.create_task(reader.get(f"{BASE}/findings?limit=300"))
                      for _ in range(6)]
             try:
@@ -247,7 +247,7 @@ def test_mixed_ledger_reads_and_heartbeats_finish_with_a_stalled_browser(client,
         await broadcaster.connect(queue_key, slow)
         try:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                         base_url="http://acme.example") as reader:
+                                         base_url="http://127.0.0.1:18000") as reader:
                 async def hunt_read():
                     for _ in range(3):
                         response = await reader.get(f"{BASE}/findings?limit=300")

@@ -3860,7 +3860,7 @@ def test_finalize_broadcasts_via_websocket(client, isolate_settings):
         ),
     ).json()
     with client.websocket_connect(
-        f"/ws/engagements/{ENGAGEMENT_KEY}",
+        f"ws://127.0.0.1:18000/ws/engagements/{ENGAGEMENT_KEY}",
         headers={"origin": "http://127.0.0.1:18000"},
     ) as websocket:
         response = _finalize_run(client, created["id"])

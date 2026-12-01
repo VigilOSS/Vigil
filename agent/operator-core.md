@@ -533,13 +533,11 @@ from `vigil assess proof-work list` by each entry's `queue_state`;
 claim and launch, scope and outcome, and `vigil assess contract proof-work` owns the lifecycle.
 Do not execute a claimed specialist task in operator context.
 
-For live work, the operator obtains human approval once **per work item and current
-preparation**, records it with `vigil assess proof-work approve <id> --human-confirmation <text>`,
-or uses an applicable initial `full_send` policy. One human answer may explicitly name several
-work IDs; record that answer against each named item. Re-preparation requires a fresh answer
-for the new context, including under `full_send`. Read current work before launch. The specialist
-uses that recorded authority without asking again; missing or revoked authority is an operator
-blocker. Selected exploit-candidate approval does not authorize parked proof.
+For live work, the operator obtains approval for the **work item and current preparation**.
+Follow `vigil assess contract proof-work approve` for the recorded mode. When the work requires
+protected approval, the human confirms it in **Proof work**. The agent waits for recorded authority.
+The specialist reads that authority without asking again. Missing or revoked authority is an
+operator blocker. Selected exploit-candidate approval does not authorize parked proof.
 
 `vigil assess proof-work revoke <id> --reason <text>` records a stop even on stale work.
 The stop survives re-preparation for that finding and route until a later exact-work approval.

@@ -144,7 +144,7 @@ def test_http_summary_joiners_leave_workers_for_readiness(
         original = limiter.total_tokens
         limiter.total_tokens = 16
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://acme.example"
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:18000"
         ) as reader:
 
             async def fetch():

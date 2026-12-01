@@ -108,14 +108,20 @@ export function compareProofCards(
 }
 
 /** How a work item's live authority stands, in words (never claims an approval that was not given). */
-export function approvalText(work: Pick<ProofWork, "current" | "route" | "approval_required" | "approval_renewal_required" | "approval_decision">): string {
+export function approvalText(work: Pick<ProofWork,
+  "current" | "route" | "approval_required" | "approval_renewal_required" | "approval_decision"
+  | "approval_authenticator_required" | "approval_authenticator_verified"
+>): string {
   if (!work.current) return "Context changed; approval cannot authorize execution";
   if (work.route === "code") return "Local sandbox work; no live approval needed";
   if (work.approval_decision === "revoked") return "Approval revoked; a fresh approval is required";
   if (work.approval_required) {
+    if (work.approval_authenticator_required) return "Passkey confirmation required for this work";
     return work.approval_renewal_required ? "Fresh approval required for this preparation" : "Live proof approval required";
   }
-  if (work.approval_decision === "approved") return "Approved by the operator for this work";
+  if (work.approval_decision === "approved") {
+    return work.approval_authenticator_verified ? "Approved with a passkey for this work" : "Approved by the operator for this work";
+  }
   return "No separate approval needed: the engagement's exploit policy authorizes live proof";
 }
 

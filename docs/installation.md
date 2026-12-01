@@ -162,6 +162,41 @@ that a new port is free before it stops anything. `status`, `stop`, and `open` f
 backend, else the resolved URL. `vigil up` and engagement startup start a stopped backend on its
 resolved loopback port; a remote URL is never started locally.
 
+## Browser access to the backend
+
+The backend accepts a loopback `Host` or the authority configured in `VIGIL_PUBLIC_URL`.
+Browser requests carrying an `Origin` must match the Vigil UI they are addressing.
+WebSockets require that origin, and native HTTP clients can omit it. This policy applies
+to incoming backend requests. Keep the backend on loopback for a local install.
+
+For a reverse proxy, set `VIGIL_PUBLIC_URL` to the browser-facing URL, including the scheme
+and any non-default port. Preserve the browser's original `Host` (with that port) and
+`Origin` when forwarding HTTP and WebSocket requests. For example, an HTTPS UI served at
+`https://vigil.acme.example` uses that URL for `VIGIL_PUBLIC_URL` even when the proxy
+connects to Vigil over local HTTP. Configure access control at the proxy if other machines
+can reach it.
+
+## Protected proof approval
+
+Enable this mode when every live web proof item should require a confirmation from your
+registered passkey or security key.
+
+1. From a trusted operator terminal, run `vigil orchestrator enroll-approval` and open the
+   localhost setup link it prints. Register the authenticator you intend to use.
+2. Put the three printed `VIGIL_PROOF_WEBAUTHN_*` settings in the backend service environment.
+   Set `VIGIL_PUBLIC_URL=http://localhost:18000`, using your backend's port.
+3. Restart the backend with that environment and open the configured URL in the operator's
+   browser. To approve an item, review its plan and use **Proof work → Approve this live proof**.
+
+The enrollment helper registers the `localhost` relying party. For an HTTPS deployment, pin an
+independently enrolled WebAuthn credential for that deployment's exact hostname. Store the credential
+ID and COSE public key as unpadded base64url. The public URL must match the browser's origin.
+
+Protect the service and its configuration and database from agent writes. A separate service
+account and file permissions are needed if the agent has local filesystem access. For key
+rotation, repeat enrollment and replace the service's credential configuration. The new pin
+requires fresh confirmations for web proof work. [Approval design](adr/0048-webauthn-confirms-exact-live-proof-approvals.md)
+
 ## Host recon tools on Docker Desktop
 
 Most target-facing tools run inside the shared `vigil` container. On macOS and Windows Docker

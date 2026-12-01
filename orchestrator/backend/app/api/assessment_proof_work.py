@@ -1,10 +1,10 @@
 """Proof-work preparation, atomic dispatch claims, and explicit reconciliation."""
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from ..services.engagements import get_engagement_or_404
 from ..services.state_manager import proof_work
@@ -26,15 +26,51 @@ class ProofWorkPrepare(BaseModel):
     target_hosts: list[str] = Field(default_factory=list)
 
 
+_CredentialID = Annotated[str, StringConstraints(pattern=r'^[A-Za-z0-9_-]+$', max_length=2048)]
+_AssertionBytes = Annotated[str, StringConstraints(pattern=r'^[A-Za-z0-9_-]+$', max_length=16384)]
+
+
+class ProofWorkApprovalChallenge(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    binding_digest: str = Field(pattern='^[0-9a-f]{64}$')
+
+
+class _AuthenticatorResponse(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    clientDataJSON: _AssertionBytes
+    authenticatorData: _AssertionBytes
+    signature: _AssertionBytes
+    userHandle: _CredentialID | None = None
+
+
+class _AuthenticatorCredential(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: _CredentialID
+    rawId: _CredentialID
+    type: Literal['public-key']
+    response: _AuthenticatorResponse
+
+
+class _ApprovalAssertion(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    challenge_id: str = Field(pattern=r'^[A-Za-z0-9_-]{43}$')
+    credential: _AuthenticatorCredential
+
+
 class ProofWorkApproval(BaseModel):
     model_config = ConfigDict(extra='forbid')
     approved: bool
     actor: Literal['operator', 'ui']
     human_confirmation: str | None = Field(default=None, max_length=2000)
     reason: str | None = Field(default=None, max_length=8192)
+    webauthn: _ApprovalAssertion | None = None
 
     @model_validator(mode='after')
     def require_decision_context(self):
+        if self.webauthn is not None:
+            if not self.approved or self.actor != 'ui' or self.human_confirmation is not None or self.reason is not None:
+                raise ValueError('Authenticator assertions apply only to UI approvals')
+            return self
         value = self.human_confirmation if self.approved else self.reason
         if not value or not value.strip():
             raise ValueError('Approval requires human_confirmation; revocation requires reason')
@@ -68,6 +104,12 @@ def get_work(engagement_key: str, work_id: int):
 def claim(engagement_key: str, work_id: int, request: DispatchCreate):
     return proof_work.claim_proof_work(get_engagement_or_404(engagement_key).id, work_id,
                                       dispatch=request.model_dump())
+
+
+@router.post('/proof-work/{work_id}/approval/challenge')
+def approval_challenge(engagement_key: str, work_id: int, request: ProofWorkApprovalChallenge):
+    return proof_work.proof_approval_challenge(get_engagement_or_404(engagement_key).id, work_id,
+                                               binding_digest=request.binding_digest)
 
 
 @router.post('/proof-work/{work_id}/approval')

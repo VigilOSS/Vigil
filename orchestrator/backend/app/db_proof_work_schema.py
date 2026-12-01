@@ -37,6 +37,16 @@ def create_tables(connection: sqlite3.Connection) -> None:
             details_json TEXT NOT NULL DEFAULT '{}',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )''',
+        '''CREATE TABLE IF NOT EXISTS assessment_proof_approval_challenges (
+            work_id INTEGER PRIMARY KEY REFERENCES assessment_proof_work(id) ON DELETE CASCADE,
+            challenge_id TEXT NOT NULL,
+            context_digest TEXT NOT NULL,
+            expires_at INTEGER NOT NULL
+        )''',
+        '''CREATE TABLE IF NOT EXISTS assessment_proof_approval_counters (
+            fingerprint TEXT PRIMARY KEY,
+            sign_count INTEGER NOT NULL CHECK(sign_count >= 0)
+        )''',
         '''CREATE INDEX IF NOT EXISTS idx_proof_work_engagement
             ON assessment_proof_work(engagement_id, id)''',
     )

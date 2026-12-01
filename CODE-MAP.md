@@ -154,20 +154,18 @@ Import contracts from their owner; pin standalone mirrors with regressions.
   `finding_severity_band` owns the band-departure rule readiness and the finding point read share.
 - `agent/scripts/assess/lib/config.py` checks backend engagement visibility through the
   engagement detail read before commands; summary/readiness assembly belongs to explicit readers.
-- `src/vigil_cli/orchestrator.py:lifecycle_endpoint` selects the managed backend endpoint: owned receipt, configured
-  loopback (`preflight.py:managed_backend_endpoint`), then 127.0.0.1:18000. `paths.py:global_default_install_root` binds
-  global settings to their workspace, and `assess/lib/config.py:resolve_base_url` mirrors CLI URL resolution.
-  See `tests/test_orchestrator_endpoint_selection.py` and `test_assess_workspace_base_url.py`.
+- `orchestrator.py:lifecycle_endpoint` selects the backend bind from its receipt, configured loopback, or 127.0.0.1:18000.
+  `paths.py:global_default_install_root` scopes global settings. `assess/lib/config.py:resolve_base_url` mirrors CLI URL resolution.
 - `app/managed_log.py` rotates detached stdout/stderr. `vigil logs orchestrator --follow` follows by name.
-- `agent/scripts/assess/commands/proof_work.py` renders proof-claim packets through `commands/agent.py` before atomic ownership, validating source identity and deriving mandatory loads through `lib/prompt_census.py`.
-- `agent/scripts/assess/commands/agent.py` captures optional standing briefs by content digest;
-  dispatch packets, launch continuations and `dispatch/handoff_renderer.py` share the immutable path and digest.
-- `code_analysis.py:list_queue_items` and `list_code_files` own exact selected-item/path reads for
-  dispatch preparation. `list_skip_accounting` previews current skips with the terminal accounting predicate.
-  `state_manager/findings.py:count_findings` owns the ledger's count-only read.
-- `app/aggregate_reads.py` owns the aggregate GET budget, coalescing and deadline.
-  `depth_projection_bytes` binds cancellable depth workers to the server's database. `main.py` registers the middleware.
-  See `test_aggregate_read_limiter.py` and `test_terminal_backstop.py`.
+- `assess/commands/proof_work.py` renders claim packets through `commands/agent.py`; `prompt_census.py` derives loads.
+  `services/proof_approval.py` verifies protected approval; `state_manager/proof_work.py` grants authority (ADR 0048).
+  `scripts/enroll_proof_authenticator.py` provisions the pin for `vigil orchestrator enroll-approval`.
+- `assess/commands/agent.py` captures standing briefs by digest; continuations and `handoff_renderer.py` share that identity.
+- `code_analysis.py:list_queue_items` and `list_code_files` own exact dispatch reads. `list_skip_accounting` previews
+  current skips using the terminal accounting predicate. `state_manager/findings.py:count_findings` owns count-only reads.
+- `app/browser_ingress.py` validates HTTP and WebSocket Host and Origin. Vite preserves both headers.
+- `app/aggregate_reads.py` owns the aggregate GET budget, coalescing and deadline. `depth_projection_bytes` binds
+  cancellable depth workers to the server's database. See `test_aggregate_read_limiter.py` and `test_terminal_backstop.py`.
 - `orchestrator/backend/app/json_response.py` owns lossless JSON escaping for validation errors
   and the activity API; activity response models validate Python values before transport rendering.
 - `services/activity_feed.py:get_activity_entry` owns `GET /engagements/{key}/activity/{entry_id}` (`audit:<id>` or

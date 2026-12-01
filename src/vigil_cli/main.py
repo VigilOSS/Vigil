@@ -854,6 +854,7 @@ def _main(argv: list[str], *, project_mode: str | None = None) -> None:
     orch_status_p = orch_sub.add_parser("status")
     orch_status_p.add_argument("--json", action="store_true")
     orch_sub.add_parser("open")
+    orch_sub.add_parser("enroll-approval", help="Register a localhost WebAuthn authenticator for proof approvals")
     orch_build = orch_sub.add_parser(
         "build",
         help="Build the install-side frontend dist (recovery for direct-uvicorn launches that bypass vigil up).",
@@ -2636,6 +2637,10 @@ def _orchestrator(args: argparse.Namespace, install_root: Path) -> None:
                 print(payload["detail"])
     elif args.orchestrator_command == "open":
         webbrowser.open(backend_ui_url(install_root))
+    elif args.orchestrator_command == "enroll-approval":
+        from .orchestrator import enroll_proof_authenticator
+
+        enroll_proof_authenticator(install_root)
     elif args.orchestrator_command == "build":
         build_frontend(install_root, force=args.force)
 

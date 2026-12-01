@@ -14,6 +14,15 @@ def env_flag(name: str, default: bool) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def proof_webauthn_enabled() -> bool:
+    value = os.environ.get("VIGIL_PROOF_WEBAUTHN_ENABLED", "0").strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError("VIGIL_PROOF_WEBAUTHN_ENABLED must be a boolean")
+
+
 @dataclass(frozen=True)
 class Settings:
     app_name: str = "Vigil Orchestrator"
@@ -25,6 +34,9 @@ class Settings:
     report_template_path: Path = APPLICATION_ROOT / "orchestrator" / "report" / "dist" / "template.html"
     agent_source_dir: Path = APPLICATION_ROOT / "agent"
     orchestrator_public_url: str = os.environ.get("VIGIL_PUBLIC_URL", os.environ.get("ORCHESTRATOR_PUBLIC_URL", "http://127.0.0.1:18000"))
+    proof_webauthn_enabled: bool = proof_webauthn_enabled()
+    proof_webauthn_credential_id: str = os.environ.get("VIGIL_PROOF_WEBAUTHN_CREDENTIAL_ID", "")
+    proof_webauthn_public_key: str = os.environ.get("VIGIL_PROOF_WEBAUTHN_PUBLIC_KEY", "")
     auto_refresh_seconds: int = int(os.environ.get("VIGIL_DISCOVERY_REFRESH_SECONDS", "5"))
 
 

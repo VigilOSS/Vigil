@@ -2632,6 +2632,9 @@ export type ProofWork = {
   owed: boolean;
   approved: boolean;
   approval_required: boolean;
+  approval_authenticator_required?: boolean;
+  approval_authenticator_verified?: boolean;
+  binding_digest?: string;
   approval_renewal_required: boolean;
   approval_revocation_work_id: number | null;
   owner_agent_id: string | null;
@@ -2712,6 +2715,40 @@ export function getProofWork(engagementKey: string, workId: number) {
 }
 export function approveProofWork(engagementKey: string, workId: number, approved: boolean, reason?: string) {
   return request<ProofWork>(`/engagements/${encodeURIComponent(engagementKey)}/assessment/proof-work/${workId}/approval`, {method: "POST", body: JSON.stringify({approved, actor: "ui", human_confirmation: approved ? "Approved in the Vigil UI" : null, reason: approved ? null : reason})});
+}
+export type ProofWorkApprovalChallenge = {
+  challenge_id: string;
+  binding_digest: string;
+  public_key: {
+    challenge: string;
+    rpId: string;
+    allowCredentials: { id: string; type: "public-key" }[];
+    timeout: number;
+    userVerification: "required";
+  };
+};
+export type ProofWorkAuthentication = {
+  challenge_id: string;
+  credential: {
+    id: string;
+    rawId: string;
+    type: "public-key";
+    response: { clientDataJSON: string; authenticatorData: string; signature: string; userHandle?: string };
+  };
+};
+
+export function startProofWorkApproval(engagementKey: string, workId: number, bindingDigest: string, signal: AbortSignal) {
+  return request<ProofWorkApprovalChallenge>(`/engagements/${encodeURIComponent(engagementKey)}/assessment/proof-work/${workId}/approval/challenge`, {
+    method: "POST",
+    body: JSON.stringify({ binding_digest: bindingDigest }),
+    signal,
+  });
+}
+export function approveProofWorkWithAuthenticator(engagementKey: string, workId: number, webauthn: ProofWorkAuthentication) {
+  return request<ProofWork>(`/engagements/${encodeURIComponent(engagementKey)}/assessment/proof-work/${workId}/approval`, {
+    method: "POST",
+    body: JSON.stringify({ approved: true, actor: "ui", webauthn }),
+  });
 }
 export function reconcileProofWork(engagementKey: string, workId: number) {
   return request<ProofWork>(`/engagements/${encodeURIComponent(engagementKey)}/assessment/proof-work/${workId}/reconcile`, {method: "POST", body: "{}"});

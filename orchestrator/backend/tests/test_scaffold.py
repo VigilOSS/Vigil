@@ -51,7 +51,7 @@ def test_backend_serves_frontend_build_when_present(isolate_settings):
     (settings.frontend_dist_dir / "index.html").write_text("<html><body>orchestrator</body></html>", encoding="utf-8")
     (settings.frontend_dist_dir / "assets" / "app.js").write_text("console.log('ok')", encoding="utf-8")
 
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1:18000")
     root_response = client.get("/")
     asset_response = client.get("/assets/app.js")
 

@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from vigil_cli import orchestrator
+from vigil_cli import main, orchestrator
 
 
 @pytest.fixture
@@ -214,3 +214,23 @@ signal.pause()
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait(timeout=5)
+
+
+def test_enroll_approval_launches_the_matched_credential_helper(isolated_launch, monkeypatch):
+    application, workspace = isolated_launch
+    runs = []
+
+    def run(argv, **kwargs):
+        runs.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(orchestrator.subprocess, "run", run)
+
+    main.main(["--root", str(workspace), "orchestrator", "enroll-approval"])
+
+    (argv, kwargs), = runs
+    assert argv == [
+        "uv", "run", "--frozen", "--no-install-project", "--directory",
+        str(application / "orchestrator/backend"), "python", "-m", "scripts.enroll_proof_authenticator",
+    ]
+    assert Path(kwargs["env"]["UV_PROJECT_ENVIRONMENT"]).is_relative_to(workspace / "cache")

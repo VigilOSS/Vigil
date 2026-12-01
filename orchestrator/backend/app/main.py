@@ -34,13 +34,14 @@ from .api.query_params import REJECT_UNKNOWN_QUERY_PARAMS
 from .api.report_export import router as report_export_router
 from .api.remediation import router as remediation_router
 from .api.submissions import router as submissions_router
+from .browser_ingress import BrowserIngressMiddleware
 from .config import settings
 from .db import database_readiness_flags, get_connection, init_db
 from .json_response import LosslessJSONResponse
 from .request_diagnostics import RequestDiagnostics, RequestDiagnosticsMiddleware
 from .services.backup import start_scheduler as start_backup_scheduler, stop_scheduler as stop_backup_scheduler
 from .services.engagements import get_engagement_or_404, maybe_sync_engagements
-from .ws import broadcaster, websocket_origin_allowed
+from .ws import broadcaster
 
 logger = logging.getLogger(__name__)
 request_diagnostics = RequestDiagnostics()
@@ -388,6 +389,7 @@ app = FastAPI(title=settings.app_name, lifespan=lifespan)
 # aggregate-read turn is still a request in flight.
 app.add_middleware(AggregateReadMiddleware)
 app.add_middleware(RequestDiagnosticsMiddleware, diagnostics=request_diagnostics)
+app.add_middleware(BrowserIngressMiddleware)
 
 
 @app.exception_handler(RequestValidationError)
@@ -460,11 +462,6 @@ def readyz() -> JSONResponse | dict[str, object]:
 
 @app.websocket("/ws/engagements/{engagement_key}")
 async def engagement_stream(websocket: WebSocket, engagement_key: str) -> None:
-    if not websocket_origin_allowed(
-        websocket.headers.get("origin"), settings.orchestrator_public_url
-    ):
-        await websocket.close(code=1008, reason="untrusted websocket origin")
-        return
     await to_thread.run_sync(get_engagement_or_404, engagement_key)
     await broadcaster.connect(engagement_key, websocket)
     try:

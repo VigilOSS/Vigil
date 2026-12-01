@@ -140,7 +140,7 @@ def test_healthz_stays_responsive_while_a_write_handler_runs(
     async def scenario() -> tuple[float, list[float], int]:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
-            transport=transport, base_url="http://testserver"
+            transport=transport, base_url="http://127.0.0.1:18000"
         ) as ac:
             # Kick off the slow write; do NOT await it yet.
             write_task = asyncio.create_task(
@@ -209,7 +209,7 @@ def test_harness_detects_a_stalled_loop_control(isolate_settings):
         async def scenario() -> list[float]:
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(
-                transport=transport, base_url="http://testserver"
+                transport=transport, base_url="http://127.0.0.1:18000"
             ) as ac:
                 # Measure each healthz's completion relative to ONE shared
                 # reference captured before anything is scheduled, so the result

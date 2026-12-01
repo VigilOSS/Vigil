@@ -325,6 +325,27 @@ def _backend_environment(workspace: Path, application_root: Path) -> Path:
     return workspace_path(workspace, "cache") / f"backend-{digest.hexdigest()[:24]}"
 
 
+def enroll_proof_authenticator(install_root: Path) -> None:
+    """Run the enrollment helper from the workspace's matched release."""
+    application = application_root_for_workspace(install_root)
+    backend = application / "orchestrator" / "backend"
+    env = {
+        **os.environ,
+        "UV_PROJECT_ENVIRONMENT": str(_backend_environment(install_root, application)),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    argv = [
+        "uv", "run", "--frozen", "--no-install-project", "--directory", str(backend),
+        "python", "-m", "scripts.enroll_proof_authenticator",
+    ]
+    try:
+        subprocess.run(argv, env=env, check=True)
+    except FileNotFoundError as exc:
+        raise SystemExit("uv is required to enroll a proof approval authenticator.") from exc
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit(exc.returncode) from exc
+
+
 def _sync_backend_environment(application_root: Path, *, env: dict[str, str], log_file: Path) -> None:
     """Provision only locked dependencies outside the immutable application."""
     environment = env["UV_PROJECT_ENVIRONMENT"]

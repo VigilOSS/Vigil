@@ -104,6 +104,8 @@ with two owners, a mirror that must be pinned, a registration that is easy to mi
   is the CLI listing), `analysis-queue?current_only=` lanes (stats SQL), `repos/review-progress`, readiness `track_enabled`.
 - `state_manager/proof_work.py` owns current proof preparation, atomic dispatch claims, live approval independent of bindings, derived `queue_state`/`reverification_required`, and explicit release after execution ends.
   `api/assessment_proof_work.py` and `commands/proof_work.py` expose it; finding status and its `next_test` still own proof owed.
+  `services/proof_approval.py` verifies WebAuthn against the service pin and the current work in the same write transaction.
+  The operator enrolls the pin through the standalone backend script (ADR 0048).
   `_early_proof_eligible` admits initial unreviewed work without changing the parked obligation roster or reviving invalidated verification.
   `orchestrator/backend/app/services/scope_admission.py` bridges to the canonical agent scope matcher.
 - `state_manager/finding_next_tests.py` owns runtime proof plans, written with the parking transition,

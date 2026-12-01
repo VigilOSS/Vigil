@@ -255,7 +255,7 @@ def isolate_settings(test_root):
 
 @pytest.fixture
 def client(isolate_settings):
-    with TestClient(app) as test_client:
+    with TestClient(app, base_url="http://127.0.0.1:18000") as test_client:
         yield test_client
 
 

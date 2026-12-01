@@ -22,6 +22,7 @@ from .finding_next_tests import (
 )
 from .finding_snapshots import finding_code_snapshot_status
 from .finding_change_policy import CLAIM_DIGEST_VERSION, claim_digest, recorded_digest_version
+from .. import proof_approval
 from ..engagements import get_engagement_view_or_404
 from ..scope_admission import admitted_host
 
@@ -322,6 +323,8 @@ def _serialize(connection, engagement_id, row, *, with_history=True, view=None):
     )] if with_history else []
     data.update(_approval_state(connection, data))
     data['approval_required'] = data['route'] == 'web' and not _approved(view, data)
+    if data['approval_authenticator_required']:
+        data['approved'] = data['approval_decision'] == 'approved'
     if (data['status'] in _LIVE_WORK_STATUSES and data['approval_required']
             and data['owner_dispatch_id'] is not None) and (
         not data['blocker'] or data['blocker_cause'] == 'approval'
@@ -360,7 +363,15 @@ def _approval_state(connection, work):
         "SELECT id,details_json FROM assessment_proof_work_events WHERE work_id=? "
         "AND action='approval' ORDER BY id DESC LIMIT 1", (work_id,),
     ).fetchone()
-    approved = bool(decision and json.loads(decision['details_json'])['approved'])
+    details = json.loads(decision['details_json']) if decision else {}
+    protected = proof_approval.required_for(work['route'])
+    receipt = details.get('webauthn')
+    authenticator = proof_approval.configured_authenticator() if isinstance(receipt, dict) else None
+    verified = bool(
+        authenticator and receipt.get('credential_fingerprint') == authenticator.fingerprint
+        and receipt.get('user_verified') is True and receipt.get('binding_digest') == work['binding_digest']
+    )
+    approved = bool(details.get('approved') and (verified or not protected))
     # UNION visits each work once, including a restored A -> B -> A context.
     # Earlier rows cover historical preparations without explicit lineage events.
     stop = connection.execute(
@@ -383,6 +394,9 @@ def _approval_state(connection, work):
         'approval_decision': 'revoked' if stop else 'approved' if current_approval else None,
         'approval_renewal_required': work['route'] == 'web' and bool(previous or epoch) and not current_approval,
         'approval_revocation_work_id': stop['work_id'] if stop else None,
+        'approval_authenticator_required': protected,
+        'approval_authenticator_verified': current_approval and verified,
+        'approval_epoch': max((event['id'] for event in (epoch, decision, stop) if event), default=0),
     }
 
 
@@ -390,7 +404,8 @@ def _approved(view, work):
     if work['approval_decision'] == 'revoked':
         return False
     return (work['approval_decision'] == 'approved'
-            or (not work['approval_renewal_required'] and view.exploit_policy == 'full_send'))
+            or (not work['approval_authenticator_required'] and not work['approval_renewal_required']
+                and view.exploit_policy == 'full_send'))
 
 
 def _require_authorized(work):
@@ -617,20 +632,44 @@ def prepare_proof_work(engagement_id: int, *, finding_slug: str, route: str,
         return _serialize(connection, engagement_id, _row(connection, engagement_id, work_id))
 
 
-def approve_proof_work(engagement_id: int, work_id: int, *, approved: bool,
-                       actor: str, human_confirmation: str | None = None,
-                       reason: str | None = None) -> dict:
+def proof_approval_challenge(engagement_id: int, work_id: int, *, binding_digest: str) -> dict:
     with _common.get_connection() as connection:
         connection.execute('BEGIN IMMEDIATE')
         work = _serialize(connection, engagement_id, _row(connection, engagement_id, work_id))
+        if not work['approval_authenticator_required']:
+            _fail('Authenticator approval is unavailable for this proof work')
+        _require_current(work)
+        if work['status'] not in _LIVE_WORK_STATUSES or work['binding_digest'] != binding_digest:
+            _fail('Approval is available only for the current displayed proof work')
+        return proof_approval.issue_challenge(connection, work)
+
+
+def approve_proof_work(engagement_id: int, work_id: int, *, approved: bool,
+                       actor: str, human_confirmation: str | None = None,
+                       reason: str | None = None, webauthn: dict | None = None) -> dict:
+    with _common.get_connection() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        work = _serialize(connection, engagement_id, _row(connection, engagement_id, work_id))
+        receipt = None
         if approved:
             _require_current(work)
+            if work['approval_authenticator_required']:
+                if webauthn is None or actor != 'ui':
+                    _fail('Approve this exact work with the enrolled authenticator in the Vigil UI', 403)
+                if work['status'] not in _LIVE_WORK_STATUSES:
+                    _fail('Only active proof work can receive authenticator approval')
+                receipt = proof_approval.verify_challenge(connection, work, webauthn)
+            elif webauthn is not None:
+                _fail('Authenticator approval is unavailable for this proof work')
         connection.execute('UPDATE assessment_proof_work SET approved=?,updated_at=CURRENT_TIMESTAMP '
                            'WHERE id=?', (int(approved), work_id))
-        _event(connection, work_id, 'approval', {
+        details = {
             'approved': approved, 'actor': actor,
             'human_confirmation': human_confirmation, 'reason': reason,
-        })
+        }
+        if receipt is not None:
+            details['webauthn'] = receipt
+        _event(connection, work_id, 'approval', details)
         if approved and work['status'] in _LIVE_WORK_STATUSES and work['blocker_cause'] == 'approval':
             connection.execute(
                 "UPDATE assessment_proof_work SET status=?,blocker='',blocker_cause=NULL WHERE id=?",

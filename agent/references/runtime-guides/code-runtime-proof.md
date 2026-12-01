@@ -45,12 +45,10 @@ finding, under the same ownership, source, and execution-approval gates. `reveri
 is listed separately: an invalidating edit or reopen made that proof historical, and it needs a
 fresh independent verdict.
 
-Live proof needs human approval once **per work item and current preparation**, recorded with
-`vigil assess proof-work approve <id> --human-confirmation <text>`, or an applicable initial
-`full_send` policy. One human answer may name several work IDs; record it against each. Re-preparation
-needs a fresh answer, including under `full_send`. Selected exploit-candidate approval does not
-authorize parked proof. The specialist uses the recorded authority without asking again; missing or
-revoked authority is your blocker.
+Live proof needs authority for the **work item and current preparation**. Follow
+`vigil assess contract proof-work approve` for the recorded approval mode. Protected approval
+requires the human to confirm in **Proof work**. The specialist reads current authority without
+asking again. Report missing or revoked approval as a blocker to the operator.
 
 `vigil assess proof-work revoke <id> --reason <text>` records a stop, even on stale work, that
 survives re-preparation for that finding and route until a later exact-work approval. It does not

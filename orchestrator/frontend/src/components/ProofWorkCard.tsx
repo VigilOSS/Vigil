@@ -19,6 +19,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import "../styles/proof-work.css";
 import {
   approveProofWork,
+  approveProofWorkWithAuthenticator,
   getProofWork,
   prepareProofWork,
   reconcileProofWork,
@@ -37,6 +38,7 @@ import {
   type ProofAction,
   type ProofRoute,
 } from "../lib/proofWorkApi";
+import { verifyProofWorkApproval } from "../lib/proofWorkWebAuthn";
 import { engagementHref } from "../lib/workspaceRoutes";
 import { TimeStamp } from "./formatting";
 import { StatusPill, humanizeStatus } from "./ui";
@@ -257,39 +259,107 @@ function ApproveControl({
   writesDisabled: boolean;
   onAction: ProofWorkCardProps["onAction"];
 }) {
-  const [confirming, setConfirming] = useState(false);
+  const requiresAuthenticator = work.approval_authenticator_required === true;
+  const [review, setReview] = useState<{ bindingDigest?: string; requiresAuthenticator: boolean } | null>(null);
+  const [stage, setStage] = useState<"verify" | "save" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const attemptRef = useRef<AbortController | null>(null);
+  const reviewRef = useRef<HTMLDivElement>(null);
+  const openerRef = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
+  const changed = review !== null
+    && (review.bindingDigest !== work.binding_digest || review.requiresAuthenticator !== requiresAuthenticator);
   const blocked = busy || writesDisabled || !work.current || !work.owed;
-  if (!confirming) {
+
+  useEffect(() => () => {
+    attemptRef.current?.abort();
+    attemptRef.current = null;
+  }, [engagementKey, work.id, work.binding_digest, requiresAuthenticator]);
+
+  useEffect(() => {
+    if (review) {
+      reviewRef.current?.focus();
+    } else if (restoreFocus.current) {
+      restoreFocus.current = false;
+      openerRef.current?.focus();
+    }
+  }, [review]);
+
+  const cancel = () => {
+    attemptRef.current?.abort();
+    attemptRef.current = null;
+    setStage(null);
+    setError(null);
+    restoreFocus.current = true;
+    setReview(null);
+  };
+  const confirm = async () => {
+    if (!review || blocked || changed || attemptRef.current) return;
+    if (!review.requiresAuthenticator) {
+      if (await onAction(() => approveProofWork(engagementKey, work.id, true))) setReview(null);
+      return;
+    }
+    if (!review.bindingDigest) {
+      setError("Approval details are unavailable. Reload proof work before confirming.");
+      return;
+    }
+    const controller = new AbortController();
+    attemptRef.current = controller;
+    setError(null);
+    setStage("verify");
+    try {
+      const webauthn = await verifyProofWorkApproval(engagementKey, work.id, review.bindingDigest, controller.signal);
+      if (controller.signal.aborted) return;
+      setStage("save");
+      const approved = await onAction(() => approveProofWorkWithAuthenticator(engagementKey, work.id, webauthn));
+      if (approved && !controller.signal.aborted) setReview(null);
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      if (attemptRef.current === controller) {
+        attemptRef.current = null;
+        setStage(null);
+      }
+    }
+  };
+
+  if (!review) {
     return (
       <button
         type="button"
         className="qa-btn primary"
         aria-label={`Approve live proof ${work.id}`}
         disabled={blocked}
-        onClick={() => setConfirming(true)}
+        ref={openerRef}
+        onClick={() => setReview({ bindingDigest: work.binding_digest, requiresAuthenticator })}
       >
         Approve this live proof…
       </button>
     );
   }
   return (
-    <div className="proof-confirm" role="group" aria-label={`Confirm approval for proof ${work.id}`}>
+    <div className="proof-confirm" role="group" aria-label={`Confirm approval for proof ${work.id}`} ref={reviewRef} tabIndex={-1}>
       <p>
         Approving lets the verifier that claims proof #{work.id} for {work.finding_slug} send live requests
         to <strong>{work.target_hosts.join(", ") || "no hosts"}</strong> for this objective only:
       </p>
       <blockquote>{work.objective}</blockquote>
+      {review.requiresAuthenticator && work.next_test && <NextTestPlan nextTest={work.next_test} />}
       <p>Changing the finding, plan, or hosts later requires a fresh approval.</p>
+      {review.requiresAuthenticator && <p>Use a registered passkey or security key to confirm.</p>}
+      {changed && <p className="error-text" role="alert">Proof work changed. Close this review and open it again.</p>}
+      {!changed && error && <p className="error-text" role="alert">{error}</p>}
+      {!changed && stage && <p role="status">{stage === "verify" ? "Waiting for passkey verification…" : "Recording verified approval…"}</p>}
       <div className="proof-form-actions">
         <button
           type="button"
           className="qa-btn primary"
-          disabled={blocked}
-          onClick={() => void onAction(() => approveProofWork(engagementKey, work.id, true)).then((ok) => { if (ok) setConfirming(false); })}
+          disabled={blocked || changed || stage !== null}
+          onClick={() => void confirm()}
         >
-          Confirm approval
+          {review.requiresAuthenticator ? "Confirm with passkey" : "Confirm approval"}
         </button>
-        <button type="button" className="qa-btn" onClick={() => setConfirming(false)}>Cancel</button>
+        <button type="button" className="qa-btn" disabled={stage === "save" && !changed} onClick={cancel}>Cancel</button>
       </div>
     </div>
   );

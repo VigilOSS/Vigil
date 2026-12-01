@@ -86,7 +86,7 @@ def test_a_write_completes_while_aggregate_readers_hold_their_budget(
         original = limiter.total_tokens
         limiter.total_tokens = POOL
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://acme.example"
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:18000"
         ) as http:
             readers = [
                 asyncio.create_task(http.get(query)) for query in _distinct_readiness_queries()
@@ -134,7 +134,7 @@ def test_identical_aggregate_reads_share_one_fresh_flight(client, isolate_settin
 
     async def scenario():
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://acme.example"
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:18000"
         ) as http:
             first = asyncio.create_task(http.get(query))
             await _until(lambda: state["active"] == 1)

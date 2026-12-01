@@ -7,7 +7,8 @@ import pytest
 from starlette.websockets import WebSocketDisconnect
 
 
-_LOCAL_ORIGIN = "http://127.0.0.1:18000"
+_LOCAL_AUTHORITY = "127.0.0.1:18000"
+_LOCAL_ORIGIN = f"http://{_LOCAL_AUTHORITY}"
 
 
 def test_websocket_receives_new_event_payload(client, isolate_settings):
@@ -25,7 +26,7 @@ def test_websocket_receives_new_event_payload(client, isolate_settings):
     )
 
     with client.websocket_connect(
-        f"/ws/engagements/{key}", headers={"origin": _LOCAL_ORIGIN}
+        f"/ws/engagements/{key}", headers={"host": _LOCAL_AUTHORITY, "origin": _LOCAL_ORIGIN}
     ) as websocket:
         response = client.post(
             f"/engagements/{key}/events",
@@ -59,7 +60,9 @@ def test_websocket_rejects_nonlocal_origins(client, isolate_settings, origin):
         json.dumps({"hostname": "example.com", "scope": ["example.com"]}),
         encoding="utf-8",
     )
-    headers = {"origin": origin} if origin is not None else {}
+    headers = {"host": _LOCAL_AUTHORITY}
+    if origin is not None:
+        headers["origin"] = origin
 
     with pytest.raises(WebSocketDisconnect) as exc:
         with client.websocket_connect(
