@@ -557,3 +557,53 @@ it("says the awaiting-verification figure includes merged and false-positive fin
   view.rerender(<OverviewTab {...props} assessmentSummary={summary} />);
   expect(attention().textContent).not.toContain("included");
 });
+
+it("shows a summary refresh failure beside the previous counts and clears it on recovery", async () => {
+  const summary = { finding_count: 2, report_blocker_count: 3 } as AssessmentSummary;
+  const view = render(<OverviewTab {...props} assessmentSummary={summary} summaryLoadError="Summary offline" />);
+  const attention = screen.getByRole("region", { name: "Needs attention" });
+  expect(within(attention).getByRole("status").textContent).toContain("Showing last loaded counts");
+  expect(within(attention).getByRole("status").textContent).toContain("Summary offline");
+  expect(within(attention).getByRole("button", { name: "3 report blockers" })).toBeTruthy();
+
+  view.rerender(<OverviewTab {...props} assessmentSummary={summary} />);
+  expect(within(attention).queryByText(/Showing last loaded counts/)).toBeNull();
+  await screen.findByTestId("readiness-panel");
+});
+
+it("shows unavailable charts after the initial summary request fails", async () => {
+  render(<OverviewTab {...props} summaryLoadError="Summary offline" />);
+  const charts = screen.getByTestId("overview-charts");
+  const coverage = screen.getByRole("heading", { name: "Coverage" }).closest("section")!;
+  for (const section of [charts, coverage]) {
+    expect(within(section).getByText("Engagement summary unavailable.")).toBeTruthy();
+    expect(section.querySelector("[aria-busy=true]")).toBeNull();
+  }
+  await screen.findByTestId("readiness-panel");
+});
+
+it("keeps a failed report-check refresh beside its previous result", async () => {
+  const view = render(<OverviewTab {...props} />);
+  const reportChecks = await screen.findByTestId("readiness-panel");
+  expect(within(reportChecks).getByText("Ready")).toBeTruthy();
+  vi.mocked(getReportReadiness).mockRejectedValueOnce(new Error("Report service offline"));
+  view.rerender(<OverviewTab {...props} readinessRefreshVersion={1} />);
+  expect((await within(reportChecks).findByRole("status")).textContent).toContain("Report service offline");
+  expect(within(reportChecks).getByText("Ready (last check)")).toBeTruthy();
+
+  view.rerender(<OverviewTab {...props} readinessRefreshVersion={2} />);
+  await waitFor(() => expect(within(reportChecks).getByText("Ready")).toBeTruthy());
+  expect(within(reportChecks).queryByText(/Report service offline/)).toBeNull();
+});
+
+it("keeps zero counts as text and sends positive counts to report checks while details load", () => {
+  vi.mocked(getReportReadiness).mockReturnValue(new Promise<never>(() => {}));
+  const summary = { coverage_blocker_count: 0, report_blocker_count: 2 } as AssessmentSummary;
+  render(<OverviewTab {...props} assessmentSummary={summary} />);
+  const attention = screen.getByRole("region", { name: "Needs attention" });
+  expect(within(attention).getByText("surfaces block the coverage check").textContent).toContain("0");
+  expect(within(attention).queryByRole("button", { name: /surfaces block/ })).toBeNull();
+  const reportChecks = screen.getByRole("region", { name: "Report checks" });
+  fireEvent.click(within(attention).getByRole("button", { name: "2 report blockers" }));
+  expect(document.activeElement).toBe(reportChecks);
+});

@@ -17,6 +17,9 @@
 .overview-attention .overview-attention-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 .overview-attention .overview-attention-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+.overview-load-message { margin: 6px 0; overflow-wrap: anywhere; }
+.overview-report-checks:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
 /* Finding queue: severity | title | workflow | verification. Titles read as
  * text in both themes (the record opens on click), like Findings rows. */
 .overview-queue-purpose { margin: 0 0 4px; }

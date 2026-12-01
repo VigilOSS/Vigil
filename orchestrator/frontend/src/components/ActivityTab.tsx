@@ -149,6 +149,7 @@ function errorText(error: unknown, fallback: string) {
 
 /** An entry read by id because the list does not hold it, or why that read failed. */
 type EntryRead = { engagementKey: string; id: string; item: ActivityItem | null; error: string | null };
+type FeedError = { kind: "page" | "refresh"; message: string };
 
 export function ActivityTab({
   engagementKey,
@@ -169,7 +170,8 @@ export function ActivityTab({
   const [categories, setCategories] = useState<ActivityCategory[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<FeedError | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   // The last read of an older page failed; the next one retries.
   const [olderError, setOlderError] = useState<string | null>(null);
   // The dispatch cards and bursts showing their member rows.
@@ -221,6 +223,8 @@ export function ActivityTab({
   // A first-page load replaces the rows; a refresh that arrives meanwhile
   // waits for it and catches up from the page it lands.
   const pageLoadingRef = useRef(false);
+  // A cursor only belongs to the current filters once their first page has landed.
+  const pageReadyRef = useRef(false);
   const refreshAfterPageRef = useRef(false);
   const refreshRef = useRef<() => void>(() => {});
   const lastRefreshVersionRef = useRef(refreshVersion);
@@ -399,6 +403,7 @@ export function ActivityTab({
     const saved = restoreRef.current?.filters === filtersKey(filters) ? restoreRef.current : null;
     const target = Math.min(saved?.rows ?? 0, MAX_RESTORE_ROWS);
     pageLoadingRef.current = true;
+    pageReadyRef.current = false;
     setLoading(true);
     // An older-page read from the previous generation is discarded on arrival.
     loadingOlderRef.current = false;
@@ -422,6 +427,7 @@ export function ActivityTab({
         setFresh(new Set());
         setNow(Date.now());
         applyMeta(page);
+        pageReadyRef.current = true;
         // New results read from their first entry; a restored view returns
         // to its saved position when these rows are on screen.
         if (openRef.current !== null) setScrollEpoch((epoch) => epoch + 1);
@@ -437,7 +443,7 @@ export function ActivityTab({
       } catch (cause) {
         if (generation !== generationRef.current) return;
         if (await recoverCategories(generation)) return;
-        if (generation === generationRef.current) setError(errorText(cause, "Activity could not be loaded"));
+        if (generation === generationRef.current) setError({ kind: "page", message: errorText(cause, "") });
       } finally {
         if (generation === generationRef.current) {
           pageLoadingRef.current = false;
@@ -449,7 +455,7 @@ export function ActivityTab({
         }
       }
     })();
-  }, [query, applyMeta, replaceRows, commitPending, commitHasOlder, recoverCategories, filters]);
+  }, [query, applyMeta, replaceRows, commitPending, commitHasOlder, recoverCategories, filters, loadAttempt]);
 
   const investigating = openId !== null;
 
@@ -467,8 +473,8 @@ export function ActivityTab({
 
   // Remember the loaded depth, open cards and bursts, and scroll for the return trip.
   const saveView = useCallback(() => {
-    // Mid-load the rows are the previous filters' (or none): keep the last save.
-    if (pageLoadingRef.current) return;
+    // While a replacement is pending or failed, any rows still belong to the previous load.
+    if (!pageReadyRef.current) return;
     writeSavedView(engagementKey, {
       filters: filtersKey(filters),
       rows: rowsRef.current.length,
@@ -554,12 +560,16 @@ export function ActivityTab({
   }, [query, applyMeta, replaceRows, commitArrivals, commitPending, commitHasOlder]);
 
   const runRefresh = useCoalescedRunner(async () => {
+    if (!pageLoadingRef.current && !pageReadyRef.current) {
+      setLoadAttempt((attempt) => attempt + 1);
+      return;
+    }
     const generation = generationRef.current;
     try {
       await catchUp();
       if (generation === generationRef.current) setError(null);
     } catch (cause) {
-      if (generation === generationRef.current) setError(errorText(cause, "Newer activity could not be loaded"));
+      if (generation === generationRef.current) setError({ kind: "refresh", message: errorText(cause, "") });
     }
   });
   refreshRef.current = () => void runRefresh();
@@ -607,7 +617,7 @@ export function ActivityTab({
   // steps past the loaded edge.
   const loadOlder = useCallback(async () => {
     const tail = rowsRef.current[rowsRef.current.length - 1];
-    if (!tail || loadingOlderRef.current) return;
+    if (!tail || !pageReadyRef.current || loadingOlderRef.current) return;
     const generation = generationRef.current;
     const epoch = rowsEpochRef.current;
     loadingOlderRef.current = true;
@@ -756,11 +766,11 @@ export function ActivityTab({
   const listPending = loading && rows.length === 0;
   const ledger = useMemo(() => ({
     rows: listPending ? null : rows,
-    complete: !hasOlder,
+    complete: !hasOlder || error?.kind === "page",
     extending: loadingOlder,
     extendError: olderError,
     loadOlder,
-  }), [listPending, rows, hasOlder, loadingOlder, olderError, loadOlder]);
+  }), [listPending, rows, hasOlder, loadingOlder, olderError, loadOlder, error?.kind]);
   const stepNavigation = useWindowedNavigation({
     order: shown.order,
     current: openId,
@@ -773,7 +783,7 @@ export function ActivityTab({
   const navigation: RecordNavigation = !openItem
     ? { index: undefined, total: undefined, error: read?.error ?? undefined }
     : error && rows.length === 0
-      ? { index: undefined, total: undefined, error }
+      ? { index: undefined, total: undefined, error: error.message || "Activity could not be loaded." }
       : stepNavigation;
   const outsideLoaded = openItem && navigation.index === null ? rows.length : null;
 
@@ -791,6 +801,7 @@ export function ActivityTab({
   const filterCount = (filters.categories !== null ? 1 : 0) + (filters.actor ? 1 : 0) + (filters.q ? 1 : 0) + (filters.range ? 1 : 0);
   const filtered = filterCount > 0;
   const firstLoad = loading && rows.length === 0 && !error;
+  const pageError = error?.kind === "page";
   const soleCategory = selected.length === 1 ? selected[0] : null;
 
   return (
@@ -799,7 +810,7 @@ export function ActivityTab({
         title="Activity"
         titleId="activity-title"
         purpose="Everything that happened in this engagement — decisions, findings, agent work, notes and files — newest first."
-        stats={[{ value: total, label: filtered ? "matching entries" : "entries" }]}
+        stats={pageError ? undefined : [{ value: total, label: filtered ? "matching entries" : "entries" }]}
         status={loading && rows.length > 0 ? "Updating…" : null}
         hidden={investigating}
       />
@@ -891,7 +902,7 @@ export function ActivityTab({
             </FilterGroup>
             <ClearFiltersButton count={filterCount} onClear={clearFilters} />
           </div>
-          {total != null && (
+          {total != null && !pageError && (
             <ResultsSummary
               className="activity-results"
               shown={rows.length}
@@ -901,6 +912,22 @@ export function ActivityTab({
             />
           )}
         </div>
+
+        {error && (
+          <div className="activity-load-error">
+            <p className="activity-error" role="alert">
+              <strong>{pageError ? "Activity could not be loaded." : "Activity could not be refreshed."}</strong>
+              {rows.length > 0 && " Showing entries from the last successful load."}
+              {error.message && ` ${error.message}`}
+            </p>
+            <button type="button" className="ui-button" onClick={() => {
+              scrollRef.current?.focus({ preventScroll: true });
+              void runRefresh("join");
+            }}>
+              Try again
+            </button>
+          </div>
+        )}
 
         <div
           key={scrollEpoch}
@@ -917,7 +944,6 @@ export function ActivityTab({
               {pendingNew.length === 1 ? "1 new entry" : `${pendingNew.length} new entries`} — show
             </button>
           )}
-          {error && <p className="activity-error" role="alert">{error}</p>}
           {firstLoad && (
             <div className="activity-skeleton" role="status" aria-label="Loading activity">
               {Array.from({ length: 10 }, (_, index) => (
@@ -950,7 +976,7 @@ export function ActivityTab({
               </ul>
             </section>
           ))}
-          {rows.length > 0 && (
+          {rows.length > 0 && !pageError && (
             <footer className="activity-foot">
               {olderError && <p className="activity-error" role="alert">Older entries could not be loaded: {olderError}</p>}
               {hasOlder ? (

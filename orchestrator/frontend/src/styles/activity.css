@@ -330,6 +330,15 @@
 .activity-slow { margin: 6px 20px; }
 .activity-slow .slow-load-hint { margin: 0; }
 .activity-error { margin: 10px 20px; color: var(--danger); font-size: 13px; }
+.activity-load-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--divider);
+}
+.activity-load-error .activity-error { margin: 0; overflow-wrap: anywhere; }
 .activity-foot { padding: 16px 20px 28px; text-align: center; }
 .activity-foot .meta-text { margin: 0; color: var(--muted); font-size: 12px; }
 

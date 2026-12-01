@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TabBar } from "./TabBar";
@@ -41,6 +41,45 @@ describe("TabBar", () => {
     fireEvent.keyDown(tabs[3], { key: "End" });
     expect(document.activeElement).toBe(tabs.at(-1));
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("keeps one tab stop while exploring tabs and restores the selected tab on re-entry", () => {
+    const onChange = vi.fn();
+    render(<><TabBar active="coverage" onChange={onChange} /><button type="button">Outside</button></>);
+    const coverage = screen.getByRole("tab", { name: "Coverage" });
+    const http = screen.getByRole("tab", { name: "HTTP" });
+    act(() => coverage.focus());
+
+    fireEvent.keyDown(coverage, { key: "ArrowUp" });
+
+    expect(document.activeElement).toBe(http);
+    expect(http.tabIndex).toBe(0);
+    expect(coverage.tabIndex).toBe(-1);
+    expect(coverage.getAttribute("aria-selected")).toBe("true");
+    expect(onChange).not.toHaveBeenCalled();
+
+    act(() => screen.getByRole("button", { name: "Outside" }).focus());
+
+    expect(coverage.tabIndex).toBe(0);
+    expect(http.tabIndex).toBe(-1);
+  });
+
+  it("returns focus to the visible view button when a menu choice collapses the rail", () => {
+    const onChange = vi.fn();
+    render(<TabBar active="coverage" onChange={onChange} />);
+    const toggle = screen.getByRole("button", { name: "View: Coverage" });
+    fireEvent.click(toggle);
+
+    const coverage = screen.getByRole("tab", { name: "Coverage" });
+    const code = screen.getByRole("tab", { name: "Code" });
+    fireEvent.keyDown(coverage, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(code);
+
+    fireEvent.click(code);
+
+    expect(onChange).toHaveBeenCalledExactlyOnceWith("code");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(toggle);
   });
 
   it("collapses into a menu button that names the open view and closes after a choice", () => {

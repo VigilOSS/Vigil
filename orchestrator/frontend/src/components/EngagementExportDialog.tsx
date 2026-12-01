@@ -4,8 +4,9 @@ import { createPortal } from "react-dom";
 import { useBodyScrollLock, useModalFocus } from "../lib/modalScrollLock";
 import { SEVERITY_ORDER, severityLabel, type FindingSeverity } from "./ui/SeverityTag";
 
-export function EngagementExportDialog({ exporting, onClose, onExport, triggerRef }: {
+export function EngagementExportDialog({ exporting, error, onClose, onExport, triggerRef }: {
   exporting: boolean;
+  error: string | null;
   onClose: () => void;
   onExport: (minimumSeverity?: FindingSeverity) => void;
   triggerRef: RefObject<HTMLButtonElement | null>;
@@ -54,6 +55,7 @@ export function EngagementExportDialog({ exporting, onClose, onExport, triggerRe
           </button>
         </footer>
         {exporting && <p role="status">Preparing export…</p>}
+        {error && <p role="alert" className="engagement-export-error">{error}</p>}
       </div>
     </div>,
     document.body,

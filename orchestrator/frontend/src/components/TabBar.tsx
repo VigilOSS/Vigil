@@ -4,6 +4,8 @@ import { ChevronDown, Menu } from "lucide-react";
 
 import type { RailBadge } from "../lib/railBadges";
 
+import "./TabBar.css";
+
 // Rail groups, in visual order. Keyboard navigation follows this order too.
 //   Overview      — at-a-glance dashboard, always first and ungrouped
 //   Deliverables  — what the engagement produces for a human to review:
@@ -68,6 +70,7 @@ export function TabBar({ active, onChange, badges }: TabBarProps) {
   const toggleRef = useRef<HTMLButtonElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [focusedTab, setFocusedTab] = useState<TabKey | null>(null);
   const activeTab = TABS.find((tab) => tab.key === active);
   const activeBadge = badges?.[active];
 
@@ -105,6 +108,7 @@ export function TabBar({ active, onChange, badges }: TabBarProps) {
   }
 
   function choose(tab: TabKey) {
+    if (menuOpen) toggleRef.current?.focus({ preventScroll: true });
     setMenuOpen(false);
     onChange(tab);
   }
@@ -140,7 +144,16 @@ export function TabBar({ active, onChange, badges }: TabBarProps) {
         )}
         <ChevronDown size={14} aria-hidden="true" className="workspace-rail-toggle-chevron" />
       </button>
-      <nav id="workspace-rail-tabs" className="tab-bar workspace-rail" role="tablist" aria-label="Engagement views" aria-orientation="vertical">
+      <nav
+        id="workspace-rail-tabs"
+        className="tab-bar workspace-rail"
+        role="tablist"
+        aria-label="Engagement views"
+        aria-orientation="vertical"
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setFocusedTab(null);
+        }}
+      >
         {TAB_GROUPS.map(group => <div className="workspace-nav-group" key={group.label ?? "top"} role="presentation">
           {group.label && <p className="workspace-nav-label">{group.label}</p>}
           {group.keys.map((key) => {
@@ -156,7 +169,8 @@ export function TabBar({ active, onChange, badges }: TabBarProps) {
             id={`workspace-tab-${tab.key}`}
             aria-controls="workspace-panel"
             aria-selected={active === tab.key}
-            tabIndex={active === tab.key ? 0 : -1}
+            tabIndex={(focusedTab ?? active) === tab.key ? 0 : -1}
+            onFocus={() => setFocusedTab(tab.key)}
             className={`tab-button ${active === tab.key ? "tab-active" : ""}`}
             onClick={() => choose(tab.key)}
             onKeyDown={(event) => {

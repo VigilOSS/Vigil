@@ -156,6 +156,37 @@ it.each([
   }
 });
 
+it("keeps an export failure in the dialog and retries the selected severity", async () => {
+  const createObjectURL = vi.fn(() => "blob:acme-handoff");
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL: vi.fn() }));
+  const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  try {
+    render(<EngagementPage engagementKey="one" onBack={vi.fn()} />);
+    await screen.findByText("Finding one");
+    vi.mocked(api.listAssessmentFindingSummaries).mockRejectedValueOnce(new Error("Acme service unavailable"));
+    const opener = screen.getByRole("button", { name: "Export report" });
+    fireEvent.click(opener);
+    const dialog = screen.getByRole("dialog", { name: "Export report" });
+    const severity = within(dialog).getByLabelText("Minimum severity") as HTMLSelectElement;
+    fireEvent.change(severity, { target: { value: "high" } });
+    const action = within(dialog).getByRole("button", { name: "Download findings handoff" });
+    fireEvent.click(action);
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert.textContent).toBe("Findings handoff failed: Acme service unavailable");
+    expect(severity.value).toBe("high");
+    expect((action as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(action);
+    await waitFor(() => expect(download).toHaveBeenCalledOnce());
+    expect((download.mock.contexts[0] as HTMLAnchorElement).download).toContain("findings-high-plus");
+    expect(screen.queryByRole("dialog", { name: "Export report" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  } finally {
+    download.mockRestore();
+  }
+});
+
 it("offers the existing full draft report from the export dialog", async () => {
   const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
   try {

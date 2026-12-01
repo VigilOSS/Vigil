@@ -1,0 +1,18 @@
+/* Keep both the view name and count visible when they exceed one rail row. */
+.workspace-rail.tab-bar .tab-button {
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+
+.workspace-rail.tab-bar .tab-count {
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+@media (max-width: 900px) {
+  .workspace-rail-wrap .workspace-rail-toggle,
+  .workspace-rail.tab-bar .tab-button {
+    min-block-size: 44px;
+  }
+}

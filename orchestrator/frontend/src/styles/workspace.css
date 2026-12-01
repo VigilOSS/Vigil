@@ -299,6 +299,13 @@
 .engagement-export-dialog h2,
 .engagement-export-dialog p { margin: 0; }
 .engagement-export-dialog p { color: var(--muted); }
+.engagement-export-dialog .engagement-export-error {
+  padding: 10px 12px;
+  border-inline-start: 2px solid var(--danger);
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 6%, transparent);
+  overflow-wrap: anywhere;
+}
 .engagement-export-dialog label,
 .engagement-export-dialog footer {
   display: flex;

@@ -44,6 +44,7 @@ const ATTACK_CHAIN_CAP = 8;
 const LATEST_ACTIVITY_LIMIT = 5;
 // Report blockers listed per kind before that kind's "Show all" expander.
 const REPORT_BLOCKER_CAP = 10;
+const REPORT_CHECKS_ID = "report-checks";
 const REPORT_BLOCKERS_ID = "report-blockers";
 const REPORT_ADVISORIES_ID = "report-advisories";
 
@@ -250,10 +251,7 @@ function OverviewWorkspace({ engagementKey, assessmentSummary, summaryLoadError 
   const egressBlockedPct = egressStatus?.blocked_pct ?? 0;
   const egressBannerVisible = egressBlockedPct > 50;
 
-  // Tier 1b overview charts. The summary is still loading while `s` is null;
-  // `finding_severities` is absent on older backends (it is optional on the
-  // type), so the donut row hides gracefully when the field is missing.
-  const summaryLoading = s === null;
+  const summaryLoading = s === null && summaryLoadError === null;
   const findingSeverities = s?.finding_severities;
   const critHigh = (findingSeverities?.critical ?? 0) + (findingSeverities?.high ?? 0);
   const statBarItems: SummaryStatBarItem[] = [
@@ -313,6 +311,9 @@ function OverviewWorkspace({ engagementKey, assessmentSummary, summaryLoadError 
 
   const awaitingAll = s ? AWAITING_VERIFICATION.reduce((total, status) => total + (s.finding_verification_statuses?.[status] ?? 0), 0) : null;
   const awaitingCount = awaitingAll == null ? null : Math.max(0, awaitingAll - retiredAwaiting);
+  const reportDestination = !readinessError && readinessItems.blocking.length > 0 ? REPORT_BLOCKERS_ID : REPORT_CHECKS_ID;
+  const reportBlockers = readiness?.blocker_count ?? 0;
+  const reportStatus = readiness?.ready ? "Ready" : `Blocked · ${formatCount(reportBlockers)} ${reportBlockers === 1 ? "blocker" : "blockers"}`;
   return (
     <>
       <PageHeader
@@ -323,26 +324,34 @@ function OverviewWorkspace({ engagementKey, assessmentSummary, summaryLoadError 
       />
       <section className="panel overview-attention" aria-labelledby="attention-title">
         <div className="panel-header"><h2 id="attention-title">Needs attention</h2></div>
-        {s === null && summaryLoadError ? (
-          <p className="error-text" role="alert">
-            Engagement summary unavailable: {summaryLoadError}. The counts appear once a later refresh reads it.
+        {summaryLoadError && (
+          <p className="error-text overview-load-message" role={s ? "status" : "alert"}>
+            {s ? "Summary refresh failed. Showing last loaded counts: " : "Engagement summary unavailable: "}
+            {summaryLoadError}
           </p>
-        ) : s === null ? (
+        )}
+        {summaryLoading ? (
           <div className="attention-row" role="status" aria-busy="true" aria-label="Loading engagement summary">
             <Skeleton width={200} height={14} />
             <Skeleton width={130} height={14} />
             <Skeleton width={220} height={14} />
             <SlowLoadHint active what="the engagement summary" />
           </div>
-        ) : <div className="attention-row">
-          {/* Each count opens exactly the records it counts. The coverage and
-              report gates are listed, with their causes, under Report blockers. */}
-          <button type="button" className="overview-attention-link" onClick={() => revealSection(REPORT_BLOCKERS_ID)} title="The report gate's surface coverage check: discovered or partially covered surfaces on hosts with active findings, and deferred high-risk surfaces">
-            <strong>{formatCount(s.coverage_blocker_count)}</strong> surfaces block the coverage check
-          </button>
-          <button type="button" className="overview-attention-link" onClick={() => revealSection(REPORT_BLOCKERS_ID)} title="Everything that stops a final report export; listed under Report blockers">
-            <strong>{formatCount(s.report_blocker_count)}</strong> report blockers
-          </button>
+        ) : s && <div className="attention-row">
+          {[
+            { count: s.coverage_blocker_count, label: "surfaces block the coverage check", description: "Discovered or partially covered surfaces on hosts with active findings, and deferred high-risk surfaces" },
+            { count: s.report_blocker_count, label: "report blockers", description: "Issues that stop a final report export" },
+          ].map(({ count, label, description }) => {
+            const content = <><strong>{formatCount(count)}</strong> {label}</>;
+            return count > 0 ? (
+              <button key={label} type="button" className="overview-attention-link"
+                onClick={() => revealSection(reportDestination)} title={description} aria-controls={reportDestination}>
+                {content}
+              </button>
+            ) : (
+              <span key={label}>{content}</span>
+            );
+          })}
           <a href={awaitingHref} title="Unreviewed, disputed, pending runtime proof or blocked verification">
             <strong>{formatCount(awaitingCount)}</strong> findings awaiting verification
           </a>
@@ -369,15 +378,13 @@ function OverviewWorkspace({ engagementKey, assessmentSummary, summaryLoadError 
             <StatusPill domain="finding-workflow" value={f.workflow_status} size="sm" />
             <StatusPill domain="finding-verification" value={f.verification_status} size="sm" />
           </div>)}
-          {/* The first ledger read shows placeholder rows; a reload keeps the
-              rows already shown. Until the summary arrives an empty ledger is
-              not yet known to be empty. */}
-          {!findingsLoadError && findings.length === 0 && (findingsLoading || s === null) && (
+          {/* The first ledger read shows placeholders; a refresh keeps its existing rows. */}
+          {findingsLoading && !findingsLoadError && findings.length === 0 && (
             <CardSkeleton lines={QUEUE_LIMIT} title={false} />
           )}
           <SlowLoadHint active={findingsLoading} what="the finding ledger" />
           {findingsLoadError && <p className="error-text" role="status">{findings.length > 0 ? "Finding ledger refresh failed. Showing last available finding records: " : "Finding ledger unavailable: "}{findingsLoadError}</p>}
-          {!findingsLoading && !findingsLoadError && findings.length === 0 && s !== null && (
+          {ledgerKnown && findings.length === 0 && (
             <EmptyState variant="empty" compact title="No findings recorded yet." />
           )}
           {!findingsLoading && !findingsLoadError && findings.length > 0 && queue.length === 0 && (
@@ -455,28 +462,32 @@ function OverviewWorkspace({ engagementKey, assessmentSummary, summaryLoadError 
         <div className="panel-header">
           <h2>At a glance</h2>
         </div>
-        <p className="meta-text">Current findings exclude merged and false-positive records.</p>
-        <div className="overview-charts-row">
-          {summaryLoading ? (
-            <div className="overview-charts-donut">
-              <ChartSkeleton variant="donut" height={140} label="Severity mix" />
-            </div>
-          ) : (
-            // Older backends omit finding_severities — skip the donut column and
-            // let the stat bar take the full row.
-            findingSeverities && (
+        {s === null && summaryLoadError ? (
+          <p className="meta-text overview-load-message">Engagement summary unavailable.</p>
+        ) : <>
+          <p className="meta-text">Current findings exclude merged and false-positive records.</p>
+          <div className="overview-charts-row">
+            {summaryLoading ? (
               <div className="overview-charts-donut">
-                {/* No centerLabel: the donut's own total (sum of segments) is
-                    guaranteed to equal finding_count by the mirrored backend
-                    WHERE clause, so it stays self-consistent with the ring. */}
-                <SeverityDonut counts={findingSeverities} size={140} legend />
+                <ChartSkeleton variant="donut" height={140} label="Severity mix" />
               </div>
-            )
-          )}
-          <div className="overview-charts-stats">
-            {summaryLoading ? <ChartSkeleton variant="bar" height={80} label="Engagement summary" /> : <SummaryStatBar items={statBarItems} />}
+            ) : (
+              // Older backends omit finding_severities — skip the donut column and
+              // let the stat bar take the full row.
+              findingSeverities && (
+                <div className="overview-charts-donut">
+                  {/* No centerLabel: the donut's own total (sum of segments) is
+                      guaranteed to equal finding_count by the mirrored backend
+                      WHERE clause, so it stays self-consistent with the ring. */}
+                  <SeverityDonut counts={findingSeverities} size={140} legend />
+                </div>
+              )
+            )}
+            <div className="overview-charts-stats">
+              {summaryLoading ? <ChartSkeleton variant="bar" height={80} label="Engagement summary" /> : <SummaryStatBar items={statBarItems} />}
+            </div>
           </div>
-        </div>
+        </>}
       </section>
 
       <section className="panel">
@@ -484,15 +495,43 @@ function OverviewWorkspace({ engagementKey, assessmentSummary, summaryLoadError 
           <h2>Coverage</h2>
           <a href={engagementHref(engagementKey, { tab: "coverage" })}>Full coverage ledger</a>
         </div>
-        {s === null ? <ChartSkeleton variant="bar" height={48} label="Coverage summary" /> : <SummaryStatBar items={[
+        {s ? <SummaryStatBar items={[
           { label: "Targets", value: s.target_count },
           { label: "Probe runs", value: s.probe_count },
-        ]} />}
+        ]} /> : summaryLoading ? (
+          <ChartSkeleton variant="bar" height={48} label="Coverage summary" />
+        ) : (
+          <p className="meta-text overview-load-message">Engagement summary unavailable.</p>
+        )}
       </section>
 
-      {readiness && (
-        <ReadinessPanel engagementKey={engagementKey} readiness={readiness} advisoryCount={readinessItems.advisory.length} />
-      )}
+      <section className="panel overview-report-checks" id={REPORT_CHECKS_ID} tabIndex={-1}
+        data-testid={readiness ? "readiness-panel" : undefined} aria-labelledby="report-checks-title">
+        <div className="panel-header">
+          <h2 id="report-checks-title">Report checks</h2>
+          {readiness && (
+            <span data-testid="readiness-overall-badge">
+              <StatusPill
+                value={readinessError ? "stale" : readiness.ready ? "ready" : "blocked"}
+                tone={readinessError ? "warning" : readiness.ready ? "success" : "danger"}
+                label={readinessError ? `${reportStatus} (last check)` : reportStatus}
+                title={readinessError ? "Result of the last completed check" : readiness.ready ? "Every report check passes" : "A final report export is blocked; see Report blockers"}
+              />
+            </span>
+          )}
+        </div>
+        {readinessError && (
+          <p className="error-text overview-load-message" role="status">
+            {readiness ? "Report checks could not refresh: " : "Report checks unavailable: "}{readinessError}
+          </p>
+        )}
+        {readiness ? (
+          <ReadinessDetails engagementKey={engagementKey} readiness={readiness} advisoryCount={readinessItems.advisory.length} />
+        ) : !readinessError && <>
+          <CardSkeleton lines={3} title={false} />
+          <SlowLoadHint active what="report readiness" />
+        </>}
+      </section>
 
       {readiness && readinessItems.blocking.length > 0 && (
         <ReadinessItemsPanel engagementKey={engagementKey} gating="block" items={readinessItems.blocking} coverage={readiness.coverage} />
@@ -502,18 +541,6 @@ function OverviewWorkspace({ engagementKey, assessmentSummary, summaryLoadError 
           were previously visible nowhere in the SPA at all. */}
       {readiness && readinessItems.advisory.length > 0 && (
         <ReadinessItemsPanel engagementKey={engagementKey} gating="advisory" items={readinessItems.advisory} coverage={readiness.coverage} />
-      )}
-      {readinessError && (
-        <section className="panel">
-          <p className="meta-text">Report readiness unavailable: {readinessError}</p>
-        </section>
-      )}
-      {!readiness && !readinessError && (
-        <section className="panel" aria-labelledby="report-checks-title">
-          <div className="panel-header"><h2 id="report-checks-title">Report checks</h2></div>
-          <CardSkeleton lines={3} title={false} />
-          <SlowLoadHint active what="report readiness" />
-        </section>
       )}
 
       <section className="panel overview-chains" aria-labelledby="attack-chains-title">
@@ -736,7 +763,7 @@ function LatestActivity({ engagementKey, page, error }: { engagementKey: string;
   );
 }
 
-type ReadinessPanelProps = {
+type ReadinessDetailsProps = {
   engagementKey: string;
   readiness: ReportReadiness;
   /**
@@ -813,7 +840,7 @@ function deriveScopeLiterals(scopeHosts: string[] | undefined): Set<string> {
   return out;
 }
 
-function ReadinessPanel({ engagementKey, readiness, advisoryCount }: ReadinessPanelProps) {
+function ReadinessDetails({ engagementKey, readiness, advisoryCount }: ReadinessDetailsProps) {
   const perHost = readiness.per_host_coverage;
   const totalUnmet = perHost
     ? perHost.hosts.reduce((sum, row) => sum + row.unmet_objectives.length, 0)
@@ -834,19 +861,7 @@ function ReadinessPanel({ engagementKey, readiness, advisoryCount }: ReadinessPa
   const effectiveFilter = filterAvailable && scopeLiteralsOnly;
 
   return (
-    <section className="panel" data-testid="readiness-panel" aria-labelledby="report-checks-title">
-      <div className="panel-header">
-        <h2 id="report-checks-title">Report checks</h2>
-        <span data-testid="readiness-overall-badge">
-          <StatusPill
-            value={readiness.ready ? "ready" : "blocked"}
-            tone={readiness.ready ? "success" : "danger"}
-            label={readiness.ready ? "Ready" : `Blocked · ${readiness.blocker_count.toLocaleString("en-US")} ${readiness.blocker_count === 1 ? "blocker" : "blockers"}`}
-            title={readiness.ready ? "Every report check passes" : "A final report export is blocked; see Report blockers"}
-          />
-        </span>
-      </div>
-
+    <>
       <div className="stats-grid">
         <article className="stat-card">
           <span className="stat-value">{readiness.blocker_count}</span>
@@ -883,7 +898,7 @@ function ReadinessPanel({ engagementKey, readiness, advisoryCount }: ReadinessPa
       <EngagementSignalsCard engagementKey={engagementKey} perHost={perHost} />
 
       <ActiveDeferralsList perHost={perHost} />
-    </section>
+    </>
   );
 }
 

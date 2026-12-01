@@ -130,6 +130,57 @@ describe("ActivityTab", () => {
     expect(screen.getByRole("button", { name: /Tool calls/ }).getAttribute("aria-pressed")).toBe("true");
   });
 
+  it.each(["Try again", "live refresh"] as const)("reloads the selected filters from the top after a failure via %s", async (retry) => {
+    vi.mocked(listActivityFeed).mockReset()
+      .mockResolvedValueOnce(page([row(1, "2026-10-20T10:00:00Z")]))
+      .mockRejectedValueOnce(new Error("Service unavailable"))
+      .mockResolvedValueOnce(page([row(2, "2026-10-20T10:01:00Z", {
+        actor: { name: "Acme operator", kind: "operator" },
+      })]));
+    const { rerender } = render(<Tab refreshVersion={0} />);
+    await screen.findByText(note(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Operator" }));
+    const failure = await screen.findByRole("alert");
+    expect(failure.textContent).toContain("Activity could not be loaded.");
+    expect(failure.textContent).toContain("Showing entries from the last successful load.");
+    expect(failure.textContent).toContain("Service unavailable");
+    expect(shownNotes()).toEqual([1]);
+
+    if (retry === "Try again") fireEvent.click(screen.getByRole("button", { name: retry }));
+    else rerender(<Tab refreshVersion={1} />);
+
+    await screen.findByText(note(2));
+    expect(listActivityFeed).toHaveBeenLastCalledWith("acme", expect.objectContaining({ actor: "operator" }));
+    expect(vi.mocked(listActivityFeed).mock.lastCall?.[1]?.after).toBeUndefined();
+    expect(shownNotes()).toEqual([2]);
+    expect(screen.getByRole("button", { name: "Operator" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("retries a failed live activity refresh without discarding loaded history", async () => {
+    vi.mocked(listActivityFeed).mockReset()
+      .mockResolvedValueOnce(page([row(5, "2026-10-20T10:05:00Z")], true))
+      .mockResolvedValueOnce(page([row(4, "2026-10-20T10:04:00Z")]))
+      .mockRejectedValueOnce(new Error("Service unavailable"))
+      .mockResolvedValueOnce(page([row(6, "2026-10-20T10:06:00Z")]));
+    const { rerender } = render(<Tab refreshVersion={0} />);
+    await screen.findByText(note(5));
+    fireEvent.click(screen.getByRole("button", { name: "Load older entries" }));
+    await screen.findByText(note(4));
+
+    rerender(<Tab refreshVersion={1} />);
+    const failure = await screen.findByRole("alert");
+    expect(failure.textContent).toContain("Activity could not be refreshed.");
+    expect(failure.textContent).toContain("Showing entries from the last successful load.");
+    expect(shownNotes()).toEqual([5, 4]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    await screen.findByText(note(6));
+    expect(listActivityFeed).toHaveBeenLastCalledWith("acme", expect.objectContaining({ after: "cursor-5" }));
+    expect(shownNotes()).toEqual([6, 5, 4]);
+  });
+
   it("keeps loaded older pages across live refreshes and adds new rows on top", async () => {
     vi.mocked(listActivityFeed)
       .mockResolvedValueOnce(page([row(5, "2026-10-20T10:05:00Z"), row(4, "2026-10-20T10:04:00Z")], true))

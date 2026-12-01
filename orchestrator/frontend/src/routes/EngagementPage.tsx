@@ -320,6 +320,7 @@ function EngagementWorkspace({
   const runsCommandTimerRef = useRef<number | null>(null);
   const [exportingReport, setExportingReport] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const exportButtonRef = useRef<HTMLButtonElement>(null);
   // Failed refreshes by data source. `loadError` is the engagement record
   // itself; a dropped live socket is tracked separately in `liveUpdates`
@@ -819,6 +820,7 @@ function EngagementWorkspace({
 
   const handleExportReport = async (minimumSeverity?: FindingSeverity) => {
     if (exportingReport || !activeEngagement) return;
+    setExportError(null);
     setExportingReport(true);
     try {
       const anchor = document.createElement("a");
@@ -851,7 +853,7 @@ function EngagementWorkspace({
       if (!mountedRef.current) return;
       const message = error instanceof Error ? error.message : String(error);
       if (minimumSeverity) {
-        toast(`Findings handoff failed: ${message}`, "error");
+        setExportError(`Findings handoff failed: ${message}`);
         return;
       }
       // The export endpoint returns 503 with a template-not-built hint and
@@ -860,17 +862,17 @@ function EngagementWorkspace({
       // heuristics when the status is unavailable (non-ApiError throw).
       const status = error instanceof ApiError ? error.status : undefined;
       if (status === 503) {
-        toast("Report template not built", "error");
+        setExportError("Report template not built");
       } else if (status === 409) {
-        toast("Report not ready for a final export", "error");
+        setExportError("Report not ready for a final export");
       } else if (status !== undefined) {
-        toast(`Report export failed: ${message}`, "error");
+        setExportError(`Report export failed: ${message}`);
       } else if (/template/i.test(message)) {
-        toast("Report template not built", "error");
+        setExportError("Report template not built");
       } else if (/blocker|not ready|"ready"\s*:\s*false/i.test(message)) {
-        toast("Report not ready for a final export", "error");
+        setExportError("Report not ready for a final export");
       } else {
-        toast(`Report export failed: ${message}`, "error");
+        setExportError(`Report export failed: ${message}`);
       }
     } finally {
       if (mountedRef.current) setExportingReport(false);
@@ -907,7 +909,10 @@ function EngagementWorkspace({
             ref={exportButtonRef}
             type="button"
             className="ghost-button export-report-button"
-            onClick={() => setExportOpen(true)}
+            onClick={() => {
+              setExportError(null);
+              setExportOpen(true);
+            }}
             disabled={!activeEngagement}
             aria-haspopup="dialog"
           >
@@ -920,6 +925,7 @@ function EngagementWorkspace({
       </section>
       {exportOpen && <EngagementExportDialog
         exporting={exportingReport}
+        error={exportError}
         onClose={() => setExportOpen(false)}
         onExport={handleExportReport}
         triggerRef={exportButtonRef}
