@@ -265,7 +265,7 @@ def test_depth_reads_expire_and_release_the_worker(client, isolate_settings, mon
 
     async def scenario():
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://acme.example"
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:18000"
         ) as http:
             readers = [asyncio.create_task(http.get(path)) for path in paths]
             ordinary = await http.get(f"{BASE}/application-units")
@@ -319,7 +319,7 @@ def test_db_read_while_process_busy_and_cancel_releases_its_resources(
         original_tokens = limiter.total_tokens
         limiter.total_tokens = 1
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://acme.example"
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:18000"
         ) as http:
             task = asyncio.create_task(http.get(f"{BASE}/{route}"))
             try:
@@ -353,7 +353,7 @@ def test_expired_depth_followers_do_not_leave_a_queued_flight(client, isolate_se
 
     async def scenario():
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://acme.example"
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:18000"
         ) as http:
             # Warm the process. The deadlines below measure waiting and running,
             # independently of the machine's interpreter startup latency.

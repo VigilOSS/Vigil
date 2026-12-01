@@ -289,7 +289,7 @@ def test_cancelling_terminal_score_rolls_back_before_retry(client, isolate_setti
 
     async def cancel_during_write():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                     base_url="http://acme.example") as http:
+                                     base_url="http://127.0.0.1:18000") as http:
             pending = asyncio.create_task(http.get(endpoint))
             try:
                 with closing(sqlite3.connect(database, timeout=0)) as probe:

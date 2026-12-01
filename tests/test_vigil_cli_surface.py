@@ -270,6 +270,7 @@ _COMMAND_TREE = {
     "orchestrator restart": ["-h|--help", "--port="],
     "orchestrator status": ["-h|--help", "--json"],
     "orchestrator open": ["-h|--help"],
+    "orchestrator enroll-approval": ["-h|--help"],
     "orchestrator build": ["-h|--help", "--force"],
     "runtime": ["-h|--help"],
     "runtime build": ["-h|--help", "variant? {full,lightweight}", "--dev"],
