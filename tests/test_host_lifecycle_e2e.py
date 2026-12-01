@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -18,6 +20,9 @@ def test_managed_backend_start_identity_status_stop_on_isolated_port(tmp_path, m
     application = tmp_path / 'application'
     backend = application / 'orchestrator/backend'
     backend.mkdir(parents=True)
+    (backend / 'app').mkdir()
+    source_backend = Path(__file__).resolve().parents[1] / 'orchestrator' / 'backend'
+    shutil.copyfile(source_backend / 'app' / 'managed_log.py', backend / 'app' / 'managed_log.py')
     (application / 'agent').mkdir()
     workspace = tmp_path / 'workspace'
     (backend / 'pyproject.toml').write_text('[project]\nname="acme-backend"\nversion="0.0.0"\nrequires-python=">=3.11"\ndependencies=[]\n')

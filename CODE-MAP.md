@@ -154,18 +154,18 @@ Import contracts from their owner; pin standalone mirrors with regressions.
   `finding_severity_band` owns the band-departure rule readiness and the finding point read share.
 - `agent/scripts/assess/lib/config.py` checks backend engagement visibility through the
   engagement detail read before commands; summary/readiness assembly belongs to explicit readers.
-- `src/vigil_cli/orchestrator.py:lifecycle_endpoint` owns the local endpoint backend start/restart bind: the owned
-  receipt's, else the loopback endpoint `preflight.py:managed_backend_endpoint` derives from the workspace's
-  resolved base URL, else 127.0.0.1:18000. `paths.py:global_default_install_root` owns which workspace the global
-  `orchestrator_base_url` and `install.root` settings belong to; `agent/scripts/assess/lib/config.py:resolve_base_url`
-  mirrors `paths.py:resolve_orchestrator_base_url` across the assess exec boundary. See:
-  `tests/test_orchestrator_endpoint_selection.py`, `agent/scripts/assess/tests/test_assess_workspace_base_url.py`.
+- `src/vigil_cli/orchestrator.py:lifecycle_endpoint` selects the managed backend endpoint: owned receipt, configured
+  loopback (`preflight.py:managed_backend_endpoint`), then 127.0.0.1:18000. `paths.py:global_default_install_root` binds
+  global settings to their workspace, and `assess/lib/config.py:resolve_base_url` mirrors CLI URL resolution.
+  See `tests/test_orchestrator_endpoint_selection.py` and `test_assess_workspace_base_url.py`.
+- `app/managed_log.py` rotates detached stdout/stderr. `vigil logs orchestrator --follow` follows by name.
 - `agent/scripts/assess/commands/proof_work.py` renders proof-claim packets through `commands/agent.py` before atomic ownership, validating source identity and deriving mandatory loads through `lib/prompt_census.py`.
 - `agent/scripts/assess/commands/agent.py` captures optional standing briefs by content digest;
   dispatch packets, launch continuations and `dispatch/handoff_renderer.py` share the immutable path and digest.
 - `code_analysis.py:list_queue_items` and `list_code_files` own exact selected-item/path reads for
-  dispatch preparation; `state_manager/findings.py:count_findings` owns the ledger's count-only read.
-- `orchestrator/backend/app/aggregate_reads.py` owns the aggregate GET budget, coalescing and deadline.
+  dispatch preparation. `list_skip_accounting` previews current skips with the terminal accounting predicate.
+  `state_manager/findings.py:count_findings` owns the ledger's count-only read.
+- `app/aggregate_reads.py` owns the aggregate GET budget, coalescing and deadline.
   `depth_projection_bytes` binds cancellable depth workers to the server's database. `main.py` registers the middleware.
   See `test_aggregate_read_limiter.py` and `test_terminal_backstop.py`.
 - `orchestrator/backend/app/json_response.py` owns lossless JSON escaping for validation errors
@@ -215,8 +215,10 @@ Import contracts from their owner; pin standalone mirrors with regressions.
   See: `agent/scripts/assess/tests/test_required_headers_every_request.py`.
 - `lib/config.py:input_path` types every file/directory input: `cli.py` runs `resolve_input_path_arguments`, so a relative
   path absent from the cwd resolves under the engagement directory. See: `test_engagement_relative_input_paths.py`.
-- `commands/code_dispatch.py:_keepalive` owns `heartbeat --keepalive` (one process per lane, `--claims-file`): each lease
-  stops on its own answer, and all stop with the owner (`--owner-pid`), a dispatch no longer in progress, or `--max-lifetime`.
+- `code_dispatch.py:_keepalive` owns one heartbeat process per lane. A lease's response stops its heartbeat.
+  Owner exit, dispatch close, or `--max-lifetime` stops the process.
+- `code_analysis.py` stamps lease owner and receipt producer dispatch IDs. `post-tool-log.sh` records native
+  agent IDs separately in activity metadata.
 - `state_manager/findings.py:_file_location_is_line_bound` owns whether a `file:` line names one place; in a minified file
   (`LINE_UNBOUND_AVERAGE_LINE_BYTES`) duplicate and sibling matching compares `_IN_FILE_ANCHOR_KEYS` instead.
 - `src/vigil_cli/runtime.py:NUCLEI_TEMPLATES_DIR` (`/data/nuclei-templates`, kept across recreates) is where
@@ -339,12 +341,9 @@ Prompt-defined durable artifacts are executable contracts, not prose-only change
   `agent/scripts/assess/tests/test_recon_objective_hints.py`.
 - `state_manager/command_runs.py` registers output artifacts before and after execution, both
   gated on `route != "host_exec"`; a third route needs both registrations.
-- `agent/scripts/assess/commands/fetch.py` — a paged backend read must be registered or `fetch`
-  silently truncates at one page, and WHICH table depends on the response shape:
-  `_PAGED_ASSESSMENT_ENDPOINTS` maps a bare-array route to its `?limit=` ceiling;
-  `_PAGED_ASSESSMENT_ENVELOPE_ENDPOINTS` maps an object-wrapped route to `(rows key, ceiling)`.
-  Registering an envelope route in the array table turns a working read into a hard error.
-  See: `agent/scripts/assess/tests/test_fetch_route_catalog.py`.
+- `assess/commands/fetch.py` registers paged reads by shape. `_PAGED_ASSESSMENT_ENDPOINTS` maps arrays to limit
+  ceilings, and `_PAGED_ASSESSMENT_ENVELOPE_ENDPOINTS` maps envelopes to (rows key, ceiling). See
+  `test_fetch_route_catalog.py`. `assess/lib/json_output.py` owns the CLI's shared `--jq` stream handling.
 
 ## Boundaries worth knowing
 

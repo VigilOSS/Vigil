@@ -1352,6 +1352,20 @@ def lookup_files(engagement_key: str, request: CodeFileLookupRequest) -> dict[st
     )
 
 
+@router.get("/files/skip-accounting")
+def list_skip_accounting(
+    engagement_key: str,
+    repo_id: int | None = Query(default=None, gt=0),
+    limit: int = Query(default=100, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    """Preview how current skip classifications are accounted for."""
+    engagement = get_engagement_or_404(engagement_key)
+    return code_analysis.list_skip_accounting(
+        engagement.id, repo_id=repo_id, limit=limit, offset=offset
+    )
+
+
 @router.get("/files/{file_id}")
 def get_file(engagement_key: str, file_id: int) -> dict[str, Any]:
     engagement = get_engagement_or_404(engagement_key)
@@ -1727,7 +1741,9 @@ async def adopt_queue_lease(
             metadata={
                 "item_id": request.item_id,
                 "previous_agent_name": request.expected_agent,
+                "previous_owner_dispatch_id": record["previous_owner_dispatch_id"],
                 "previous_lease_token": request.expected_lease_token,
+                "owner_dispatch_id": record["item"]["owner_dispatch_id"],
                 "lease_token": record["item"]["lease_token"],
                 "stale_minutes": request.stale_minutes,
                 "preserved_result_count": record["preserved_result_count"],
@@ -1760,6 +1776,7 @@ async def release_queue_lease(
                 "item_id": request.item_id,
                 "file_path": record["file_path"],
                 "previous_agent_name": record["previous_agent_name"],
+                "previous_owner_dispatch_id": record["previous_owner_dispatch_id"],
                 "previous_lease_token": record["previous_lease_token"],
                 "discarded_result_count": record["discarded_result_count"],
             },
@@ -1971,6 +1988,7 @@ async def create_analysis_result(engagement_key: str, request: AnalysisResultRec
             metadata={
                 "file_id": record["file_id"],
                 "result_id": record["id"],
+                "producer_dispatch_id": record["producer_dispatch_id"],
                 "queue_item_id": request.queue_item_id,
                 "finding_slug": request.finding_slug,
                 "disposition": request.disposition,

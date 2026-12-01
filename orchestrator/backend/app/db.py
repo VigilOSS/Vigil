@@ -3883,6 +3883,7 @@ def _apply_additive_migrations(connection: sqlite3.Connection) -> None:
     # Migrate code_analysis_queue: add file-direct queue columns
     queue_columns = _table_columns(connection, "code_analysis_queue")
     queue_new_columns = {
+        "owner_dispatch_id": "INTEGER",
         "batch_theme": "TEXT NOT NULL DEFAULT ''",
         "slot_types_json": "TEXT NOT NULL DEFAULT '[]'",
         "guidance_hypotheses_json": "TEXT NOT NULL DEFAULT '[]'",
@@ -3964,6 +3965,7 @@ def _apply_additive_migrations(connection: sqlite3.Connection) -> None:
             "ALTER TABLE code_analysis_results ADD COLUMN cross_file_triggers_json TEXT NOT NULL DEFAULT '[]'"
         )
     for col_name, col_def in {
+        "producer_dispatch_id": "INTEGER",
         "receipt_kind": "TEXT NOT NULL DEFAULT 'file'",
         "callable_refs_json": "TEXT NOT NULL DEFAULT '[]'",
         "reviewed_spans_json": "TEXT NOT NULL DEFAULT '[]'",

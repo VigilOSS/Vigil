@@ -19,6 +19,7 @@ from assess.commands.operator_checkpoint import (
 from assess.lib.client import AssessError, AssessmentClient, default_runtime_container
 from assess.lib.config import load_config
 from assess.lib.finding_render import UNTRUSTED_DATA_NOTICE, blocked_reason_summary
+from assess.lib.json_output import add_jq_argument, print_json
 from assess.lib.render_containment import append_contained_value, contain_separators
 
 _COVERING_STATUSES = {"tested", "signal"}
@@ -187,6 +188,7 @@ def register(subparsers) -> None:
         help="Return every Per-Input Coverage cell (no cap). Equivalent to --per-input-limit 0.",
     )
     p.add_argument("--json", dest="as_json", action="store_true")
+    add_jq_argument(p)
     p.set_defaults(func=run)
 
 
@@ -256,18 +258,20 @@ def run(args) -> None:
         endpoint += "?" + urlencode(params, quote_via=quote)
     with AssessmentClient(cfg.base_url, cfg.engagement_key) as client:
         brief = client.get(endpoint)
+    expression = getattr(args, "jq", None)
+    as_json = args.as_json or expression is not None
     # A fresh/empty engagement (or a backend that served the SPA index.html for an
     # unknown route) makes client.get return a raw string instead of a dict. Render
     # a clean "no prior state" notice rather than crashing on brief.get(...).
     if not isinstance(brief, dict):
         note = "No prior state for this engagement (backend returned no resume brief)."
-        if args.as_json:
-            print(json.dumps({"engagement": {}, "note": note}, indent=2, ensure_ascii=False))
+        if as_json:
+            print_json({"engagement": {}, "note": note}, expression=expression)
         else:
             print(f"# Resume Brief\n\n- {note}")
         return
-    if args.as_json:
-        print(json.dumps(brief, indent=2, ensure_ascii=False))
+    if as_json:
+        print_json(brief, expression=expression)
         return
     print(_render_markdown(brief))
 

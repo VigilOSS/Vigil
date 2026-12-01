@@ -1575,6 +1575,54 @@ def test_post_tool_log_records_the_row_at_its_finish_time(tmp_path: Path) -> Non
                                    "occurred_at": "2026-11-16T10:00:00.123Z"}]
 
 
+@pytest.mark.parametrize(
+    ("identity", "expected"),
+    [
+        (
+            {"agent_id": 'agent-"1"', "session_id": "session-1"},
+            {"native_agent": {"client": "claude", "session_id": "session-1",
+                              "agent_id": 'agent-"1"'}},
+        ),
+        ({"agent_id": "agent-1", "session_id": None}, None),
+        ({"agent_id": 42, "session_id": "session-1"}, None),
+    ],
+)
+def test_post_tool_log_records_only_namespaced_native_agent_identity(
+    tmp_path: Path, identity: dict, expected: dict | None
+) -> None:
+    engagement_dir = _engagement(tmp_path)
+    capture = tmp_path / "capture.jsonl"
+    _recording_vigil(tmp_path / "bin", capture)
+    payload = {**_BASH_PAYLOAD, "cwd": str(engagement_dir), "agent_type": "reviewer", **identity}
+    result = _run_hook(
+        POST_TOOL_LOG, payload, cwd=engagement_dir,
+        env=_session_end_env(tmp_path / "bin", VIGIL_CLIENT_NAME="claude"),
+    )
+    assert result.returncode == 0
+    (entry,) = _captured(capture)
+    assert entry["actor_name"] == "reviewer"
+    assert entry.get("metadata") == expected
+
+
+def test_post_tool_log_omits_identity_from_a_partial_payload(tmp_path: Path) -> None:
+    engagement_dir = _engagement(tmp_path)
+    capture = tmp_path / "capture.jsonl"
+    _recording_vigil(tmp_path / "bin", capture)
+    payload = {
+        "tool_name": "Agent", "cwd": str(engagement_dir), "tool_use_id": "tool-1",
+        "tool_input": {"description": "Acme review"}, "agent_id": "agent-1",
+        "client_name": "claude", "session_id": "session-1",
+    }
+    result = _run_hook(
+        POST_TOOL_LOG, None, stdin=json.dumps(payload) + " xx", cwd=engagement_dir,
+        env=_session_end_env(tmp_path / "bin"),
+    )
+    assert result.returncode == 0
+    (entry,) = _captured(capture)
+    assert entry["title"] == "Dispatch: Acme review"
+    assert entry.get("metadata") is None
+
+
 def _parsing_vigil(bin_dir: Path, capture: Path) -> None:
     """A `vigil` that parses its argv with the real `vigil assess log` parser.
 

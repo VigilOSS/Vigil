@@ -419,6 +419,7 @@ _METADATA_REFRESH_REVIEW_THEME = "metadata-refresh-review"
 # parameter is `_METADATA_REFRESH_REVIEW_MODE`, and it is first in the
 # parameter tuple at every site that applies this clause.
 _RETURN_TO_PENDING_SET_SQL = """status = 'pending', assigned_agent = '', lease_token = '',
+                owner_dispatch_id = NULL,
                 adopted_leases_json = '[]',
                 consumed_at = NULL, last_heartbeat_at = NULL,
                 priority = CASE
@@ -2299,6 +2300,73 @@ def list_code_files(
             "has_more": offset + len(records) < total,
             "items": records,
         }
+
+
+def list_skip_accounting(
+    engagement_id: int,
+    *,
+    repo_id: int | None,
+    limit: int,
+    offset: int,
+) -> dict[str, Any]:
+    """Inspect reasoned skips on current analysis sources and their queue accounting."""
+    clauses = [
+        "files.engagement_id = ?",
+        "files.retired_at IS NULL",
+        "files.classification = 'skip'",
+        f"files.skip_reason IN ({', '.join('?' for _ in SKIP_REASONS)})",
+        "repos.active_generation > 0",
+        _analysis_repo_sql("repos"),
+    ]
+    params: list[Any] = [engagement_id, *SKIP_REASONS]
+    _append_optional_filters(clauses, params, (("files.repo_id = ?", repo_id),))
+    file_join = """
+        FROM code_files AS files
+        JOIN code_repos AS repos
+          ON repos.id = files.repo_id AND repos.engagement_id = files.engagement_id
+    """
+    where = " AND ".join(clauses)
+    with get_connection() as connection:
+        # Keep the count and its page on the same snapshot.
+        if not connection.in_transaction:
+            connection.execute("BEGIN")
+        total = int(connection.execute(
+            f"SELECT COUNT(*) {file_join} WHERE {where}", params
+        ).fetchone()[0])
+        rows = connection.execute(
+            f"""
+            SELECT files.id AS file_id, files.repo_id, files.file_path, files.skip_reason,
+                   queue.id AS queue_item_id, queue.status AS queue_status,
+                   CASE
+                     WHEN queue.status = 'processing'
+                          OR (queue.status = 'pending' AND
+                              (queue.assigned_agent != '' OR queue.lease_token != ''))
+                       THEN 'leased'
+                     WHEN {_invalid_active_history_exists_sql("files")}
+                       THEN 'review_required'
+                     WHEN {_CURRENT_ACCOUNTED_FILE_EXISTS_SQL}
+                       THEN 'accounted'
+                     WHEN queue.id IS NULL THEN 'unqueued'
+                     WHEN queue.status = 'pending' AND queue.queue_mode = 'initial'
+                       THEN 'needs_closeout'
+                     ELSE 'review_required'
+                   END AS accounting_status
+            {file_join}
+            LEFT JOIN code_analysis_queue AS queue
+              ON {_latest_current_queue_attempt_sql("queue", "repos", files_alias="files")}
+            WHERE {where}
+            ORDER BY files.repo_id, files.file_path, files.id
+            LIMIT ? OFFSET ?
+            """,
+            (*params, limit, offset),
+        ).fetchall()
+    return {
+        "total": total,
+        "count": len(rows),
+        "offset": offset,
+        "has_more": offset + len(rows) < total,
+        "items": [dict(row) for row in rows],
+    }
 
 
 def get_code_file(engagement_id: int, file_id: int) -> dict[str, Any]:
@@ -4495,23 +4563,24 @@ def queue_stats(engagement_id: int) -> dict[str, Any]:
     }
 
 
-def _adopted_lease_identities(raw: Any) -> list[dict[str, str]]:
-    """Project the stored adoption chain as plain identity pairs.
+def _adopted_lease_identities(raw: Any) -> list[dict[str, Any]]:
+    """Project the stored adoption chain with its recorded dispatch identities.
 
     Rendered verbatim: agent names and lease tokens are the operator's own
     audit trail, and the whole point of the chain is to say exactly which lease
     wrote which receipt.
     """
-    identities: list[dict[str, str]] = []
+    identities: list[dict[str, Any]] = []
     for entry in _json_decode(raw, []):
         if not isinstance(entry, dict):
             continue
-        identities.append(
-            {
-                "agent_name": str(entry.get("agent_name") or ""),
-                "lease_token": str(entry.get("lease_token") or ""),
-            }
-        )
+        identity = {
+            "agent_name": str(entry.get("agent_name") or ""),
+            "lease_token": str(entry.get("lease_token") or ""),
+        }
+        if (dispatch_id := entry.get("owner_dispatch_id")) is not None:
+            identity["owner_dispatch_id"] = dispatch_id
+        identities.append(identity)
     return identities
 
 
@@ -4583,6 +4652,7 @@ def _hydrate_queue_listing_row(row: Any) -> dict[str, Any]:
         "guidance_hypotheses": _json_decode(row["guidance_hypotheses_json"], []),
         "cross_file_triggers": _json_decode(row["cross_file_triggers_json"], []),
         "agent_name": str(row["assigned_agent"] or ""),
+        "owner_dispatch_id": row["owner_dispatch_id"],
         "lease_token": str(row["lease_token"] or ""),
         "repo_generation": int(row["repo_generation"]),
         "disposition": str(row["disposition"] or ""),
@@ -4755,6 +4825,20 @@ def list_queue_items(
     }
 
 
+def _lease_owner_dispatch_id(
+    connection: sqlite3.Connection, engagement_id: int, agent_name: str
+) -> int | None:
+    """Snapshot the registered holder at issue time for audit attribution."""
+    row = connection.execute(
+        """
+        SELECT id FROM assessment_dispatches
+        WHERE engagement_id = ? AND agent_id = ? AND status = 'in-progress'
+        """,
+        (engagement_id, agent_name),
+    ).fetchone()
+    return int(row["id"]) if row is not None else None
+
+
 def fetch_queue_items(
     engagement_id: int,
     limit: int,
@@ -4828,6 +4912,9 @@ def fetch_queue_items(
             """,
             (engagement.id, *filter_params, limit),
         ).fetchall()
+        if not selected:
+            return []
+        dispatch_id = _lease_owner_dispatch_id(connection, engagement.id, agent_name)
         claimed_ids: list[int] = []
         for selected_row in selected:
             item_id = int(selected_row["id"])
@@ -4836,7 +4923,7 @@ def fetch_queue_items(
             cursor = connection.execute(
                 """
                 UPDATE code_analysis_queue
-                SET status = 'processing', assigned_agent = ?, lease_token = ?,
+                SET status = 'processing', assigned_agent = ?, owner_dispatch_id = ?, lease_token = ?,
                     consumed_at = ?, first_claimed_at = COALESCE(first_claimed_at, ?),
                     last_heartbeat_at = ?,
                     updated_at = CURRENT_TIMESTAMP
@@ -4846,6 +4933,7 @@ def fetch_queue_items(
                 """,
                 (
                     agent_name,
+                    dispatch_id,
                     lease_token,
                     now,
                     now,
@@ -7026,9 +7114,13 @@ def adopt_queue_lease(
                 ),
             )
         adopted_leases = _adopted_lease_identities(queue_row.get("adopted_leases_json"))
-        adopted_leases.append(
-            {"agent_name": expected_agent, "lease_token": expected_lease_token}
-        )
+        previous_lease: dict[str, Any] = {
+            "agent_name": expected_agent,
+            "lease_token": expected_lease_token,
+        }
+        if (previous_dispatch_id := queue_row["owner_dispatch_id"]) is not None:
+            previous_lease["owner_dispatch_id"] = previous_dispatch_id
+        adopted_leases.append(previous_lease)
         if len(adopted_leases) > MAX_ADOPTED_LEASE_CHAIN:
             # The chain is walked by every readiness and coverage query, and a
             # row this often abandoned is not making progress worth preserving.
@@ -7044,7 +7136,7 @@ def adopt_queue_lease(
         cursor = connection.execute(
             f"""
             UPDATE code_analysis_queue
-            SET assigned_agent = ?, lease_token = ?, adopted_leases_json = ?,
+            SET assigned_agent = ?, owner_dispatch_id = ?, lease_token = ?, adopted_leases_json = ?,
                 last_heartbeat_at = ?, updated_at = CURRENT_TIMESTAMP
             WHERE engagement_id = ? AND id = ? AND status = 'processing'
               AND assigned_agent = ? AND lease_token = ?
@@ -7052,6 +7144,7 @@ def adopt_queue_lease(
             """,
             (
                 agent_name,
+                _lease_owner_dispatch_id(connection, engagement.id, agent_name),
                 lease_token,
                 _json_list_text(adopted_leases),
                 now,
@@ -7106,6 +7199,7 @@ def adopt_queue_lease(
         "stale_minutes": int(stale_minutes),
         "reason": reason,
         "previous_agent_name": expected_agent,
+        "previous_owner_dispatch_id": previous_dispatch_id,
         "previous_lease_token": expected_lease_token,
         "previous_lease_activity_at": liveness["lease_activity_at"],
         "previous_lease_age_seconds": (
@@ -7228,6 +7322,7 @@ def release_queue_lease(
         "reason": reason_text,
         "previous_agent_name": agent_name,
         "previous_lease_token": lease_token,
+        "previous_owner_dispatch_id": queue_row["owner_dispatch_id"],
         "previous_lease_activity_at": lease_activity_at or None,
         "discarded_result_count": int(discarded or 0),
     }
@@ -7356,6 +7451,7 @@ def queue_item_progress(engagement_id: int, item_id: int) -> dict[str, Any]:
         "queue_mode": str(queue_row.get("queue_mode") or "initial"),
         "disposition": str(queue_row.get("disposition") or ""),
         "agent_name": str(queue_row.get("assigned_agent") or ""),
+        "owner_dispatch_id": queue_row["owner_dispatch_id"],
         "lease_token": str(queue_row.get("lease_token") or ""),
         "repo_generation": int(queue_row.get("repo_generation", 0) or 0),
         "consumed_at": queue_row.get("consumed_at"),
@@ -8302,7 +8398,7 @@ def create_analysis_result(
                 """
             INSERT INTO code_analysis_results (
                 engagement_id, queue_item_id, file_id,
-                agent_name, receipt_kind, callable_refs_json, reviewed_spans_json,
+                agent_name, producer_dispatch_id, receipt_kind, callable_refs_json, reviewed_spans_json,
                 receipt_binding_status, hypothesis, evidence, evidence_ref,
                 disposition, confidence, finding_slug, cwe_id,
                 slot_type, notes, audit_metadata_json,
@@ -8310,13 +8406,14 @@ def create_analysis_result(
                 lease_token, repo_generation, result_fingerprint,
                 supersedes_result_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     engagement.id,
                     queue_item_id,
                     int(file_row["id"]),
                     agent_name,
+                    queue_row["owner_dispatch_id"],
                     receipt_kind,
                     _json_list_text(canonical_callable_refs),
                     _json_list_text(canonical_reviewed_spans),

@@ -5,11 +5,13 @@ import os
 from platform import system as platform_system
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -707,7 +709,9 @@ def collect_doctor_checks(install_root: Path, *, runner: docker.Runner = docker.
     )
     data_dir = resolve_orchestrator_data_dir(install_root)
     checks.append(Check("backend-data", "OK" if data_dir.is_dir() else "MISSING"))
-    checks.append(_database_check(data_dir / "orchestrator.sqlite3"))
+    database = data_dir / "orchestrator.sqlite3"
+    checks.append(_database_check(database))
+    checks.append(_engagement_folders_check(database))
     if binary_status.get("docker") == "OK":
         daemon_available = docker.daemon_available(runner=runner)
         daemon_detail = "needed for runtime testing and capture; start or unpause Docker before that work"
@@ -1163,3 +1167,27 @@ def _failed_audit_marker_check(install_root: Path) -> Check:
         suffix = f" (+{len(markers) - len(recent)} more)" if len(markers) > len(recent) else ""
         parts.append(f"{eng_dir.name}: {len(markers)} — {recent_paths}{suffix}")
     return Check("failed-audit-markers", "WARN", "; ".join(parts))
+
+
+def _engagement_folders_check(database: Path) -> Check:
+    if not database.is_file():
+        return Check("engagement-folders", "SKIPPED", "no local engagement database")
+    try:
+        with closing(sqlite3.connect(f"{database.absolute().as_uri()}?mode=ro", uri=True, timeout=2)) as connection:
+            rows = connection.execute("SELECT key, engagement_root FROM engagements ORDER BY key").fetchall()
+    except sqlite3.Error as exc:
+        return Check("engagement-folders", "SKIPPED", f"could not read engagement records: {exc}")
+
+    problems = []
+    for key, root in rows:
+        path = Path(root)
+        try:
+            if not stat.S_ISDIR(path.stat().st_mode):
+                problems.append(f"{key} ({path}: expected a directory)")
+        except (FileNotFoundError, NotADirectoryError):
+            problems.append(f"{key} ({path}: directory missing)")
+        except OSError as exc:
+            problems.append(f"{key} ({path}: {exc.strerror})")
+    if problems:
+        return Check("engagement-folders", "WARN", ", ".join(problems))
+    return Check("engagement-folders", "OK", f"{len(rows)} engagement folders checked")

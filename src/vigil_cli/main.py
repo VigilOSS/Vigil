@@ -1937,7 +1937,7 @@ def _logs(args: argparse.Namespace, install_root: Path) -> None:
         log_file = resolve_logs_dir(install_root) / "orchestrator.log"
         argv = ["tail", "-n", str(args.lines)]
         if args.follow:
-            argv.append("-f")
+            argv.append("-F")
         argv.append(str(log_file))
         subprocess.run(argv, check=False)
     elif args.target == "runtime":

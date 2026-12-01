@@ -10,7 +10,6 @@ mixes results across tables, narrowed by ``--entity-type`` if given.
 from __future__ import annotations
 
 import argparse
-import json
 import shlex
 from urllib.parse import urlencode
 
@@ -18,6 +17,7 @@ from assess.commands.record_intel import INTEL_TYPES
 from assess.lib.client import AssessmentClient, AssessError
 from assess.lib.config import load_config
 from assess.lib.finding_render import warn_untrusted_data
+from assess.lib.json_output import add_jq_argument, print_json
 from assess.lib.list_output import (
     lookahead_limit,
     page_from_backend,
@@ -88,6 +88,7 @@ def register(subparsers) -> None:
         action="store_true",
         help="Print compact pointer rows as JSON",
     )
+    add_jq_argument(p)
     p.set_defaults(func=run)
 
 
@@ -173,9 +174,15 @@ def _continuation_command(args, offset: int) -> str:
 
 
 def run(args) -> None:
+    if args.intel_type and args.intel_type not in INTEL_TYPES:
+        raise AssessError(
+            f"unknown intel type '{args.intel_type}'. Valid: "
+            f"{', '.join(sorted(INTEL_TYPES))}"
+        )
     limit = int(args.limit)
     offset = int(getattr(args, "offset", 0))
     cfg = load_config(args.engagement_dir)
+    expression = getattr(args, "jq", None)
     lead_status = getattr(args, "lead_status", None)
     provenance = str(getattr(args, "provenance", "") or "")
     search_mode = bool(args.q or lead_status or provenance)
@@ -191,21 +198,9 @@ def run(args) -> None:
             if provenance:
                 params["provenance"] = provenance
             if args.intel_type:
-                if args.intel_type not in INTEL_TYPES:
-                    print(
-                        f"unknown intel type '{args.intel_type}'. Valid: "
-                        f"{', '.join(sorted(INTEL_TYPES))}"
-                    )
-                    return
                 params["entity_type"] = INTEL_ENTITY_TYPES[args.intel_type]
             result = client.get_engagement("intel/search", query=urlencode(params))
         elif args.intel_type:
-            if args.intel_type not in INTEL_TYPES:
-                print(
-                    f"unknown intel type '{args.intel_type}'. Valid: "
-                    f"{', '.join(sorted(INTEL_TYPES))}"
-                )
-                return
             _, endpoint_segment = INTEL_TYPES[args.intel_type]
             request_limit, used_lookahead = lookahead_limit(
                 limit, maximum=_MAX_SEARCH_LIMIT
@@ -219,7 +214,7 @@ def run(args) -> None:
 
     if not isinstance(result, list):
         if not search_mode and not args.intel_type and isinstance(result, dict):
-            print(json.dumps(result, indent=2, ensure_ascii=False))
+            print_json(result, expression=expression)
             return
         raise AssessError("intel list: expected a JSON array from the backend")
 
@@ -245,12 +240,12 @@ def run(args) -> None:
     if result:
         warn_untrusted_data()
 
-    if args.as_json:
+    if args.as_json or expression is not None:
         if search_mode:
             output = [_compact_search_json_row(row) for row in result]
         else:
             output = [_compact_type_json_row(row, args.intel_type) for row in result]
-        print(json.dumps(output, indent=2, ensure_ascii=False))
+        print_json(output, expression=expression)
         return
 
     if not result:

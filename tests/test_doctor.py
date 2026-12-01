@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import json
+import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -315,3 +316,28 @@ def test_doctor_explains_optional_go_requirement_for_host_tool_installation(tmp_
     assert 'go' in rows
     assert rows['go'].required is False
     assert 'host recon tool installation' in rows['go'].detail
+
+
+def test_doctor_reports_only_engagement_records_missing_their_folders(tmp_path, monkeypatch):
+    monkeypatch.setattr(status, "_binary_check", lambda name: Check(name, "MISSING"))
+    root = tmp_path / "engagements"
+    present = root / "acme-present"
+    present.mkdir(parents=True)
+    database = status.live_database(tmp_path)
+    database.parent.mkdir(parents=True)
+    with sqlite3.connect(database) as connection:
+        connection.execute("CREATE TABLE engagements (key TEXT, engagement_root TEXT)")
+        connection.executemany("INSERT INTO engagements VALUES (?, ?)", [
+            ("acme-missing", str(root / "acme-missing")),
+            ("acme-present", str(present)),
+        ])
+    before = database.read_bytes()
+
+    checks = {row.name: row for row in status.collect_doctor_checks(tmp_path)}
+
+    check = checks.get("engagement-folders")
+    assert check is not None, "doctor did not report engagement folders"
+    assert check.status == "WARN"
+    assert str(root / "acme-missing") in check.detail
+    assert "acme-present" not in check.detail
+    assert database.read_bytes() == before

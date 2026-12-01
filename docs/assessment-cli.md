@@ -48,11 +48,24 @@ compact line, which lists every key the parent allows.
 
 ---
 
+## Filtering JSON reads
+
+`fetch`, `resume-brief`, `operator-checkpoint show`, and `intel list` accept
+`--jq <filter>` when `jq` is installed on the host. The flag filters the same
+response as `--json` after any requested paging, with the result on stdout and
+warnings and errors on stderr. If you use an external parser, pipe stdout only
+and leave stderr separate (`2>&1` merges the streams and can break parsing).
+
+```bash
+vigil assess resume-brief --jq '.engagement.track_state'
+vigil assess operator-checkpoint show --jq '.checkpoints[0].checkpoint_version'
+```
+
 ## Resuming an engagement
 
 ```bash
 vigil assess resume-brief [--finding <slug>] [--q <text>] [--agent-id <id>] \
-                          [--since <iso>] [--max-age-hours N]
+                          [--since <iso>] [--max-age-hours N] [--json] [--jq <filter>]
 ```
 
 One bounded JSON + markdown operating picture: your current operator checkpoint,
@@ -307,6 +320,9 @@ A prefix matches whole path segments and is case-sensitive.
 `vigil assess code-coverage --by-path [--depth N] [--path-prefix PATH]... [--json]` breaks
 coverage down by directory. See
 [code-analysis.md](code-analysis.md#working-one-part-of-a-repository).
+
+`vigil assess fetch code/files/skip-accounting --paginate` previews current reasoned skips
+and the accounting state of each file.
 
 `vigil assess finding corroborate <slug> --dispatch <agent_id> [--reason TEXT]` records that a
 recorded dispatch, other than the finding's author or an editor, independently re-derived an

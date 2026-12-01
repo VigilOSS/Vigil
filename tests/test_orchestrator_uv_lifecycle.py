@@ -3,8 +3,10 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -146,3 +148,69 @@ def test_health_and_readiness_share_one_startup_budget(isolated_launch, monkeypa
     assert "Vigil is ready: http://127.0.0.1:18000" in output
     assert "Backend" in output and "ready" in output
     assert "logs" in output or "orchestrator.log" in output
+
+
+def test_managed_backend_rotates_live_stdout_and_stderr(isolated_launch, monkeypatch):
+    _application, workspace = isolated_launch
+    backend = Path(__file__).resolve().parents[1] / "orchestrator" / "backend"
+    log = orchestrator.resolve_logs_dir(workspace) / "orchestrator.log"
+    log.parent.mkdir(parents=True)
+    with log.open("wb") as stream:
+        stream.truncate(16 * 1024 * 1024)
+    monkeypatch.setattr(orchestrator, "_sync_backend_environment", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(orchestrator, "_process_identity", lambda _: "acme-birth")
+    monkeypatch.setattr(orchestrator, "_wait_for_readiness", lambda *args, **kwargs: True)
+    real_popen = subprocess.Popen
+    processes = []
+    producer = """
+import signal
+import sys
+
+def shutdown(*_):
+    print("acme stopped", flush=True)
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, shutdown)
+print("acme stdout", flush=True)
+print("acme stderr", file=sys.stderr, flush=True)
+signal.pause()
+"""
+
+    def spawn(argv, **kwargs):
+        kwargs["cwd"] = backend
+        invocation = argv[:argv.index("uvicorn") - 1]
+        process = real_popen([sys.executable, *invocation[1:], "-c", producer], **kwargs)
+        processes.append(process)
+        return process
+
+    def wait_for_log(output: bytes) -> bool:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                with log.open("rb") as stream:
+                    size = stream.seek(0, os.SEEK_END)
+                    stream.seek(max(0, size - 256))
+                    if output in stream.read():
+                        return True
+            except FileNotFoundError:
+                pass  # A rotation can replace the path in between polls.
+            time.sleep(0.01)
+        return False
+
+    monkeypatch.setattr(orchestrator.subprocess, "Popen", spawn)
+    monkeypatch.setattr(orchestrator, "_wait_for_health", lambda *args, **kwargs: wait_for_log(b"acme stderr"))
+    try:
+        orchestrator.start_orchestrator(orchestrator.OrchestratorOptions(workspace))
+        rotated = log.with_suffix(".log.1")
+        assert rotated.stat().st_size == 16 * 1024 * 1024
+        assert b"acme stdout" in log.read_bytes()
+
+        (process,) = processes
+        os.killpg(process.pid, signal.SIGTERM)
+        assert process.wait(timeout=5) == 0
+        assert wait_for_log(b"acme stopped"), "shutdown output did not reach the log"
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=5)

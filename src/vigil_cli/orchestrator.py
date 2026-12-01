@@ -261,9 +261,11 @@ def _start_orchestrator_locked(options: OrchestratorOptions) -> None:
         os.chdir(application_root / "orchestrator" / "backend")
         os.execvpe(executable, argv, env)
     print(term.row("info", "Backend", "starting", stream=sys.stdout), flush=True)
+    logged_argv = [executable, "-m", "app.managed_log", str(log_file), *argv[1:]]
+    env["PYTHONUNBUFFERED"] = "1"
     with log_file.open("ab") as log, open(os.devnull, "rb") as stdin:
         process = subprocess.Popen(
-            argv,
+            logged_argv,
             cwd=application_root / "orchestrator" / "backend",
             env=env,
             stdin=stdin,

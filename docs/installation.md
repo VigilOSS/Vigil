@@ -25,7 +25,9 @@ The initial pull or build can take time and prints progress. Capture is optional
 Backend startup allows up to 600 seconds for health and readiness together. Upgrades can
 back up and migrate a large engagement database before the HTTP server starts. The CLI
 reports its remaining wait every 15 seconds; inspect `vigil logs orchestrator` for errors.
-An exited backend fails immediately. For a larger database or slower disk, set a finite,
+The managed backend rotates its combined stdout and stderr at 16 MiB and retains three
+rotated files. Use `vigil logs orchestrator --follow` to follow the current file across
+rotation. An exited backend fails immediately. For a larger database or slower disk, set a finite,
 positive deadline in seconds before starting:
 
 ```bash
@@ -53,7 +55,8 @@ startup to change the limit; it is capped one below the backend's worker pool.
 Start your first engagement with the three commands in the README:
 `vigil install`, `vigil engagement create`, and `vigil engagement start`.
 Sign in to your selected native client first; API keys are only needed for a provider path
-that uses them. `vigil doctor` checks workspace health and reports missing tools.
+that uses them. `vigil doctor` checks workspace health, reports missing tools, and
+flags local engagement records whose folders are missing.
 To preview optional host recon installation, run `vigil doctor --dry-run`; to install the
 missing tools, run `vigil doctor --install-host-tools`. `--json` emits a machine-readable
 report, and combining `--dry-run` with `--install-host-tools` never runs installers.

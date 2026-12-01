@@ -13,6 +13,7 @@
 #   tool_response    — stdout/stderr object (Claude Bash) or stable response
 #                      string/object (Codex Bash/apply_patch/MCP)
 #   agent_type       — which subagent is running (only present in subagent context)
+#   agent_id         — native agent identity, scoped by client and session when present
 #   client_name      — native client namespace (optional)
 #   session_id       — native conversation namespace (optional)
 #   tool_use_id      — native call identity (optional)
@@ -63,7 +64,7 @@ ASSESS_PY="$SCRIPT_DIR/../assess.py"
 # NAME sets HOOK_FILTER to it, HOOK_FIELD_FORM to how jq prints it (raw: `-r`;
 # compact: `-c`) and HOOK_FIELD_PREFIX to the leading bytes its consumer keeps
 # (empty when the whole value is used).
-HOOK_FIELD_NAMES="tool_name agent cwd tool_use_id identity occurred_at command response_text exit_code subagent description prompt file_path mcp_args"
+HOOK_FIELD_NAMES="tool_name agent cwd tool_use_id identity native_agent_metadata occurred_at command response_text exit_code subagent description prompt file_path mcp_args"
 # shellcheck disable=SC2016 # the filters are jq programs, not shell expansions
 hook_field_filter() {
   HOOK_FIELD_FORM=raw
@@ -78,6 +79,16 @@ hook_field_filter() {
     occurred_at) HOOK_FILTER='.occurred_at | strings | select(length <= 4096)' ;;
     identity)
       HOOK_FILTER='[.client_name // $client, .session_id // "legacy", .tool_use_id]'
+      HOOK_FIELD_FORM=compact
+      ;;
+    native_agent_metadata)
+      HOOK_FILTER='
+        def native_id: strings | select(length > 0 and length <= 512 and test("\\S"));
+        (.client_name // $client) as $name
+        | select(["claude", "codex", "goose", "kimi", "opencode", "pi", "zcode"] | index($name))
+        | (.session_id | native_id) as $session
+        | (.agent_id | native_id) as $agent
+        | {native_agent: {client: $name, session_id: $session, agent_id: $agent}}'
       HOOK_FIELD_FORM=compact
       ;;
     command) HOOK_FILTER='.tool_input.command // empty' ;;
@@ -256,6 +267,19 @@ OCCURRED_AT_ARGS=()
 if [ -n "$OCCURRED_AT" ]; then
   OCCURRED_AT_ARGS=("--occurred-at=$OCCURRED_AT")
 fi
+# Attribute only a complete hook payload, including on jq versions without
+# --raw-output0. Ordinary activity fields keep their existing fallback.
+if [ -n "$HOOK_FIELDS_READ" ]; then
+  hook_value NATIVE_AGENT_METADATA native_agent_metadata
+else
+  hook_field_filter native_agent_metadata
+  NATIVE_AGENT_METADATA=$(printf '%s' "$INPUT" | jq -cs --arg client "${VIGIL_CLIENT_NAME:-legacy}" \
+    "if length == 1 then .[0] | ($HOOK_FILTER) else empty end" 2>/dev/null) || NATIVE_AGENT_METADATA=""
+fi
+NATIVE_AGENT_METADATA_ARGS=()
+if [ -n "$NATIVE_AGENT_METADATA" ]; then
+  NATIVE_AGENT_METADATA_ARGS=("--metadata-inline=$NATIVE_AGENT_METADATA")
+fi
 
 # post_activity_entry <actor_kind> <title> <action> <result>
 # Delegates to vigil assess log so URL resolution, retry, and schema shaping all
@@ -285,6 +309,7 @@ post_activity_entry() {
       vigil assess --engagement-dir "$ENG_DIR" log \
         --actor-kind "$actor_kind" \
         "${OCCURRED_AT_ARGS[@]}" \
+        "${NATIVE_AGENT_METADATA_ARGS[@]}" \
         -- \
         "$AGENT_TYPE" \
         "$title" \
@@ -302,6 +327,7 @@ post_activity_entry() {
       "$ASSESS_PY" --engagement-dir "$ENG_DIR" log \
         --actor-kind "$actor_kind" \
         "${OCCURRED_AT_ARGS[@]}" \
+        "${NATIVE_AGENT_METADATA_ARGS[@]}" \
         -- \
         "$AGENT_TYPE" \
         "$title" \

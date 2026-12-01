@@ -172,6 +172,20 @@ writes it to a `code-record classify` activity entry that names who classified: 
 `--agent-id` names, or the operator. On a large pass it prints a sample, the number left out and
 the read that lists them all.
 
+## Inspecting skip accounting
+
+```bash
+vigil assess fetch code/files/skip-accounting --paginate
+```
+
+Use `'code/files/skip-accounting?repo_id=<id>'` to inspect one analysis repository.
+The preview lists current skip classifications with a recorded standard reason and the
+latest attempt's queue item and status. `accounted` means the current file satisfies
+existing accounting rules. `unqueued` means it has no current attempt.
+`needs_closeout` identifies an unclaimed initial attempt, `leased` identifies held or
+processing work, and `review_required` covers explicit follow-ups and other attempts
+that need inspection. The read does not write classifications, closeouts, or leases.
+
 ## Working one part of a repository
 
 `code-dispatch list` and `code-dispatch fetch` accept `--path-prefix <dir>` and

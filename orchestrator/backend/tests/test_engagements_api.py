@@ -1031,6 +1031,22 @@ def test_invalid_scope_preserves_existing_engagement_state(client, isolate_setti
     assert any("Using persisted engagement identity" in message for message in caplog.messages)
 
 
+def test_invalid_scope_warning_repeats_only_after_recovery(isolate_settings, caplog):
+    root = write_engagement(isolate_settings["engagements_dir"])
+    scope = root / "scope.json"
+    original = scope.read_bytes()
+    scope.unlink()
+    for _ in range(3):
+        assert engagement_service._scope_details(root)[0] == "unknown"
+    scope.write_bytes(original)
+    engagement_service._scope_details(root)
+    scope.unlink()
+    assert engagement_service._scope_details(root)[0] == "unknown"
+
+    warnings = [message for message in caplog.messages if "Using persisted engagement identity" in message]
+    assert len(warnings) == 2
+
+
 def test_engagement_event_and_assessment_routes_use_engagement_key(client, isolate_settings):
     write_engagement(isolate_settings["engagements_dir"])
 

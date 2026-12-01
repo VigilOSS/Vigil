@@ -11,9 +11,6 @@ same pattern for the activity log.
 """
 from __future__ import annotations
 
-import json
-import shutil
-import subprocess
 import sys
 from typing import Any
 from urllib.parse import parse_qsl, urlencode
@@ -25,6 +22,7 @@ from assess.lib.config import load_config
 from assess.lib.contracts import MAX_VARIANT_RECEIPT_PAGE
 from assess.lib.finding_render import warn_untrusted_data
 from assess.lib.intel_types import INTEL_TYPES
+from assess.lib.json_output import add_jq_argument, print_json, print_json_text
 
 
 _ENGAGEMENT_SCOPED_PREFIXES = ("intel", "activity-entries")
@@ -85,6 +83,7 @@ _PAGED_ASSESSMENT_ENDPOINTS = {
 _PAGED_ASSESSMENT_ENVELOPE_ENDPOINTS = {
     "attempts": ("attempts", 5000),
     "code/files": ("items", 10000),
+    "code/files/skip-accounting": ("items", 1000),
     "code/triggers": ("items", 1000),
 }
 
@@ -151,6 +150,7 @@ _FETCH_ROUTES: tuple[tuple[str, str], ...] = (
     ("code/repos/<repo-id>", "One repository record, git_churn included."),
     ("code/files", "Sealed source files with classification and priority; filter by repo_id, module_id, classification, analysis_status, search=<path text>, and repeatable path_prefix/path_glob; order with sort=analysis_priority|file_path|loc|git_churn_score|id and order=asc|desc. An unknown query param is REFUSED (HTTP 400), not ignored."),
     ("code/files/<file-id>", "One sealed file record."),
+    ("code/files/skip-accounting", "Read-only preview of current reasoned skips and their queue accounting; optionally filter by repo_id."),
     ("code/modules", "Recorded architectural modules."),
     ("code/threat-model/<repo-id>", "Persisted repository threat model."),
     ("code/analysis-queue/stats", "Queue status counts and accounting debt."),
@@ -263,13 +263,7 @@ def register(subparsers) -> None:
             "value is rejected, not clamped (HTTP 422 from the backend)."
         ),
     )
-    p.add_argument(
-        "--jq",
-        default="",
-        help="Optional jq expression to apply to the JSON response. "
-        "Requires `jq` on $PATH; emits the post-jq text directly so the operator "
-        "can pipeline filters without a shell pipe (e.g. --jq '.[] | select(.severity==\"high\")').",
-    )
+    add_jq_argument(p)
     p.set_defaults(func=run)
 
 
@@ -535,7 +529,7 @@ def _require_assessment_envelope_page(
     so the walk there can only stop on a short page; the returned ``total`` and
     ``has_more`` are ``None`` to say so.
     """
-    if normalized_path == "code/files":
+    if normalized_path in {"code/files", "code/files/skip-accounting"}:
         try:
             return parse_code_file_page(
                 result,
@@ -933,58 +927,6 @@ def _fetch_engagement_endpoint(
     return combined
 
 
-_JQ_AVAILABLE: bool | None = None
-
-
-def _jq_is_installed() -> bool:
-    """Cache jq's presence so repeated --jq calls don't re-fork ``jq --version``."""
-    global _JQ_AVAILABLE
-    if _JQ_AVAILABLE is not None:
-        return _JQ_AVAILABLE
-    if not shutil.which("jq"):
-        _JQ_AVAILABLE = False
-        return False
-    try:
-        completed = subprocess.run(
-            ["jq", "--version"], capture_output=True, text=True, check=False
-        )
-        _JQ_AVAILABLE = completed.returncode == 0
-    except OSError:
-        _JQ_AVAILABLE = False
-    return _JQ_AVAILABLE
-
-
-def _apply_jq(expression: str, json_text: str, *, compact: bool = False) -> str:
-    """Run ``jq <expression>`` against ``json_text`` and return jq's stdout."""
-    if not _jq_is_installed():
-        print(
-            "fetch --jq: `jq` not installed; install with "
-            "`brew install jq` (macOS) or `apt install jq` (Debian/Ubuntu)",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-    argv = ["jq"]
-    if compact:
-        argv.append("-c")
-    argv.append(expression)
-    try:
-        completed = subprocess.run(
-            argv,
-            input=json_text,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError as exc:
-        print(f"fetch --jq: failed to invoke jq: {exc}", file=sys.stderr)
-        sys.exit(1)
-    if completed.returncode != 0:
-        if completed.stderr:
-            print(completed.stderr.rstrip(), file=sys.stderr)
-        sys.exit(completed.returncode or 1)
-    return completed.stdout
-
-
 def run(args) -> None:
     if getattr(args, "list_routes", False):
         print(_render_route_catalog())
@@ -1042,20 +984,9 @@ def run(args) -> None:
         print(empty, file=sys.stderr)
 
     if isinstance(result, str):
-        if args.jq:
-            print(_apply_jq(args.jq, result, compact=args.compact), end="")
-        else:
-            print(result)
+        print_json_text(result, expression=args.jq or None, compact=args.compact)
     else:
-        indent = None if args.compact else 2
-        json_text = json.dumps(result, indent=indent, ensure_ascii=False)
-        if args.jq:
-            # jq accepts both compact and pretty input; always feed the result
-            # as serialised JSON so the expression sees a uniform shape.
-            compact_input = json.dumps(result, ensure_ascii=False)
-            print(_apply_jq(args.jq, compact_input, compact=args.compact), end="")
-        else:
-            print(json_text)
+        print_json(result, expression=args.jq or None, compact=args.compact)
 
     if incomplete and getattr(args, "paginate", False):
         sys.exit(1)

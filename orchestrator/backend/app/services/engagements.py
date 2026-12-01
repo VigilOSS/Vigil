@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -65,8 +66,27 @@ _SYNC_SIGNATURE_TTL_SECONDS = 1.0
 _LIST_CACHE_TTL_SECONDS = 1.0
 _list_cache: dict[ListCacheKey, tuple[float, tuple[EngagementView, ...]]] = {}
 _logger = logging.getLogger(__name__)
+_warning_lock = Lock()
+_engagement_warnings: OrderedDict[tuple[str, Path], str] = OrderedDict()
+_MAX_ENGAGEMENT_WARNINGS = 4096
 _DELETED_ENGAGEMENTS_DIR = ".deleted-engagements"
 _LEGACY_FINDING_PREFIX = "FINDING" + "-"
+
+
+def _track_engagement_warning(message: str, path: Path, error: RuntimeError | None = None) -> None:
+    key = (message, path)
+    with _warning_lock:
+        if error is None:
+            _engagement_warnings.pop(key, None)
+            return
+        detail = str(error)
+        previous = _engagement_warnings.get(key)
+        _engagement_warnings[key] = detail
+        _engagement_warnings.move_to_end(key)
+        if len(_engagement_warnings) > _MAX_ENGAGEMENT_WARNINGS:
+            _engagement_warnings.popitem(last=False)
+    if previous != detail:
+        _logger.warning("%s %s: %s", message, path, detail)
 
 
 def engagements_root() -> Path:
@@ -278,6 +298,7 @@ def sync_engagements() -> None:
     root.mkdir(parents=True, exist_ok=True)
 
     discovered_keys: set[str] = set()
+    warning = "Skipping invalid engagement artifacts for"
     for engagement_dir in sorted(path for path in root.iterdir() if path.is_dir()):
         if engagement_dir.name == _DELETED_ENGAGEMENTS_DIR:
             continue
@@ -330,8 +351,9 @@ def sync_engagements() -> None:
                 if session.session_id not in seen_session_ids:
                     db.delete_engagement_session(engagement.id, session.session_id)
         except RuntimeError as exc:
-            _logger.warning("Skipping invalid engagement artifacts for %s: %s", engagement_dir, exc)
-            continue
+            _track_engagement_warning(warning, engagement_dir, exc)
+        else:
+            _track_engagement_warning(warning, engagement_dir)
 
     # Sync is ADDITIVE only. A filesystem directory that vanished (renamed,
     # archived, accidentally rm'd, or temporarily moved for backup) used to
@@ -402,11 +424,13 @@ def _scope_details(
     list[str],
     dict[str, str],
 ]:
+    warning = "Using persisted engagement identity for invalid scope at"
     try:
         scope = _migrate_scope_file(engagement_root / "scope.json")
     except RuntimeError as exc:
-        _logger.warning("Using persisted engagement identity for invalid scope at %s: %s", engagement_root, exc)
+        _track_engagement_warning(warning, engagement_root, exc)
         return "unknown", None, "pause", "pending", [], [], 0, None, [], [], [], {}
+    _track_engagement_warning(warning, engagement_root)
     phases = track_phases(scope)
     current_phase = phases.get("web") or phases.get("code") or phases.get("blue") or phases.get("android") or phases.get("remediation") or "unknown"
     code_phase = phases.get("code") if "web" in phases else None

@@ -94,6 +94,65 @@ def _age_lease(engagement_key: str, item_id: int, *, minutes: int) -> None:
         )
 
 
+def _record_dispatch(client, engagement_key: str, agent_id: str) -> int:
+    response = client.post(
+        f"/engagements/{engagement_key}/assessment/dispatches",
+        json={"agent_id": agent_id, "agent_role": "code-vuln-hunter"},
+    )
+    assert response.status_code == 201, response.text
+    return int(response.json()["id"])
+
+
+def test_receipt_keeps_its_dispatch_after_lease_adoption(client, isolate_settings):
+    engagement_key = "2026-09-16-acme-dispatch-attribution"
+    write_engagement(isolate_settings["engagements_dir"], engagement_key)
+    original_id = _record_dispatch(client, engagement_key, "hunter-a")
+    successor_id = _record_dispatch(client, engagement_key, "hunter-b")
+    _, _, claim = _seed_claimed_parser(
+        client, isolate_settings, engagement_key, "acme-review-repo"
+    )
+    base = f"/engagements/{engagement_key}/assessment/code"
+    assert claim["owner_dispatch_id"] == original_id
+    first = _record_clean_receipt(client, engagement_key, claim)
+    assert first["producer_dispatch_id"] == original_id
+
+    _age_lease(engagement_key, int(claim["id"]), minutes=60)
+    adoption = client.post(
+        f"{base}/analysis-queue/adopt-lease",
+        json=_adopt_lease_body(claim, reason="Original reviewer disconnected"),
+    )
+    assert adoption.status_code == 200, adoption.text
+    adopted = adoption.json()
+    assert adopted["item"]["owner_dispatch_id"] == successor_id
+    assert adopted["adopted_leases"][0]["owner_dispatch_id"] == original_id
+    listing = client.get(f"{base}/analysis-queue?status=processing").json()
+    assert listing["items"][0]["owner_dispatch_id"] == successor_id
+    progress = client.get(f"{base}/analysis-queue/{claim['id']}/progress").json()
+    assert progress["owner_dispatch_id"] == successor_id
+    assert client.get(f"{base}/analysis-results/{first['id']}").json()[
+        "producer_dispatch_id"
+    ] == original_id
+    page = client.get(f"{base}/analysis-results/page").json()
+    assert page["items"][0]["producer_dispatch_id"] == original_id
+
+
+def test_unbound_lease_is_not_attributed_to_foreign_or_later_dispatch(
+    client, isolate_settings,
+):
+    other_key = "2026-09-16-acme-other-engagement"
+    write_engagement(isolate_settings["engagements_dir"], other_key)
+    _record_dispatch(client, other_key, "hunter-a")
+
+    engagement_key = "2026-09-16-acme-unbound-lease"
+    _, _, claim = _seed_claimed_parser(
+        client, isolate_settings, engagement_key, "acme-unbound-repo"
+    )
+    assert claim["owner_dispatch_id"] is None
+    _record_dispatch(client, engagement_key, "hunter-a")
+    receipt = _record_clean_receipt(client, engagement_key, claim)
+    assert receipt["producer_dispatch_id"] is None
+
+
 def test_queue_listing_reports_lease_age_and_accumulated_receipts(
     client, isolate_settings
 ) -> None:

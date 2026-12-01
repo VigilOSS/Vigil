@@ -17,6 +17,7 @@ import json
 from assess.lib.client import AssessmentClient, AssessError, require_write_result
 from assess.lib.config import load_config
 from assess.lib.finding_render import warn_untrusted_data
+from assess.lib.json_output import add_jq_argument, print_json
 from assess.lib.render_containment import contain_separators
 
 
@@ -134,6 +135,7 @@ def register(subparsers) -> None:
         help="Walk the full supersession chain instead of the current row only.",
     )
     sp_show.add_argument("--json", dest="as_json", action="store_true")
+    add_jq_argument(sp_show)
     sp_show.set_defaults(func=_run_show)
 
 
@@ -206,8 +208,9 @@ def _run_show(args) -> None:
             body = _require_checkpoint_page(client.get("operator-checkpoints"))
     finally:
         client.close()
-    if args.as_json:
-        print(json.dumps(body, indent=2, ensure_ascii=False))
+    expression = getattr(args, "jq", None)
+    if args.as_json or expression is not None:
+        print_json(body, expression=expression)
         return
     rows = body["checkpoints"]
     if not rows:

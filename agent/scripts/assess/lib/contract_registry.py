@@ -1511,11 +1511,13 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "vigil assess resume-brief",
             "vigil assess resume-brief --finding VA-047",
             "vigil assess resume-brief --q \"OIDC static state\" --json",
+            "vigil assess resume-brief --jq '.engagement.track_state'",
         ),
         author_supplied_fields=(
             "--q",
             "--finding",
             "--agent-id",
+            "--jq <filter> (filter the JSON brief on stdout; diagnostics stay on stderr)",
         ),
         notes=(
             "First resume primitive — use instead of manually chaining findings, handoffs, command-runs, and local notes.",
@@ -1891,6 +1893,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "vigil assess operator-checkpoint record --intent \"...\" --command-run 812 --artifact 44",
             "vigil assess operator-checkpoint show",
             "vigil assess operator-checkpoint show --all",
+            "vigil assess operator-checkpoint show --jq '.checkpoints[0].checkpoint_version'",
         ),
         author_supplied_fields=(),
         variants=(
@@ -1905,6 +1908,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
                 "show",
                 fields=(
                     "--all to walk the supersession chain instead of the current row",
+                    "--jq <filter> (filter the JSON checkpoint response)",
                 ),
             ),
         ),
@@ -2430,6 +2434,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             ),
         ),
         notes=(
+            "`fetch`, `list --json`, and `progress --json` expose `owner_dispatch_id`. Vigil records it when the lease is issued to the exact agent ID of an in-progress dispatch in this engagement. Leases without a recorded dispatch carry null.",
             "Initial queue submission is transactionally idempotent per file and active repository generation. A retry inserts missing rows, updates only an unleased pending initial row, reports identical pending/processing work as already_active, and reports conflicts without mutating live leases or terminal evidence.",
             "The `queue`/`reanalyze` input file is a JSON ARRAY of items, or one object that wraps them. A bare id array (`[412, 413]`) is refused: every item is an OBJECT that names one file. Accepted leaf keys: `file_id`, `file_path` (alias `path`), `glob` (an fnmatch pattern resolved client-side against code/files, so `*` crosses `/`), and on `reanalyze` `queue_item_id` — the id the operator is actually holding, which the backend resolves to that row's file and predecessor. Accepted wrappers: `items`, `batches`, `files` (strings or objects), and `file_paths` (strings). `priority`, `batch_theme`, `slot_types`, `guidance_hypotheses` and `repo_id` set on a wrapper are INHERITED by every leaf under it and overridden per leaf, so a shared theme is written once. See the example payloads below.",
             "Use `reanalyze` only for deliberate added depth after a completed queue item. The backend derives the predecessor when `supersedes` is omitted; an explicit stale value produces a per-file conflict outcome while other items continue. Error and needs-context rows use their dedicated retry verbs instead.",
@@ -3085,6 +3090,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         ),
         notes=(
             "Record analysis results only for queue items fetched by code-dispatch. queue_item_id, agent_name, and lease_token are required; agent_name is the dispatch agent_id the lease was fetched under, never the role name; reclaimed leases reject stale writes.",
+            "The backend copies the lease's recorded dispatch ID into the receipt's `producer_dispatch_id` for audit. Adoption preserves the producer of earlier receipts. Receipts with no recorded producer carry null.",
             "A receipt's `cwe_coverage` meets the closeout's rules and is stored in the same canonical form: each entry names a canonical family once (surrounding space stripped; a non-canonical one is refused naming the nearest canonical class), and an effort is a number from 0 to 100. `confidence` is high, medium or low in any case and is stored lowercase. The CLI and the backend each name every problem in one refusal.",
             "One receipt may cover multiple callables checked together. file receipts stay within the claimed file; call_chain receipts may cross files in the same sealed repository snapshot and must include the claimed file.",
             "The CLI maps index callable line_start/line_end to the receipt start_line/end_line fields and rejects mixed spellings. Reviewed spans already use start_line/end_line. Match annotated method boundaries exactly.",
@@ -3873,6 +3879,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "vigil assess intel list",
             "vigil assess intel list tech-component",
             "vigil assess intel list --q nginx --json",
+            "vigil assess intel list domain --jq '.[].identity'",
             "vigil assess intel list note --lead-status open --provenance run-alpha",
             "vigil assess intel list note --limit 50 --offset 50",
         ),
@@ -3880,6 +3887,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         notes=(
             "Read-only. Pass an intel type positionally to list that type, or use --q / --lead-status / --provenance for server-side search and filtering. --lead-status accepts open, in_progress, resolved, or ruled_out; --provenance matches a literal substring in the stored provenance object. --limit / --offset bound both modes, and stderr reports the exact or lower-bound total plus continuation.",
             "--json emits compact index/search rows with a `_point_read` command instead of embedding record bodies or hydrated records. Use `vigil assess intel get <type> <id>` for the complete stored row.",
+            "--jq <filter> filters the same bounded JSON output; page diagnostics stay on stderr.",
         ),
     ),
     "intel get": _contract(

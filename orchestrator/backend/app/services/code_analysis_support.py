@@ -3712,6 +3712,7 @@ _ANALYSIS_RESULT_PAGE_COLUMNS = (
     "queue_item_id",
     "file_id",
     "agent_name",
+    "producer_dispatch_id",
     "receipt_kind",
     "receipt_binding_status",
     "function_name",
