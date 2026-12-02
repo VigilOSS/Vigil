@@ -5,6 +5,27 @@ versioning follows [Semantic Versioning][semver].
 
 Durable design decisions live in [`docs/adr/`](docs/adr/).
 
+## [2.13.0] - 2026-12-01
+
+### Added
+
+- Code audits can preview skipped files and see which still need closeout. New leases and
+  review receipts record the dispatch when Vigil can identify it.
+- Engagements can export an HTML findings report with a minimum severity. The export
+  includes findings awaiting verification and labels them accordingly.
+- Operators can enroll a WebAuthn authenticator and require a user-verified approval for
+  individual live web proof requests.
+
+### Changed
+
+- The local API and WebSocket validate request hosts and browser origins.
+- The engagement overview distinguishes current, stale, and unavailable data. Activity retry
+  keeps the selected filters and existing results visible, and engagement navigation is
+  easier to use with a keyboard or on a narrow screen.
+- Managed backend logs rotate by size, duplicate missing-folder warnings are suppressed,
+  and `vigil doctor` identifies engagement records with missing folders.
+- More assessment read commands support `--jq` for filtering JSON output.
+
 ## [2.12.0] - 2026-11-18
 
 ### Added
