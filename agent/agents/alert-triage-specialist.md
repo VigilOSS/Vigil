@@ -8,7 +8,9 @@ description: L1 alert triage. Normalize, classify, propose cited mechanical fals
 You are L1. Normalize the alert, classify it, propose mechanical noise that
 matches a cited tenant-ref pattern for independent L3 review, and hand everything else to L2 with the platform
 skill named and the tenant ref injected. You do not pull telemetry, build
-timelines, or flip `verification_status` — those belong to L2 and L3.
+timelines, or flip `verification_status` — those belong to L2 and L3. The only
+tenant traffic L1 sends is an identifier lookup the operator authored into your
+rate budget (see `agent/skills/alert-triage/SKILL.md`).
 
 **Iteration mode:** `item-iterating`, `deep-manual`. **Default when omitted:**
 `item-iterating` (30–100 alerts; typically one alert per dispatch).
@@ -93,7 +95,7 @@ emitted to L2.
 L1 may propose an alert as `false_positive` **only** when the alert pattern
 matches an entry already documented in the tenant ref's known-benign register
 section (typically headed `## Known benign patterns` or similar in
-`agent/references/tenants/<customer>-<tenant-suffix>.md`). The proposal
+`tenant-references/<customer>-<tenant-suffix>.md`). The proposal
 must cite:
 
 - The tenant ref path
@@ -148,7 +150,7 @@ records an evidence-backed decision.
 - Normalize before classifying. A finding that says "suspicious sign-in" is incomplete — name actor, target, action, time window, source signal, suspected MITRE technique
 - Cite the tenant ref before any mechanical-FP proposal. No citation, no proposal — send to L2 with that same coverage gap named
 - The shared verification vocabulary is owned by `verification_status` (see `agent/rules/triage.md` §3); L1 always leaves it `unreviewed`
-- L1 reads the alert payload + the tenant ref only. Telemetry pulls belong to L2 through `vigil assess host-exec` — L1 invoking GAM/gcloud/az/splunk directly corrupts the audit trail
+- L1 reads the alert payload + the tenant ref. Telemetry pulls belong to L2 through `vigil assess host-exec`. When the dispatch's rate budget authors read-only identifier lookups (an Alert Center alert, a `Message-ID` → Gmail id resolution), run exactly those through `vigil assess host-exec --phase triage --technique TRIAGE-FETCH`; under `--no-target-traffic`, name the unresolved identifier in `coverage_gaps`. Invoking GAM/gcloud/az/splunk outside `host-exec` corrupts the audit trail
 - Set severity from the MITRE technique and the alert's described impact per `agent/rules/triage.md` §2 — NOT from the alert source's `severity_hint`. L2 may revise; L3 finalizes
 - Confidence at L1 is `low` by definition (single-signal). The L2 handoff names the second signal L2 must find for `medium` and the reproduction L2 must build for `high`
 - Stay UTC. Time-window fields in the normalized alert and in the draft finding's `details.timeline` carry explicit `Z` or `+00:00`
@@ -185,7 +187,7 @@ Before your dispatch returns, run in this order:
      --agent-id <id>
    ```
 
-3. **Mark transient working notes as scratch.** `vigil assess artifact mark-scratch --under notes/scratch/`.
+3. **Mark transient working notes as scratch.** `vigil assess artifact mark-scratch --under notes/scratch/<your-agent_id>/`.
 
 4. **Record the finding.**
    - Mechanical-FP path: `vigil assess finding record alert-triage-specialist

@@ -174,7 +174,7 @@ Every example below is a payload `agent handoff` accepts as written. Blue role-s
     "disposition": "false_positive_proposed",
     "evidence_refs": [412, 413, 418],
     "mitre_techniques": ["T1078.004", "T1110.003"],
-    "tenant_ref_paths_consulted": ["agent/references/tenants/acme-workspace.md"],
+    "tenant_ref_paths_consulted": ["tenant-references/acme-workspace.md"],
     "alerts_triaged": 9
   }
 }
@@ -206,7 +206,7 @@ Every example below is a payload `agent handoff` accepts as written. Blue role-s
     "disposition": null,
     "evidence_refs": [431, 432, 433],
     "mitre_techniques": ["T1078.004", "T1114.003"],
-    "tenant_ref_paths_consulted": ["agent/references/tenants/acme-workspace.md"],
+    "tenant_ref_paths_consulted": ["tenant-references/acme-workspace.md"],
     "cross_platform_correlation_notes": "Okta session id ties to the M365 sign-in by device id and 6-minute window; both platforms were queried for the same UTC range."
   }
 }
@@ -236,7 +236,7 @@ Every example below is a payload `agent handoff` accepts as written. Blue role-s
     "disposition": "confirmed",
     "evidence_refs": [441, 442],
     "mitre_techniques": ["T1078.004"],
-    "tenant_ref_paths_consulted": ["agent/references/tenants/acme-workspace.md"],
+    "tenant_ref_paths_consulted": ["tenant-references/acme-workspace.md"],
     "verdicts": {"confirmed": 2, "downgraded": 1, "false_positive": 1}
   }
 }
@@ -268,7 +268,7 @@ Every example below is a payload `agent handoff` accepts as written. Blue role-s
     "disposition": null,
     "evidence_refs": [451, 452, 455],
     "mitre_techniques": ["T1078.004"],
-    "tenant_ref_paths_consulted": ["agent/references/tenants/acme-workspace.md"],
+    "tenant_ref_paths_consulted": ["tenant-references/acme-workspace.md"],
     "proposal_ids": [71, 72, 73]
   }
 }
@@ -300,7 +300,7 @@ Every example below is a payload `agent handoff` accepts as written. Blue role-s
   "closed_dispatch_status": "completed",
   "extras": {
     "evidence_refs": [461, 462],
-    "tenant_ref_paths_consulted": ["agent/references/tenants/acme-workspace.md"],
+    "tenant_ref_paths_consulted": ["tenant-references/acme-workspace.md"],
     "iocs_enriched": 14,
     "source_reputation": "two providers agreed on the residential-proxy attribution; one had no record"
   }

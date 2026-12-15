@@ -469,6 +469,16 @@ def _warn_content_changes(rows: list[dict]) -> None:
         )
 
 
+def _receipt_row(row: dict) -> dict:
+    """A write receipt without the file's indexed text.
+
+    The register/scratch/unlink responses echo the whole ``indexed_text`` (tens
+    of KB for a report) — bytes the caller just read off its own disk. The bulk
+    receipt already omits it; ``artifact get`` remains the read that returns it.
+    """
+    return {key: value for key, value in row.items() if key != "indexed_text"}
+
+
 def _register_one(client, cfg, args, path: str) -> None:
     canonical_path = _canonical_artifact_path(
         cfg.engagement_dir, path, operation="register artifact"
@@ -479,7 +489,7 @@ def _register_one(client, cfg, args, path: str) -> None:
         operation="register artifact",
     )
     _warn_content_changes([row])
-    print(json.dumps(row, indent=2, ensure_ascii=False) if args.as_json else _render_rows([row]))
+    print(json.dumps(_receipt_row(row), indent=2, ensure_ascii=False) if args.as_json else _render_rows([row]))
 
 
 def _register_many(client, cfg, args, paths: list[str]) -> None:
@@ -677,7 +687,7 @@ def _run_unlink_finding(args) -> None:
                 "clear artifact finding link: backend did not confirm an empty link"
             )
         print(
-            json.dumps(row, indent=2, ensure_ascii=False)
+            json.dumps(_receipt_row(row), indent=2, ensure_ascii=False)
             if args.as_json
             else _render_rows([row])
         )
@@ -755,7 +765,7 @@ def _run_scratch(args) -> None:
                     "requested state; the write may have committed, so inspect "
                     "durable state and do not retry automatically"
                 )
-        print(json.dumps(row, indent=2, ensure_ascii=False) if args.as_json else _render_rows([row]))
+        print(json.dumps(_receipt_row(row), indent=2, ensure_ascii=False) if args.as_json else _render_rows([row]))
     finally:
         client.close()
 

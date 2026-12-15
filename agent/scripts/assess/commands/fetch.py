@@ -7,7 +7,8 @@ Special-case: ``fetch intel`` hits ``/engagements/{key}/intel/summary`` (the
 engagement-scoped intel summary lives outside ``/assessment/``). ``fetch
 intel/<sub>`` reaches arbitrary intel routes (e.g. ``intel/tech-components``,
 ``intel/search``, ``intel/by-url``). ``fetch activity-entries`` follows the
-same pattern for the activity log.
+same pattern for the activity log, and ``fetch activity`` /
+``activity/audit:<id>`` for the merged feed and its point read.
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ from assess.lib.intel_types import INTEL_TYPES
 from assess.lib.json_output import add_jq_argument, print_json, print_json_text
 
 
-_ENGAGEMENT_SCOPED_PREFIXES = ("intel", "activity-entries")
+_ENGAGEMENT_SCOPED_PREFIXES = ("intel", "activity-entries", "activity")
 _DEFAULT_PAGE_SIZE = 100
 
 # How many pages one `--paginate` walk may request before it refuses, for the
@@ -166,6 +167,8 @@ _FETCH_ROUTES: tuple[tuple[str, str], ...] = (
     ("intel/search?q=<text>", "Free-text search across every intel type."),
     ("intel/credentials", "Credential intel rows."),
     ("activity-entries", "Engagement activity log."),
+    ("activity", "Merged newest-first activity feed: activity-log rows plus structured events."),
+    ("activity/audit:<id>", "One activity-log row by the id `vigil assess log` prints (event:<id> for an event)."),
 )
 
 
@@ -290,6 +293,8 @@ def _point_read_hint(endpoint: str) -> str | None:
         and parts[2].isdigit()
     ):
         return f"vigil assess intel get {parts[1]} {parts[2]}"
+    if len(parts) == 2 and parts[0] == _ACTIVITY_LIST_ENDPOINT and parts[1].isdigit():
+        return f"vigil assess fetch activity/audit:{parts[1]}"
     return None
 
 

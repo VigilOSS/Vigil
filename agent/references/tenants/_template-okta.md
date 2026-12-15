@@ -8,9 +8,11 @@ skill: okta-investigation
 > **USE THIS AS A SCAFFOLD — DO NOT DISPATCH AGAINST IT AS-IS.**
 >
 > Produced by `vigil blue tenant init --customer <slug> --platform okta`,
-> which writes to `agent/references/tenants/<slug>-okta.md` (per
-> `PLATFORM_TO_TENANT_SUFFIX["okta"] = "okta"` in
-> `src/vigil_cli/blue.py`).
+> which writes `<slug>-okta.md` into the private workspace's
+> tenant-references directory (`tenant-references/` in a default workspace;
+> the command prints the path; `scope.json` `tenant_reference_paths[]` is
+> authoritative). The suffix comes from
+> `PLATFORM_TO_TENANT_SUFFIX["okta"] = "okta"` in `src/vigil_cli/blue.py`.
 >
 > Before this file is loaded into a real engagement:
 >
@@ -301,7 +303,7 @@ requires identifying who was on-call during the alert's time window.
 |---|---|---|
 | Okta change tickets | `<Jira project URL / change ticketing>` | Admin role assignments, policy edits, app config changes |
 | Okta System Log | `/api/v1/logs?filter=eventType+sw+%22system%22` | Source of truth for admin actions |
-| This file's git history | `git log -- agent/references/tenants/<customer>-okta.md` | Tenant ref changes themselves are part of the change log |
+| This file's revision history | `<where the private tenant-references directory is versioned or backed up>` | Tenant ref changes themselves are part of the change log; the file lives in the private workspace, not the Vigil repository |
 
 ---
 
@@ -353,8 +355,8 @@ root.
 
 - Source: `agent/references/tenants/_template-okta.md`; modeled on
   `agent/references/tenants/_template-gws.md` for cross-platform parity.
-- Alias: `vigil blue tenant init --platform okta` writes to
-  `<customer>-okta.md` per `PLATFORM_TO_TENANT_SUFFIX["okta"] = "okta"`.
+- Alias: `vigil blue tenant init --platform okta` writes
+  `<customer>-okta.md` into the workspace tenant-references directory per `PLATFORM_TO_TENANT_SUFFIX["okta"] = "okta"`.
 - Consumers: `agent/skills/alert-triage/SKILL.md`,
   `agent/agents/alert-triage-specialist.md`,
   `agent/skills/okta-investigation/SKILL.md`,

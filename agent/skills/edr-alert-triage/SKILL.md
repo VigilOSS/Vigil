@@ -426,7 +426,7 @@ verifier can join across activity entries and audit pulls:
   "persistence_mechanisms_found": <int>,
   "iocs_enriched": <int>,
   "vendor_fp_gates_triggered": ["<gate-name>", "..."],
-  "disposition_proposed": "verified | false_positive | downgraded | escalated"
+  "disposition_proposed": "confirmed | false_positive | downgraded | disputed"
 }
 ```
 
@@ -469,8 +469,8 @@ schema. Required fields, EDR-specific:
     "mitre_techniques": ["<refined list from Step 6>"],
     "severity": "<L2-recomputed>",
     "confidence_rationale": "<one sentence: which corroborating sources>",
-    "disposition_proposed": "verified | false_positive | downgraded | escalated",
-    "tenant_ref_paths_consulted": ["agent/references/tenants/<customer>-edr.md"],
+    "disposition_proposed": "confirmed | false_positive | downgraded | disputed",
+    "tenant_ref_paths_consulted": ["tenant-references/<customer>-edr.md"],
     "evidence_refs": [<artifact-ids: process-tree dump, network correlation dump, persistence inventory, IOC dumps, OverWatch annotation export>],
     "vendor_fp_gates_outcome": {"<gate>": "<hit | miss | n/a>"},
     "rationale": "<one paragraph: what the audit pull surfaced, why this disposition>"

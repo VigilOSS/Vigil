@@ -733,6 +733,6 @@ handoff schema.
 - `agent/skills/incident-containment/SKILL.md` — downstream L4 skill
   that activates only on `confirmed` ≥ `high` (or operator-forced
   containment on `downgraded`).
-- `agent/references/tenants/<customer>-<tenant-suffix>.md` — the tenant
+- `tenant-references/<customer>-<tenant-suffix>.md` — the tenant
   ref whose Known-benign register, documented egress, and configured
   policies the five checks read against.

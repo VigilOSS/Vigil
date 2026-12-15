@@ -1,3 +1,4 @@
+import difflib
 import functools
 import hashlib
 import logging
@@ -471,6 +472,15 @@ async def engagement_stream(websocket: WebSocket, engagement_key: str) -> None:
         broadcaster.disconnect(engagement_key, websocket)
 
 
+def _registered_routes(routes):
+    for route in routes:
+        nested_router = getattr(route, "original_router", None)
+        if nested_router is not None:
+            yield from _registered_routes(nested_router.routes)
+        else:
+            yield route
+
+
 @functools.lru_cache(maxsize=1)
 def _engagement_api_segments() -> frozenset[str]:
     """Path segments an API router owns under ``/engagements/{key}/``.
@@ -480,16 +490,8 @@ def _engagement_api_segments() -> frozenset[str]:
     SPA fallback over a new API family.
     """
 
-    def registered_routes(routes):
-        for route in routes:
-            nested_router = getattr(route, "original_router", None)
-            if nested_router is not None:
-                yield from registered_routes(nested_router.routes)
-            else:
-                yield route
-
     segments: set[str] = set()
-    for route in registered_routes(app.routes):
+    for route in _registered_routes(app.routes):
         parts = str(getattr(route, "path", "")).strip("/").split("/")
         if (
             len(parts) >= 3
@@ -499,6 +501,47 @@ def _engagement_api_segments() -> frozenset[str]:
         ):
             segments.add(parts[2])
     return frozenset(segments)
+
+
+@functools.lru_cache(maxsize=1)
+def _engagement_get_route_tails() -> tuple[str, ...]:
+    """Every GET route under ``/engagements/{key}/``, as the path after the key."""
+    tails: set[str] = set()
+    for route in _registered_routes(app.routes):
+        if "GET" not in (getattr(route, "methods", None) or ()):
+            continue
+        parts = str(getattr(route, "path", "")).strip("/").split("/")
+        if len(parts) >= 3 and parts[0] == "engagements" and parts[1].startswith("{"):
+            tails.add("/".join(parts[2:]))
+    return tuple(sorted(tails))
+
+
+def _comparable_route(tail: str) -> str:
+    """A route tail with every id slot spelled alike and the /assessment/ family
+    prefix dropped, so a path is compared by its route name, not its family."""
+    parts = [
+        "{id}" if (part.startswith("{") or part.isdigit() or ":" in part) else part
+        for part in tail.split("/")
+    ]
+    if parts and parts[0] == "assessment":
+        parts = parts[1:]
+    return "/".join(parts)
+
+
+def _nearest_api_routes(full_path: str, *, limit: int = 3) -> list[str]:
+    """The registered engagement GET routes closest to an unmatched path."""
+    parts = full_path.strip("/").split("/")
+    if len(parts) < 3 or parts[0] != "engagements":
+        return []
+    by_name: dict[str, list[str]] = {}
+    for tail in _engagement_get_route_tails():
+        by_name.setdefault(_comparable_route(tail), []).append(tail)
+    names = difflib.get_close_matches(
+        _comparable_route("/".join(parts[2:])), list(by_name), n=limit, cutoff=0.6
+    )
+    return [
+        f"/engagements/{parts[1]}/{tail}" for name in names for tail in by_name[name]
+    ][:limit]
 
 
 def _is_unmatched_api_path(full_path: str) -> bool:
@@ -527,13 +570,18 @@ def _is_unmatched_api_path(full_path: str) -> bool:
 @app.get("/{full_path:path}")
 def frontend_app(full_path: str):
     if _is_unmatched_api_path(full_path):
+        nearest = _nearest_api_routes(full_path)
+        hint = (
+            "Nearest registered GET routes: " + ", ".join(f"'{route}'" for route in nearest) + "."
+            if nearest
+            else "Check the route name against the registered routes."
+        )
         return JSONResponse(
             status_code=404,
             content={
                 "detail": (
-                    f"no API route matches '/{full_path.strip('/')}'. Check the "
-                    "route name — path separators are slashes, not hyphens "
-                    "(e.g. 'code/files', not 'code-files')."
+                    f"no API route matches '/{full_path.strip('/')}'. {hint} "
+                    "`vigil assess fetch --list-routes` prints the fetchable catalog."
                 )
             },
         )

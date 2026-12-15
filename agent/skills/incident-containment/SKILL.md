@@ -97,6 +97,7 @@ an AWS IAM key abuse touches cloud + identity.
 | Action verb | Target shape | Platform CLI (proposal `command`) | Rollback (proposal `rollback`) |
 |-------------|--------------|-----------------------------------|--------------------------------|
 | `block_ioc` | IP or CIDR | Firewall vendor CLI (`paloalto`, `pan-os`, `fortios`, `panorama-api`) — block rule addition | Remove block rule by rule-ID |
+| `block_ioc` | sender address or domain (mail flow, GWS) | No API — Admin console → Apps → Google Workspace → Gmail → Spam, phishing and malware → Blocked senders, or Routing → Content compliance rule that rejects or quarantines the sender | Remove the address from the blocked-senders list, or disable/delete the rule, in the same console page |
 | `sinkhole_domain` | domain | DNS RPZ entry add (`isc rpz add <domain>`) / Umbrella block-list API | RPZ entry removal by ID |
 | `revoke_api_token` | token-id | Platform-specific (e.g., `gcloud iam service-accounts keys delete`, `aws iam delete-access-key`, `okta api-token revoke <id>`) | None — caller re-issues if needed |
 | `rotate_api_key` | key-id + service-account-id | `gcloud iam service-accounts keys create`, then delete old | Restore old key only via backup; not recommended |
@@ -159,13 +160,16 @@ Two halves:
 
 ### (d) Blast-radius assessment
 
-One of:
+`vigil blue propose-contain --blast-radius` accepts exactly these four
+values and refuses anything else:
 
 - `single-user` — affects exactly one tenant identity. Most
-  identity-layer revocations and resets.
-- `single-host` — affects exactly one device. Most endpoint isolations.
+  identity-layer revocations and resets. A single-device isolation whose
+  only affected identity is one user also uses `single-user`; name the
+  device in `--note`.
 - `multi-user` — affects a group of users (sign-in policy change,
-  conditional-access policy update). Operator must approve with explicit
+  conditional-access policy update, a shared host, an org-wide mail-flow
+  block). Operator must approve with explicit
   acknowledgment of the user-list.
 - `multi-tenant` — should not happen in a single-tenant engagement;
   if a proposal's effect crosses to a different tenant, the proposal
@@ -188,7 +192,8 @@ vigil blue propose-contain <finding-slug> \
   --platform gws \
   --rollback "No rollback needed — sessions re-issue on next sign-in. Confirm out-of-band with user before any further actions." \
   --blast-radius single-user \
-  --note "Verified compromise; sign-in from unfamiliar IP corroborated; revoke active sessions before pulling other forensics."
+  --note "Verified compromise; sign-in from unfamiliar IP corroborated; revoke active sessions before pulling other forensics." \
+  --agent-id <your agent_id>   # the proposing L4 dispatch; omit when the operator proposes
 
 # `vigil blue propose-contain` prints JSON like:
 #   {"decision_id": 42,
@@ -286,7 +291,7 @@ without re-introducing the adversary's foothold.
 |-----------------|--------|
 | Restore-from-clean-backup | Confirm backup predates the earliest plausible compromise trigger (per `triage.md` rule 6 — T-30d look-back). Backup-date evidence is a registered artifact. |
 | Re-enroll affected identities | New password + new MFA factor + new device enrollment. Re-issued credentials follow the tenant ref's documented onboarding pattern, not an ad-hoc reset. |
-| Communicate to affected users | Tenant-ref-documented comms template (often in `agent/references/tenants/<customer>-<tenant-suffix>.md` § "Incident comms"). The comms message is a registered artifact (`kind=evidence`) so the report-writer cites it. |
+| Communicate to affected users | Tenant-ref-documented comms template (often in `tenant-references/<customer>-<tenant-suffix>.md` § "Incident comms"). The comms message is a registered artifact (`kind=evidence`) so the report-writer cites it. |
 | Re-verify detection coverage | Confirm the SIEM rule that fired the original alert is still healthy AND the rule's coverage of the compromise pattern is intact. If the rule's coverage was narrower than the actual compromise (i.e., the verifier discovered a sibling primitive that did not fire), record a `detection_gap` intel note. |
 | Lessons-learned for tenant ref | Update the customer's tenant ref's "Known-benign register" if the compromise revealed a previously-thought-benign pattern that should now escalate, OR update the "Tenant config baseline" if the compromise revealed a config gap. |
 
@@ -368,7 +373,7 @@ dispatch (if a follow-on finding lands).
        ],
        "eradication_actions_executed": [],
        "recovery_actions_pending": [],
-       "tenant_ref_paths_consulted": ["agent/references/tenants/<customer>-m365.md"],
+       "tenant_ref_paths_consulted": ["tenant-references/<customer>-m365.md"],
        "rationale": "Containment landed; eradication next; recovery pending out-of-band user confirmation."
      }
    }
@@ -395,7 +400,13 @@ dispatch (if a follow-on finding lands).
   audit row and stdout are linked. UI-driven actions (clicked through the
   GWS admin console, M365 portal) that cannot go through `host-exec` must
   supply `--proof-artifact <path>` instead. Without one of these, the
-  report cannot show the containment landed.
+  report cannot show the containment landed. Google Workspace mail-flow
+  controls (Gmail blocked senders, content compliance and routing rules)
+  have no Admin SDK or GAM verb to drive them, so a Gmail sender/domain
+  block is always UI-driven: the proposal's command names the exact console
+  path and rule settings, the operator captures a screenshot or export of the
+  saved rule into the engagement, and records it with `vigil blue contain
+  <slug> --proposal <id> --proof-artifact <path>` (no `--command-run-id`).
 - **Deleting evidence in the name of cleanup.** False-positive findings
   retain their artifacts (`triage.md` rule 19). Marking-scratch is the
   cleanup verb, not `rm`. Containment never deletes audit pulls.
@@ -415,7 +426,7 @@ dispatch (if a follow-on finding lands).
 - `agent/skills/google-workspaces/SKILL.md` — example platform skill in
   containment mode; its "WRITE actions" section names the GWS-specific
   commands this skill's proposal table surfaces.
-- `agent/references/tenants/<customer>-<tenant-suffix>.md` — tenant ref's
+- `tenant-references/<customer>-<tenant-suffix>.md` — tenant ref's
   documented admin identities authorized for containment execution,
   comms templates, break-glass procedures.
 - `vigil blue contain` — recording verb (v1): does NOT run the platform

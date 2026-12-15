@@ -162,7 +162,7 @@ your content to those fields; a fix made only in the rendered file is lost on th
      points at the finding, then repeat steps 3-6.
    - An objection about evidence or severity rather than wording: return `QA BLOCKED`.
 7. `vigil assess agent handoff --agent-id <agent-id> --from-json <path>` — `working_artifacts`
-   `submissions/<slug>/submission.md`; extras `qa_status`, `packet_id`, `pending_reviews`.
+   `submissions/<slug>/submission.md`; `qa_status`, `packet_id`, `pending_reviews` inside `extras`.
 
 ### Closing verbs (submission QC)
 
@@ -181,7 +181,7 @@ attests to bytes someone else produced, so you never write the finding or the wo
 4. Record `vigil assess agent decision --kind submission_qc_verdict` with the finding slug, the
    packet ID, your dispatch ID as reviewer, the writer's dispatch ID, `verdict` `pass` or `blocked`, and
    `failed_rows` of `{row, quote}`. `vigil assess contract agent decision` owns the payload.
-5. Handoff with extras `qc_verdict`, `failed_rows`, and advisories.
+5. Handoff with `qc_verdict`, `failed_rows`, and advisories inside `extras`.
 
 ### Closing verbs (submission publish)
 
@@ -214,7 +214,8 @@ current for the packet.
 ### Closing verbs (internal-report mode — operator-requested only)
 
 Follow the report-generation SKILL for draft, QC, and publish. Hand off with `working_artifacts`
-`report.md` and extras `qa_status` (or `qc_verdict` in QC mode) and `findings_in_report`.
+`report.md` and, nested inside the handoff's `extras` object, `qa_status` (or `qc_verdict` in QC
+mode) and `findings_in_report` — `agent handoff` refuses them as top-level keys.
 
 ## Output and handoffs
 

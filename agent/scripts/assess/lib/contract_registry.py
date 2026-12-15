@@ -1371,11 +1371,12 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "--technique",
             "--phase",
             "--finding <slug-or-id> (optional; links the audit row to a finding)",
+            "--agent-id <your dispatch agent_id>, with no --agent-name: attributes the run to your dispatch (required for a run that backs verifier evidence)",
         ),
         helper_defaults=(
             ("--timeout", "600 seconds"),
             ("--audit-source", "header"),
-            ("--agent-name", "VIGIL_AGENT_NAME, then AGENT_NAME, then operator"),
+            ("--agent-name", "--agent-id, then VIGIL_AGENT_NAME, then AGENT_NAME, then operator"),
             ("--cwd", "engagement directory"),
         ),
         notes=(
@@ -4087,6 +4088,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "Writes an activity_entries row AND emits an activity.recorded event. Unlike `emit-event` it FAILS LOUD (non-zero) when the write fails, so an entry is never silently lost.",
             "A legacy 5-positional form `log <engagement-dir> <agent> <title> <action> <result>` is still accepted; with four positionals the first is the agent name.",
             "`--actor-kind` is a ROOT flag (before the subcommand). `log` is currently its only consumer — passing it to any other subcommand emits a WARN and is ignored.",
+            "On success it prints one JSON line `{\"id\", \"actor_kind\", \"actor_name\"}`; the id reads back with `vigil assess fetch activity/audit:<id>`. The positional agent is stored as actor_name — pass your dispatch agent_id there to attribute the entry to your dispatch.",
             "Narrative only. A finding belongs in `finding record`, a probe outcome in `record-probe`, and structured intel in `intel record`.",
             "An `action` of exactly `task.started` or `task.completed` also puts a task row on the engagement timeline (`GET /events`, the Overview's latest task); the title is its summary. The title itself is never read for a kind.",
         ),

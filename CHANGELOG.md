@@ -5,6 +5,45 @@ versioning follows [Semantic Versioning][semver].
 
 Durable design decisions live in [`docs/adr/`](docs/adr/).
 
+## [2.14.0] - 2026-12-15
+
+### Added
+
+- `vigil blue alert record` parses pasted Google Alert Center text and fills the alert id and
+  severity from it; operator flags still take precedence.
+- `vigil blue propose-contain --agent-id` records which specialist proposed a containment.
+  `vigil blue report` and `closeout` accept `--model`, `--reasoning` and
+  `--standing-brief-file`, and `report` also accepts `--agent-id` and `--prompt-context-json`.
+- `vigil assess host-exec --agent-id` is accepted as an alias of `--agent-name`.
+- Blue engagements without declared hosts can run read-only enrichment requests: https GETs of
+  public RDAP registries and existing VirusTotal, AbuseIPDB, OTX, Shodan, urlscan and MaxMind
+  reports. Redirects, request bodies, config files, proxy and resolver flags, and anything that
+  makes a service fetch or scan the indicator are refused. Proxy environment variables still
+  apply.
+
+### Changed
+
+- Specialist launch messages name the role prompt by absolute path.
+- `vigil assess log` prints the created activity id. Artifact register, mark-scratch and unlink
+  receipts omit the indexed text.
+- Unknown prompt-context keys, unmatched API routes and the blue report-QC check explain which
+  flag, route or artifact kind to use instead.
+- The blue `complete` gate requires the `ir_evidence` artifact at `report.md` itself.
+- `vigil blue verify` stores the recorded verification status verbatim in the finding.
+- Blue operator, specialist and skill prompts: tenant references live in the private workspace
+  and `scope.json` lists them; report QC is review-only and the writer registers `report.md`
+  as `ir_evidence`; one investigator runs per platform; GAM Gmail commands need broader scopes
+  than a read-only domain-wide delegation grant; Admin Reports calls with gcloud credentials
+  need a quota project header and Gmail log windows of at most 30 days.
+
+### Fixed
+
+- The Gmail log event table misread codes 7, 28 and 31 as delivery events; they record a first
+  open, an attachment preview and a view.
+- `vigil blue contain propose` no longer treats `propose` as a finding name.
+- `vigil blue alert record` writes only the alert path to stdout.
+- Assessment scripts no longer print package-installer output.
+
 ## [2.13.0] - 2026-12-01
 
 ### Added

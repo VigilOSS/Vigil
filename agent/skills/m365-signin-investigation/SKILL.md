@@ -49,7 +49,7 @@ command runs.
   handoff conventions.
 - `agent/rules/ir-evidence.md` — attribution gates, multi-signal
   corroboration definitions, evidence-file conventions.
-- The tenant ref at `agent/references/tenants/<customer>-m365.md`
+- The tenant ref at `tenant-references/<customer>-m365.md`
   (template: `_template-m365.md`). Halts the dispatch if missing —
   the tenant ref is what tells you which Super Admin to impersonate,
   which Graph application registration owns the audit-read scopes,
@@ -711,7 +711,7 @@ Sequential. Do not declare the dispatch complete until all five land.
    retries, exploratory jq, replaced draft markdown):
 
    ```bash
-   vigil assess artifact mark-scratch --under notes/scratch/
+   vigil assess artifact mark-scratch --under notes/scratch/<your-agent_id>/
    ```
 
 4. **Log the handoff entry.**
@@ -824,7 +824,7 @@ produces audit rows that look like the IR principal is the suspect.
 `agent/shared-constraints-blue.md`, `agent/rules/ir-evidence.md`,
 `agent/rules/adversarial-mindset.md`.
 
-**Tenant ref:** `agent/references/tenants/<customer>-m365.md`
+**Tenant ref:** `tenant-references/<customer>-m365.md`
 (template `_template-m365.md`).
 
 **External documentation:**

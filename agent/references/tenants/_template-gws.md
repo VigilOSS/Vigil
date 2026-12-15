@@ -8,9 +8,12 @@ skill: google-workspaces
 > **USE THIS AS A SCAFFOLD — DO NOT DISPATCH AGAINST IT AS-IS.**
 >
 > Produced by `vigil blue tenant init --customer <slug> --platform gws`,
-> which writes to `agent/references/tenants/<slug>-workspace.md` (the
-> `gws → workspace` alias from `PLATFORM_TO_TENANT_SUFFIX` in
-> `src/vigil_cli/blue.py`).
+> which copies this template to `<slug>-workspace.md` in the private
+> workspace's tenant-references directory (`tenant-references/` in a default
+> workspace; the command prints the path it wrote) — never into the
+> application tree. `gws` maps to the `workspace` suffix. The engagement's
+> `scope.json` `tenant_reference_paths[]` is the authoritative list of
+> resolved paths a dispatch loads.
 >
 > Before this file is loaded into a real engagement:
 >
@@ -54,7 +57,7 @@ command so you do not spend time rediscovering config.
 ### GAM
 
 ```
-Binary:      <path-to-gam-binary>          (shell alias: gam)
+Binary:      </absolute/path/to/gam>       (absolute path — host-exec runs non-interactively, so shell aliases and interactive-only PATH entries do not resolve)
 Config dir:  ~/.gam/
 Config file: ~/.gam/gam.cfg
 admin_email: <super-admin@tenant-domain>   (Super Admin; used for DWD impersonation)
@@ -75,11 +78,15 @@ SA key:       ~/.gam/oauth2service.json   (env var: GAM_OAUTHSERVICE_JSON if ove
 ### gcloud
 
 ```
-Binary:  <path-to-gcloud>
-ADC:     <adc-principal@tenant-domain> (authenticated)
+Binary:         </absolute/path/to/gcloud>
+ADC:            <adc-principal@tenant-domain> (authenticated)
+Quota project:  <quota-project-id>   (sent as `x-goog-user-project` on raw Admin SDK REST calls)
 ```
 
-gcloud ADC works for Admin Reports and Directory API pulls. **Alert Center
+gcloud ADC works for Admin Reports and Directory API pulls. User ADC credentials
+need a quota project for `admin.googleapis.com`: raw REST calls carry
+`-H "x-goog-user-project: <quota-project-id>"` (or set it once with
+`gcloud auth application-default set-quota-project <quota-project-id>`). **Alert Center
 work goes through GAM** — `apps.alerts` is restricted to allowlisted OAuth
 clients and gcloud's ADC client is not on that list.
 
@@ -104,12 +111,17 @@ single most common cause of GAM preflight false negatives.
 | `https://www.googleapis.com/auth/calendar.readonly` | `<verified ✅ / not in DWD ❌>` | Calendar audit, sharing surface inspection |
 
 `gmail.modify` (and other write scopes) are intentionally **not** in the
-IR DWD set — IR here is read-only by design. If GAM preflight reports
-`Gmail API Service/App not enabled` it is probably probing `gmail.modify`,
-not `gmail.readonly`; use a targeted scope check:
+IR DWD set — IR here is read-only by design. GAM's Gmail verbs request GAM's
+broader Gmail scopes, so with a `gmail.readonly`-only entry `check serviceaccount`,
+`print messages`, `show message`, and the `show filters` / `forward` / `delegates`
+/ `sendas` / `imap` / `pop` reads all fail with `Gmail API Service/App not
+enabled`. Record here which GAM Gmail verbs work on this tenant; when they do not,
+use the `gmail.readonly` direct-API fallback in the `google-workspaces` skill (§3,
+§6) and record the engagement-local helper path below. Check the readonly scope
+directly:
 
 ```bash
-gam user <target@tenant-domain> check serviceaccount scopes "https://www.googleapis.com/auth/gmail.readonly"
+</absolute/path/to/gam> user <target@tenant-domain> check serviceaccount scopes "https://www.googleapis.com/auth/gmail.readonly"
 ```
 
 For ambiguous cases, perform a scoped DWD token probe with the service-account
@@ -192,7 +204,7 @@ DWD mid-incident.
 `<count>` total users. Pull the full list with:
 
 ```bash
-gam print users fields primaryEmail,name.fullName,isAdmin,lastLoginTime,isEnrolledIn2Sv,suspended
+$GAM print users fields primaryEmail,name.fullName,isAdmin,lastLoginTime,isEnrolledIn2Sv,suspended
 ```
 
 ---
@@ -275,36 +287,45 @@ this file in the commit message so the diff is auditable.
 > 30 days from earliest plausible trigger (`agent/rules/triage.md` rule 6).
 
 ```bash
-# Alert Center
-gam print alerts > /tmp/alerts_all.csv
-gam info alert <alertId>
-gam create alertfeedback <alertId> notuseful      # only after L3 disposition
+# GAM=</absolute/path/to/gam> — every command below runs through
+# `vigil assess host-exec`, which does not expand shell aliases.
 
-# Sign-in activity (30-day window via Admin Reports REST)
+# Alert Center
+$GAM print alerts > "$ENGAGEMENT_DIR/ir/reports/alerts_all.csv"
+$GAM info alert <alertId>
+$GAM create alertfeedback <alertId> notuseful      # only after L3 disposition
+
+# Sign-in activity (30-day window via Admin Reports REST; ADC needs the quota project header)
 TOKEN=$(gcloud auth application-default print-access-token)
 curl -s -G -H "Authorization: Bearer $TOKEN" \
+  -H "x-goog-user-project: <quota-project-id>" \
   --data-urlencode "startTime=$(date -u -v-30d '+%Y-%m-%dT%H:%M:%SZ')" \
   --data-urlencode "maxResults=200" \
   "https://admin.googleapis.com/admin/reports/v1/activity/users/<user@tenant-domain>/applications/login" \
   | python3 -m json.tool
+# applications/gmail requires startTime AND endTime no more than 30 days apart; chunk longer look-backs.
 
 # Account / audit pulls
-gam info user <user> fields primaryEmail,lastLoginTime,isEnrolledIn2Sv,isEnforcedIn2Sv,suspended,isMailboxSetup
-gam report users user <user@tenant-domain> event login    start <YYYY-MM-DDTHH:MM:SSZ>
-gam report users user <user@tenant-domain> event drive    start <YYYY-MM-DDTHH:MM:SSZ>
-gam report users user <user@tenant-domain> event gmail    start <YYYY-MM-DDTHH:MM:SSZ>
-gam report users user <user@tenant-domain> event calendar start <YYYY-MM-DDTHH:MM:SSZ>
-gam report admin                                         start <YYYY-MM-DDTHH:MM:SSZ>
+$GAM info user <user> fields primaryEmail,lastLoginTime,isEnrolledIn2Sv,isEnforcedIn2Sv,suspended,isMailboxSetup
+$GAM report users user <user@tenant-domain> event login    start <YYYY-MM-DDTHH:MM:SSZ>
+$GAM report users user <user@tenant-domain> event drive    start <YYYY-MM-DDTHH:MM:SSZ>
+$GAM report users user <user@tenant-domain> event gmail    start <YYYY-MM-DDTHH:MM:SSZ>
+$GAM report users user <user@tenant-domain> event calendar start <YYYY-MM-DDTHH:MM:SSZ>
+$GAM report admin                                        start <YYYY-MM-DDTHH:MM:SSZ>
 
-# Gmail content + hygiene (use max_to_print, not maxresults)
-gam user <user> print messages query "from:<sender> after:<YYYY/MM/DD>" max_to_print 25 \
+# Gmail content + hygiene (use max_to_print, not maxresults). These need GAM's
+# Gmail scopes; on a gmail.readonly-only DWD entry use the readonly helper instead.
+$GAM user <user> print messages query "from:<sender> after:<YYYY/MM/DD>" max_to_print 25 \
   headers "Subject,From,To,Date,Message-Id,Authentication-Results"
-gam user <user> print messages query "rfc822msgid:<rfc2822-id>" max_to_print 1
-gam user <user> show message <gmail-internal-hex-id> format full
-gam user <user> show forwarding
-gam user <user> show filters
-gam user <user> show delegate
+$GAM user <user> print messages query "rfc822msgid:<rfc2822-id>" max_to_print 1
+$GAM user <user> show message <gmail-internal-hex-id> format full
+$GAM user <user> show forward
+$GAM user <user> show filters
+$GAM user <user> show delegates
 ```
+
+Gmail readonly helper (when GAM's Gmail verbs fail on this tenant): `<engagement-local
+path to the gmail.readonly GET helper, or "not needed — GAM Gmail verbs verified">`.
 
 ---
 
@@ -338,7 +359,7 @@ this pointer rather than asking the operator out-of-band.
 |---|---|---|
 | Tenant config change tickets | `<Jira project URL / change ticketing>` | Every OU move, role assignment, DWD scope add, OAuth grant approval should be tracked here |
 | Admin console audit log | `gam report admin` | Source of truth for admin actions; cross-reference ticket IDs in audit event descriptions |
-| This file's git history | `git log -- agent/references/tenants/<customer>-workspace.md` | Tenant ref changes themselves are part of the change log |
+| This file's revision history | `<where the private tenant-references directory is versioned or backed up>` | Tenant ref changes themselves are part of the change log; the file lives in the private workspace, not the Vigil repository |
 
 ---
 
@@ -397,8 +418,9 @@ root.
 
 - Source: `agent/references/tenants/_template-gws.md`; this tracked synthetic
   template is the public contract. Customer-populated references remain local-only.
-- Alias: `vigil blue tenant init --platform gws` writes to
-  `<customer>-workspace.md` per `PLATFORM_TO_TENANT_SUFFIX["gws"] = "workspace"`.
+- Alias: `vigil blue tenant init --platform gws` writes
+  `<customer>-workspace.md` into the workspace tenant-references directory per
+  `PLATFORM_TO_TENANT_SUFFIX["gws"] = "workspace"`.
 - Consumers: `agent/skills/alert-triage/SKILL.md`,
   `agent/agents/alert-triage-specialist.md`,
   `agent/skills/google-workspaces/SKILL.md`,

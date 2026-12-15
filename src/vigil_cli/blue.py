@@ -17,8 +17,8 @@ Critical CLI-verb drift handled here:
   ``{confirmed | downgraded | false_positive | disputed}`` while blue
   specialists speak ``{verified | false_positive | downgraded | escalated}``.
   ``vigil blue verify`` translates blue → CLI for the storage row and
-  separately stamps the blue word into ``details.disposition`` so the
-  report-writer sees the blue vocabulary verbatim.
+  mirrors that ``verification_status`` verbatim into
+  ``details.disposition``; the blue words stay wrapper input only.
 * ``vigil assess finding link --intel <id>`` attaches one or more intel
   rows to a finding's ``details.related_intel_ids[]`` (merges with the
   existing list, dedupe-preserve-order). ``vigil blue`` does not wrap
@@ -65,9 +65,9 @@ PLATFORM_TO_TENANT_SUFFIX: dict[str, str] = {
     "generic": "generic",
 }
 
-# Blue → CLI disposition. The CLI/storage layer uses red-team vocab; we
-# translate at the wrapper level so blue specialists keep their vocabulary
-# (and the report-writer reads it verbatim from details.disposition).
+# Blue → CLI disposition. The wrapper accepts the blue words and records the
+# shared verification_status; details.disposition carries that status
+# verbatim (the report-writer renders the customer-facing words from it).
 BLUE_TO_CLI_DISPOSITION: dict[str, str] = {
     "verified": "confirmed",
     "false_positive": "false_positive",
@@ -78,6 +78,9 @@ BLUE_TO_CLI_DISPOSITION: dict[str, str] = {
 CONTAINMENT_BLAST_RADII: frozenset[str] = frozenset(
     {"single-user", "multi-user", "multi-tenant", "cross-platform"}
 )
+
+#: Severity words recorded as alert_metadata.severity_hint.
+ALERT_SEVERITIES: tuple[str, ...] = ("low", "medium", "high", "critical", "info")
 
 KEBAB_SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
@@ -263,6 +266,14 @@ def register_blue_parser(sub: argparse._SubParsersAction) -> None:
         required=True,
     )
     propose_p.add_argument("--note", default=None)
+    propose_p.add_argument(
+        "--agent-id",
+        default=None,
+        help=(
+            "Dispatch agent_id of the specialist proposing the containment; recorded as the "
+            "decision row's recorder. Omit when the operator proposes."
+        ),
+    )
     propose_p.add_argument("-k", "--engagement-key", default=None)
     propose_p.add_argument("--select", action="store_true")
 
@@ -270,7 +281,7 @@ def register_blue_parser(sub: argparse._SubParsersAction) -> None:
         "contain",
         help="(operator) Record an approved containment action that was already executed and log the action",
     )
-    contain_p.add_argument("finding_slug")
+    contain_p.add_argument("finding_slug", type=_contain_finding_slug)
     contain_p.add_argument(
         "--proposal",
         required=True,
@@ -296,11 +307,14 @@ def register_blue_parser(sub: argparse._SubParsersAction) -> None:
     report_p.add_argument("-k", "--engagement-key", default=None)
     report_p.add_argument("--select", action="store_true")
     report_p.add_argument("--template", default=None)
+    report_p.add_argument("--agent-id", default=None)
+    _add_report_dispatch_options(report_p)
 
     closeout_p = blue_sub.add_parser("closeout", help="(operator) Dispatch report-writer to render a customer-facing closeout summary")
     closeout_p.add_argument("-k", "--engagement-key", default=None)
     closeout_p.add_argument("--select", action="store_true")
     closeout_p.add_argument("--agent-id", default=None)
+    _add_report_dispatch_options(closeout_p)
 
     tenant_p = blue_sub.add_parser("tenant", help="(human) Manage tenant reference scaffolds")
     tenant_sub = tenant_p.add_subparsers(dest="tenant_command", required=True)
@@ -308,6 +322,47 @@ def register_blue_parser(sub: argparse._SubParsersAction) -> None:
     tenant_init_p.add_argument("--customer", required=True)
     tenant_init_p.add_argument("--platform", required=True)
     tenant_init_p.add_argument("--force", action="store_true")
+
+
+#: Words an operator may type after `contain` meaning a verb, never a finding
+#: slug: `vigil blue contain propose ...` must not record an executed
+#: containment against a finding named "propose".
+_CONTAIN_VERB_WORDS = frozenset({"propose", "proposal", "approve", "execute", "record"})
+
+
+def _contain_finding_slug(value: str) -> str:
+    if value.strip().lower() in _CONTAIN_VERB_WORDS:
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is a verb, not a finding slug. `vigil blue contain <finding-slug> "
+            "--proposal <decision-id>` records an approved, already-executed containment; "
+            "to record a containment proposal run `vigil blue propose-contain <finding-slug> "
+            "--action ... --target ...`, then approve it with `vigil assess approve-proposal "
+            "<decision-id> --approved-by <operator>`."
+        )
+    return value
+
+
+def _add_report_dispatch_options(parser: argparse.ArgumentParser) -> None:
+    """Pass-through options for the report-writer `vigil assess agent start`."""
+    parser.add_argument("--model", default=None, help="Requested model for the report-writer dispatch")
+    parser.add_argument(
+        "--reasoning",
+        default=None,
+        help="Requested reasoning effort for the report-writer dispatch (validated by `vigil assess agent start`)",
+    )
+    parser.add_argument(
+        "--standing-brief-file",
+        default=None,
+        help="Engagement-contained shared briefing (e.g. operator ROE) captured into the dispatch packet",
+    )
+    parser.add_argument(
+        "--prompt-context-json",
+        default=None,
+        help=(
+            "JSON object (inline or file) whose prompt-context fields override the generated "
+            "report-writer context, e.g. role_specific_additions"
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -442,7 +497,7 @@ def _run_engage_picker(args: argparse.Namespace, install_root: Path) -> None:
         args.platform = platform
 
     if not args.severity:
-        allowed = ("low", "medium", "high", "critical", "info")
+        allowed = ALERT_SEVERITIES
         prompt = "severity (low|medium|high|critical|info, blank = none) > "
         for attempt in range(2):
             raw = input(prompt).strip()
@@ -685,11 +740,14 @@ def _cmd_alert_record(args: argparse.Namespace, install_root: Path) -> None:
 
     parsed = _parse_alert_body(body)
     now_iso = _utc_now_iso()
+    # Operator flags win; otherwise backfill from what the pasted alert names.
+    external_id = args.external_id or _parsed_alert_id(parsed)
+    severity_hint = args.severity or _parsed_alert_severity(parsed)
 
     alerts_dir = eng_dir / "ir" / "alerts"
     alerts_dir.mkdir(parents=True, exist_ok=True)
     ts_label = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    fname = (args.external_id or f"alert-{ts_label}") + ".txt"
+    fname = (external_id or f"alert-{ts_label}") + ".txt"
     # Defensive: filenames from --external-id may carry slashes / colons.
     fname = re.sub(r"[^A-Za-z0-9_.\-]+", "_", fname)
     raw_path = _unique_path(alerts_dir / fname)
@@ -703,6 +761,7 @@ def _cmd_alert_record(args: argparse.Namespace, install_root: Path) -> None:
         eng_dir,
         ["artifact", "register", str(raw_path), "--kind", "alert_intake"],
         check=False,
+        stdout_to_stderr=True,
     )
     if register_rc != 0:
         print(
@@ -720,6 +779,7 @@ def _cmd_alert_record(args: argparse.Namespace, install_root: Path) -> None:
         # `vigil assess log` signature: <agent> <title> <action> <result>
         ["log", "operator", log_title, "alert_intake", log_result, "--actor-kind", "operator"],
         check=False,
+        stdout_to_stderr=True,
     )
     if log_rc != 0:
         print(
@@ -730,11 +790,11 @@ def _cmd_alert_record(args: argparse.Namespace, install_root: Path) -> None:
         )
 
     alert_md["source"] = args.source or alert_md.get("source") or "operator_chat"
-    if args.external_id:
-        alert_md["external_id"] = args.external_id
+    if external_id:
+        alert_md["external_id"] = external_id
     alert_md["received_at"] = now_iso
-    if args.severity:
-        alert_md["severity_hint"] = args.severity
+    if severity_hint:
+        alert_md["severity_hint"] = severity_hint
     alert_md["raw_body"] = body
     alert_md["raw_path"] = str(raw_path)
     alert_md["parsed"] = parsed
@@ -776,7 +836,7 @@ def _parse_alert_body(body: str) -> dict | None:
     head = "\n".join(stripped.splitlines()[:30])
     if re.search(r"^(From|To|Subject):", head, flags=re.MULTILINE):
         try:
-            msg = email.message_from_string(body)
+            msg = email.message_from_string(stripped)
             headers = {k: msg.get(k) for k in ("From", "To", "Cc", "Subject", "Date", "Message-ID") if msg.get(k)}
             text_parts: list[str] = []
             if msg.is_multipart():
@@ -789,14 +849,71 @@ def _parse_alert_body(body: str) -> dict | None:
                 payload = msg.get_payload(decode=False)
                 if isinstance(payload, str):
                     text_parts.append(payload)
-            return {
-                "format": "eml",
-                "headers": headers,
-                "body_text": "\n".join(text_parts)[:8000],
-            }
         except Exception:  # noqa: BLE001 - best-effort parse
             pass
-    return None
+        else:
+            # A real message parses at least one addressing header. A pasted
+            # alert that merely contains a "Subject:" line stops the header
+            # block at its first non-header line ("Activity date: ...") and
+            # is better read as key/value text below.
+            if headers.keys() & {"From", "To", "Subject"}:
+                return {
+                    "format": "eml",
+                    "headers": headers,
+                    "body_text": "\n".join(text_parts)[:8000],
+                }
+    return _parse_key_value_alert(body)
+
+
+#: Field names an alert console paste (Google Alert Center and similar) uses.
+#: Two of them on their own "Key: value" lines mark the body as a kv paste.
+_KV_ALERT_KEYS = frozenset({
+    "summary", "activity_date", "actor", "reported_by", "severity", "alert_id",
+    "alert_type", "alert_source", "source", "status", "rule_name", "description",
+    "alert_time", "event_time", "created", "detected", "user", "affected_user",
+})
+_KV_LINE_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9 _/().-]{0,47}?)\s*:\s*(\S.*?)\s*$")
+
+
+def _parse_key_value_alert(body: str) -> dict | None:
+    """Parse a plaintext "Key: value" alert paste, conservatively.
+
+    Every "Key: value" line is kept under its snake_case key (first occurrence
+    wins); prose lines and URL fragments are ignored. The body only counts as
+    a kv paste when at least two keys are known alert-console field names.
+    """
+    fields: dict[str, str] = {}
+    for line in body.splitlines():
+        match = _KV_LINE_RE.match(line)
+        if not match:
+            continue
+        key = re.sub(r"[^a-z0-9]+", "_", match.group(1).lower()).strip("_")
+        value = match.group(2)
+        if not key or value.startswith("//"):
+            continue
+        fields.setdefault(key, value)
+    if len(fields.keys() & _KV_ALERT_KEYS) < 2:
+        return None
+    return {"format": "kv", "fields": fields}
+
+
+def _parsed_alert_id(parsed: dict | None) -> str | None:
+    if not parsed:
+        return None
+    if parsed.get("format") == "kv":
+        value = parsed["fields"].get("alert_id")
+    elif parsed.get("format") == "json" and isinstance(parsed.get("payload"), dict):
+        value = parsed["payload"].get("alertId") or parsed["payload"].get("alert_id")
+    else:
+        value = None
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def _parsed_alert_severity(parsed: dict | None) -> str | None:
+    if not parsed or parsed.get("format") != "kv":
+        return None
+    value = str(parsed["fields"].get("severity") or "").strip().lower()
+    return value if value in ALERT_SEVERITIES else None
 
 
 # ---------------------------------------------------------------------------
@@ -951,8 +1068,8 @@ def _cmd_verify(args: argparse.Namespace, install_root: Path) -> None:
                 f"SURVIVING finding withstood. A false positive is DISPROVED by "
                 f"--counter-check-file plus --kill-reason/--kill-check"
             )
-        details = {
-            "disposition": blue_disp,  # preserve blue vocab verbatim for report-writer
+        details: dict[str, object] = {
+            "disposition": cli_disp,  # the recorded verification_status, verbatim
             "evidence_refs": evidence_refs,
         }
         # The counter-check is the structured decision; details.kill_reason and
@@ -986,7 +1103,7 @@ def _cmd_verify(args: argparse.Namespace, install_root: Path) -> None:
                 f"not {blue_disp!r}: they record which check DISPROVED the finding"
             )
         details = {
-            "disposition": blue_disp,  # blue vocab verbatim
+            "disposition": cli_disp,  # the recorded verification_status, verbatim
             "evidence_refs": evidence_refs,
         }
         assess_args = [
@@ -1242,6 +1359,8 @@ def _cmd_propose_contain(args: argparse.Namespace, install_root: Path) -> None:
         "--payload-json",
         json.dumps(decision_payload),
     ]
+    if getattr(args, "agent_id", None):
+        decision_argv += ["--agent-id", args.agent_id]
     try:
         decision_result = subprocess.run(
             _build_assess_argv(install_root, eng_dir, decision_argv),
@@ -1474,6 +1593,8 @@ def _cmd_contain(args: argparse.Namespace, install_root: Path) -> None:
 def _cmd_report(args: argparse.Namespace, install_root: Path) -> None:
     eng_dir = _resolve_blue_engagement(install_root, args)
     scope = _read_scope(eng_dir / "scope.json", require_blue=True)
+    report_context = _blue_report_prompt_context(scope, eng_dir, "incident report")
+    report_context.update(_operator_prompt_context(args, eng_dir))
     # Pre-flight: emit the gathered report-findings table so the operator sees
     # the input set before report-writer is dispatched.
     preflight_rc = _run_assess(install_root, eng_dir, ["finding", "report", "--mode", "final"], check=False)
@@ -1511,8 +1632,9 @@ def _cmd_report(args: argparse.Namespace, install_root: Path) -> None:
             "--agent-id",
             agent_id,
             "--no-target-traffic",
+            *_report_dispatch_passthrough(args),
             "--prompt-context-json",
-            json.dumps(_blue_report_prompt_context(scope, eng_dir, "incident report")),
+            json.dumps(report_context),
         ],
         check=False,
     )
@@ -1528,6 +1650,8 @@ def _cmd_report(args: argparse.Namespace, install_root: Path) -> None:
 def _cmd_closeout(args: argparse.Namespace, install_root: Path) -> None:
     eng_dir = _resolve_blue_engagement(install_root, args)
     scope = _read_scope(eng_dir / "scope.json", require_blue=True)
+    closeout_context = _blue_report_prompt_context(scope, eng_dir, "incident closeout")
+    closeout_context.update(_operator_prompt_context(args, eng_dir))
     preflight_rc = _run_assess(install_root, eng_dir, ["finding", "report", "--mode", "final"], check=False)
     if preflight_rc != 0:
         raise SystemExit(preflight_rc)
@@ -1561,8 +1685,9 @@ def _cmd_closeout(args: argparse.Namespace, install_root: Path) -> None:
             "--agent-id",
             agent_id,
             "--no-target-traffic",
+            *_report_dispatch_passthrough(args),
             "--prompt-context-json",
-            json.dumps(_blue_report_prompt_context(scope, eng_dir, "incident closeout")),
+            json.dumps(closeout_context),
         ],
         check=False,
     )
@@ -1570,9 +1695,50 @@ def _cmd_closeout(args: argparse.Namespace, install_root: Path) -> None:
         raise SystemExit(rc)
 
 
+def _report_dispatch_passthrough(args: argparse.Namespace) -> list[str]:
+    """`agent start` flags the operator set on `vigil blue report|closeout`."""
+    argv: list[str] = []
+    for attr, flag in (
+        ("model", "--model"),
+        ("reasoning", "--reasoning"),
+        ("standing_brief_file", "--standing-brief-file"),
+    ):
+        value = getattr(args, attr, None)
+        if value:
+            argv += [flag, value]
+    return argv
+
+
+def _operator_prompt_context(args: argparse.Namespace, engagement_dir: Path) -> dict[str, object]:
+    """Load the operator's --prompt-context-json overlay (inline JSON or a file).
+
+    A relative path absent from the working directory is looked up under the
+    engagement directory, matching how `vigil assess` resolves input paths.
+    """
+    raw = getattr(args, "prompt_context_json", None)
+    if not raw:
+        return {}
+    text = str(raw)
+    if not text.lstrip().startswith(("{", "[")):
+        path = Path(text).expanduser()
+        if not path.is_absolute() and not path.exists():
+            path = engagement_dir / path
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise SystemExit(f"--prompt-context-json: cannot read {path}: {exc}") from exc
+    try:
+        overlay = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"--prompt-context-json: invalid JSON: {exc}") from exc
+    if not isinstance(overlay, dict):
+        raise SystemExit("--prompt-context-json must be a JSON object of prompt-context fields")
+    return overlay
+
+
 def _blue_report_prompt_context(
     scope: dict, engagement_dir: Path, artifact_kind: str
-) -> dict[str, str]:
+) -> dict[str, object]:
     """Build the complete offline report-writer context from owned state."""
     return {
         "authorized_phase": "report",
@@ -1682,17 +1848,26 @@ def _build_assess_argv(install_root: Path, eng_dir: Path, assess_args: list[str]
     return [str(assess), "--engagement-dir", str(eng_dir), *assess_args]
 
 
-def _run_assess(install_root: Path, eng_dir: Path, assess_args: list[str], *, check: bool = True) -> int:
+def _run_assess(
+    install_root: Path,
+    eng_dir: Path,
+    assess_args: list[str],
+    *,
+    check: bool = True,
+    stdout_to_stderr: bool = False,
+) -> int:
     """Invoke ``vigil assess ...`` via the assess.py entry script.
 
     Resolves the same application assets as main.py's assess pass-through.
     We use ``subprocess.run`` instead of ``os.execv`` because the blue wrapper
     composes multiple assess calls per blue verb — execv would replace this
-    process and clobber the chain.
+    process and clobber the chain. ``stdout_to_stderr`` sends a helper's
+    receipt to stderr for a verb whose own stdout is a capturable value.
     """
     argv = _build_assess_argv(install_root, eng_dir, assess_args)
+    sys.stdout.flush()
     try:
-        result = subprocess.run(argv, check=False)
+        result = subprocess.run(argv, check=False, stdout=2 if stdout_to_stderr else None)
     except FileNotFoundError as exc:
         raise SystemExit(f"assess entry not found at {argv[0]}: {exc}") from exc
     if check and result.returncode != 0:

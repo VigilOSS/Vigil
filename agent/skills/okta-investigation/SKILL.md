@@ -49,7 +49,7 @@ Always-active references — load before the first API call:
 - `agent/rules/ir-evidence.md` — attribution gates, multi-signal
   corroboration, the distinction between "session replay" and
   "credential capture + MFA bypass" claims.
-- `agent/references/tenants/<customer>-okta.md` — org URL, documented
+- `tenant-references/<customer>-okta.md` — org URL, documented
   super-admins, API token baseline, factor-reset helpdesk pattern,
   traveling-user pattern, AD-sync lag window, known-benign register.
 - `agent/skills/m365-signin-investigation/SKILL.md` and
@@ -517,7 +517,7 @@ Run in order at the end of the L2 dispatch:
 - `agent/skills/incident-containment/SKILL.md` — L4 owns
   `revoke_session`, `force_mfa_reenroll`, `revoke_api_token`,
   `disable_account` for verified Okta findings.
-- `agent/references/tenants/<customer>-okta.md` — operator-curated
+- `tenant-references/<customer>-okta.md` — operator-curated
   tenant ref with org URL, admin identities, baselines, helpdesk
   pattern, AD-sync lag, known-benign register.
 - Okta SystemLog: `https://developer.okta.com/docs/reference/api/system-log/`

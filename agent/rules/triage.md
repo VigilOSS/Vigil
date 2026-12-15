@@ -90,10 +90,12 @@ admin behavior" is not a false_positive; it is `disputed` until a citation lands
 
 ## 5. No mechanical auto-close without a cited tenant-ref pattern
 
-L1 may auto-close as `false_positive` only when the alert matches a pattern already
-documented in the tenant ref's known-benign register (e.g., `agent/references/
-tenants/<customer>-<tenant-suffix>.md` "Known benign patterns" section). The auto-close
-finding must cite:
+L1 may propose a mechanical `false_positive` only when the alert matches a pattern
+already documented in the tenant ref's known-benign register (the "Known benign
+patterns" section of the tenant ref listed in the dispatch's `tenant_reference_paths[]`).
+L1 never records the status itself: the finding stays `unreviewed` and the L3
+`incident-verifier` confirms the structured counter-check before `false_positive`
+lands (§3). The proposal must cite:
 
 - The tenant-ref path and section header
 - The exact pattern that matched
@@ -101,8 +103,8 @@ finding must cite:
   user-agent, action type)
 
 Anything not on the register escalates to L2 with the platform skill named — even
-if it "looks routine." First-time observation of a benign pattern is not auto-close
-material; it is a candidate for the tenant ref's known-benign register, which the
+if it "looks routine." First-time observation of a benign pattern is not
+mechanical-proposal material; it is a candidate for the tenant ref's known-benign register, which the
 operator updates after verifier confirmation.
 
 ## 6. 30-day default look-back from earliest plausible trigger
@@ -157,7 +159,10 @@ than in a specialist-only layer:
 
 The rationale is one sentence naming what makes this `high` vs `medium` vs `low`.
 "Looks suspicious" is not a rationale; "IP outside user's 30-day ASN baseline +
-impossible-travel from previous session 3h prior" is.
+impossible-travel from previous session 3h prior" is. On a finding it goes in
+`details.severity_rationale` — the finding schema has no `confidence_rationale` key, and
+`finding record` / `finding verify` refuse one; on an activity entry it is
+`metadata.confidence_rationale`.
 
 The write mechanics a specialist needs — `details.confidence` vs
 `metadata.confidence`, the `--metadata-inline` field, the `metadata_json.*`
@@ -297,8 +302,9 @@ Every containment proposal (recorded via `vigil blue propose-contain` from L4
 - **Target** — the exact account / host / IOC affected (e.g.,
   `user@acme-corp.example`, `MAC-12345`, IP `192.0.2.10`, OAuth client_id
   `8675309-abc.apps.googleusercontent.com`)
-- **Action verb** — one of `revoke`, `disable`, `isolate`, `block`, `reset`,
-  `remove`, `quarantine`, `rotate`
+- **Action verb** — the exact compound verb from the per-layer catalog in
+  `agent/skills/incident-containment/SKILL.md` (e.g., `revoke_session`,
+  `disable_account`, `isolate_host`, `block_ioc`, `reset_credential`)
 - **Rollback plan** — the exact reverse command and the conditions under which
   rollback is appropriate (e.g., "if user confirms legitimate session by
   out-of-band channel within 30m, re-enable via `gam user <email> suspended off`")

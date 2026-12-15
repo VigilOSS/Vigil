@@ -17,10 +17,15 @@ origin: Vigil
   platform, what does L2 need to know?" — that is the L1 question this skill
   answers in one cycle without running any platform CLI.
 
-L1 does NOT run platform CLIs (no GAM, no gcloud, no Splunk pull). L1 reads
-`scope.json`, the alert body, and the named tenant refs; drafts a finding;
-and emits a dispatch handoff. Audit pulls, log slices, and reproduction work
-belong to the L2 platform specialist this skill hands off to.
+L1 does not investigate: no audit-feed pulls, log slices, baselines, or
+reproduction — those belong to the L2 platform specialist this skill hands off
+to. L1 reads `scope.json`, the alert body, and the named tenant refs; drafts a
+finding; and emits a dispatch handoff. The one exception is a bounded identifier lookup the operator authored into the dispatch's
+rate budget (for example the Alert Center alert behind a pasted Alert Center summary, or the Gmail
+internal id for a `Message-ID`): run exactly those read-only lookups through
+`vigil assess host-exec --phase triage --technique TRIAGE-FETCH`, register their output, and stop.
+With `--no-target-traffic` (the default L1 dispatch) or anything outside the authored lookups,
+name the missing identifier in `coverage_gaps` for L2.
 
 ## Always-active references
 
@@ -44,8 +49,9 @@ specialists have to correct under stress.
 
 ## Tools
 
-L1 is `vigil assess`-only. The platform CLIs (GAM, gcloud, Splunk, Defender)
-are off-limits — those are L2 verbs.
+L1 is `vigil assess`-only apart from the operator-authored identifier lookups
+described above. Platform CLIs for anything else (GAM, gcloud, Splunk, Defender
+pulls) are L2 verbs.
 
 - `vigil assess resume-brief` — hydrate engagement state before the first
   classification. Always run this first on continuation; on a fresh
@@ -67,9 +73,10 @@ are off-limits — those are L2 verbs.
   consulted, mechanical-FP screen result, and confidence on the
   classification.
 
-Forbidden from L1: `vigil assess host-exec` (that is L2 territory),
-`vigil assess kali` (red-only), any direct platform CLI invocation, any
-`vigil blue propose-contain` / containment proposal.
+Forbidden from L1: `vigil assess host-exec` beyond the authored identifier
+lookups (telemetry pulls are L2 territory), `vigil assess kali` (red-only), any
+platform CLI invocation outside `host-exec`, any `vigil blue propose-contain` /
+containment proposal.
 
 ## Methodology
 
@@ -256,7 +263,7 @@ Map the platform tag from Step 3 to a skill name:
 
 All platform investigation skills are now built and dispatchable. The hard
 prerequisite for L2 is a populated tenant ref at
-`agent/references/tenants/<customer>-<suffix>.md` — without it, the L2
+`tenant-references/<customer>-<suffix>.md` — without it, the L2
 specialist has no policy / inventory / known-quiet baseline to read against
 and degrades to a blind pull. If the tenant ref is missing or stale, L1's
 handoff should still name the target skill so the operator's queue records
@@ -360,7 +367,7 @@ verifier rejects it on intake and reopens the finding.
     "confidence_rationale": "Single-signal; L1 has no audit pull yet.",
     "mechanical_fp_checked": true,
     "mechanical_fp_outcome": "miss",
-    "tenant_ref_paths_consulted": ["agent/references/tenants/acme-gws.md"],
+    "tenant_ref_paths_consulted": ["tenant-references/acme-workspace.md"],
     "evidence_refs": [<artifact-id-of-alert-intake>],
     "cross_platform_correlation_notes": "",
     "rationale": "<one paragraph: why dispatch to this skill, what L2 should look for first>"
@@ -388,7 +395,7 @@ changes:
     "rationale": "Mechanical FP proposal — matches tenant-ref pattern <pattern-id>",
     "mechanical_fp_checked": true,
     "mechanical_fp_outcome": "hit",
-    "tenant_ref_paths_consulted": ["agent/references/tenants/acme-gws.md"],
+    "tenant_ref_paths_consulted": ["tenant-references/acme-workspace.md"],
     "evidence_refs": [<artifact-id>]
   }
 }
@@ -466,5 +473,5 @@ already at the top of the dispatch prompt; re-emitting it wastes context.
   skill mirrors (signal → skill trigger, batch routing, completion).
 - `agent/skills/google-workspaces/SKILL.md` — the L2 specialist's playbook
   for `platform=gws` dispatches.
-- `agent/references/tenants/<customer>-<tenant-suffix>.md` — the tenant ref
+- `tenant-references/<customer>-<tenant-suffix>.md` — the tenant ref
   whose "Known benign patterns" register the mechanical-FP screen reads.

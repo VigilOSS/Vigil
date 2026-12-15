@@ -7,7 +7,10 @@ description: Scaffold tenant reference for alert investigations on a tenant or p
 > **USE THIS AS A SCAFFOLD — DO NOT DISPATCH AGAINST IT AS-IS.**
 >
 > Produced by `vigil blue tenant init --customer <slug> --platform generic`,
-> which writes to `agent/references/tenants/<slug>-generic.md`.
+> which writes `<slug>-generic.md` into the private workspace's
+> tenant-references directory (`tenant-references/` in a default workspace;
+> the command prints the path; `scope.json` `tenant_reference_paths[]` is
+> authoritative).
 >
 > Before this file is loaded into a real engagement:
 >

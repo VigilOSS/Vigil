@@ -115,7 +115,17 @@ def register(subparsers) -> None:
         "--agent-name",
         dest="agent_name",
         default=None,
-        help="Agent name for audit attribution (defaults to VIGIL_AGENT_NAME, AGENT_NAME, then operator).",
+        help="Agent name for audit attribution (defaults to --agent-id, VIGIL_AGENT_NAME, AGENT_NAME, then operator).",
+    )
+    p.add_argument(
+        "--agent-id",
+        dest="agent_id",
+        default=None,
+        help=(
+            "Dispatch agent_id from your Runtime Identity block. When --agent-name is "
+            "omitted it is the run's attribution verbatim, so a run backing verifier "
+            "evidence carries the dispatch id (same rule as kali --agent-id)."
+        ),
     )
     p.add_argument(
         "--scope-host",
@@ -256,6 +266,7 @@ def _merge_from_json(args: argparse.Namespace, doc: dict) -> None:
         "phase": "phase",
         "target_host": "target_host",
         "agent_name": "agent_name",
+        "agent_id": "agent_id",
         "scope_host": "scope_host",
         "cwd": "cwd",
         "timeout": "timeout",
@@ -344,6 +355,7 @@ def _resolve_finding_id(client: AssessmentClient, ref: str) -> int:
 def _resolve_agent_name(args: argparse.Namespace) -> str:
     for value in (
         getattr(args, "agent_name", None),
+        getattr(args, "agent_id", None),
         os.environ.get("VIGIL_AGENT_NAME"),
         os.environ.get("AGENT_NAME"),
         "operator",

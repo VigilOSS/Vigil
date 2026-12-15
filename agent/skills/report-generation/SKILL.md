@@ -313,7 +313,8 @@ calls the vulnerable function and shows the output.
 3. Run the post-generation self-review below and fix failures: finding-sourced text at the finding,
    report-local structure in `report.md`.
 4. Register the file so QC can bind its verdict to these bytes:
-   `vigil assess artifact register report.md --kind report`. It records your dispatch as the writer of
+   `vigil assess artifact register report.md --kind report` (blue engagements: `--kind ir_evidence`,
+   which the blue `complete` gate requires). It records your dispatch as the writer of
    these bytes and stderr names it; pass `--agent-id <your agent id>` if it names another.
 5. Return the completed checklist and name the pending QC.
 
@@ -370,12 +371,13 @@ finding.
    artifact ID and the sha256 `vigil assess artifact get <id>` shows, the drafter's and your dispatch
    IDs, `verdict` `pass` or `blocked`, and the failed rows as `{row, quote}`.
    `vigil assess contract agent decision` owns the payload.
-5. Hand off with extras `qc_verdict` and `findings_in_report`.
+5. Hand off with `qc_verdict` and `findings_in_report` nested inside the handoff's `extras` object
+   (`agent handoff` refuses them as top-level keys).
 
 A `blocked` verdict goes back to a drafting dispatch. Evidence, severity, duplicate-finding, or CVSS
 objections go to the operator, because they need new backend state rather than wording. A report
 changed after its verdict needs a fresh QC: the drafter re-registers the revised bytes with `vigil
-assess artifact register report.md --kind report`. The backend refuses a QC verdict on `report.md`
+assess artifact register report.md --kind report` (`--kind ir_evidence` on blue engagements). The backend refuses a QC verdict on `report.md`
 bytes registered without the writer's attribution, and from a reviewer that has ever registered
 `report.md`.
 
@@ -443,8 +445,12 @@ not a fork of this skill.
 
 Differences from red mode:
 
-- **Disposition vocabulary** — blue uses `verified | false_positive | downgraded | escalated`
-  (the canonical four-value vocab written verbatim to `details.disposition`). Findings
+- **Disposition vocabulary** — read each finding's `verification_status` (`confirmed`,
+  `downgraded`, `false_positive`, `disputed`, `pending_runtime_proof`, `blocked`; `agent/rules/triage.md`
+  §3) as the source of truth. The customer-facing template (`templates/blue.md`) renders
+  `confirmed` as `verified` and `disputed` as `escalated`; that is presentation only.
+  `details.disposition`, when present, repeats `verification_status` verbatim; when the two
+  disagree, the status wins. Findings
   with `false_positive` are excluded from the report body but appear in Appendix B's audit
   trail; their artifacts remain in the index marked scratch.
 - **Citation vocabulary** — MITRE ATT&CK technique IDs (e.g., `T1078.004`, `T1098.002`)
@@ -462,7 +468,11 @@ Differences from red mode:
   artifact. False-positive, benign, no-impact, or inconclusive outcomes use
   `closeout.md`; verified incidents use `report.md`.
 - **Closing sequence** — after the rendered closeout/report passes the same post-generation
-  self-review checks listed above, register the rendered file as an artifact:
+  self-review checks listed above, register the rendered file as an artifact. Blue registers
+  `report.md` as `ir_evidence`, not `report`: the blue `complete` gate looks for an `ir_evidence`
+  report or an `ir_closeout` closeout, and re-registering the same path under another kind
+  replaces its kind. Pass your own `--agent-id` — report QC binds its verdict to the dispatch that
+  registered the current bytes, whatever the kind:
   ```bash
   vigil assess artifact register closeout.md \
     --kind ir_closeout \
@@ -473,7 +483,9 @@ Differences from red mode:
     --finding <slug-list-or-engagement-ref> \
     --agent-id <report-writer-agent-id>
   ```
-  Then run the `Publish After QA Pass` steps. Emit `closeout.generated`
+  For `report.md`, a separate report-writer then runs "Report QC Mode" against those bytes; the
+  drafter fixes a `blocked` verdict and re-registers with the same command. Then run the
+  `Publish After QA Pass` steps. Emit `closeout.generated`
   for `closeout.md` or `report.generated` for `report.md`, mark findings terminal,
   and transition phase to `complete`.
 

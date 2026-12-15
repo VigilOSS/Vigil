@@ -206,7 +206,10 @@ def test_blue_verify_lands_its_annotation_on_the_finding(
     assert len(fake.posts) == 1, f"blue verify --disposition {disposition} recorded nothing"
     path, payload = fake.posts[0]
     assert path == "findings/FIND-001/verify"
-    assert payload["details"]["disposition"] == disposition
+    # details.disposition mirrors the recorded verification_status verbatim; the
+    # wrapper words never reach the finding as a second vocabulary.
+    assert payload["details"]["disposition"] == blue.BLUE_TO_CLI_DISPOSITION[disposition]
+    assert payload["details"]["disposition"] == payload["verification_status"]
     assert payload["details"]["evidence_refs"] == [
         "ir/oauth-grant.json",
         "ir/login-events.csv",
@@ -243,6 +246,7 @@ def test_blue_verify_false_positive_carries_the_kill_the_backend_demands(
 
     assert len(fake.posts) == 1, "blue verify --disposition false_positive recorded nothing"
     _path, payload = fake.posts[0]
+    assert payload["details"]["disposition"] == payload["verification_status"] == "false_positive"
     assert payload["details"]["kill_reason"].startswith("Check 3")
     assert payload["details"]["kill_check"] == 3
     assert payload["counter_check"]["completed"] is True

@@ -33,14 +33,14 @@ needing 5–15 platform pulls.
 
 **LOAD-ON-FIRST-USE (lazy):**
 
-- **Exactly one platform skill — picked by the dispatch's platform, never all seven, never more than one:**
+- **One platform skill — picked by the dispatch's platform, never more than one** (plus, optionally, the alert-class skill below):
   - `agent/skills/google-workspaces/SKILL.md` — platform=gws
   - `agent/skills/m365-signin-investigation/SKILL.md` — platform=m365
   - `agent/skills/aws-cloudtrail-investigation/SKILL.md` — platform=aws
   - `agent/skills/okta-investigation/SKILL.md` — platform=okta
   - `agent/skills/edr-alert-triage/SKILL.md` — platform=edr (CrowdStrike, Defender, SentinelOne)
   - `agent/skills/network-threat-hunt/SKILL.md` — platform=network (proxy, DNS, NetFlow)
-  - `agent/skills/phishing-triage/SKILL.md` — the alert is email-phishing-class (Proofpoint, Defender for O365, GWS Quarantine) regardless of underlying platform
+- `agent/skills/phishing-triage/SKILL.md` — **alert-class skill, not a platform skill.** Load it when the alert is email-phishing-class (Proofpoint, Defender for O365, GWS Quarantine), alongside the one platform skill whose tenant you query (for example `phishing-triage,google-workspaces`), or alone when the dispatch names no platform skill.
 - `agent/skills/ioc-enrichment/SKILL.md` — load when the dispatch is IOC-heavy (multiple new domains / IPs / hashes to enrich).
 - `agent/rules/reporting.md` — **conditional (severity + banned hedge phrases).** L2 does telemetry pulls and evidence-ladder construction, not report authoring: load it only immediately before drafting the promoted finding's narrative fields (`severity_rationale`, timeline text) — which L3 verification and report-writer still reshape before they are report-final.
 
@@ -48,7 +48,7 @@ needing 5–15 platform pulls.
 
 Before any tenant-facing pull:
 
-- [ ] The dispatch names exactly one platform skill. Multiple platform skills in one dispatch is a dispatch-mode violation; halt and return a `blocked` handoff naming the conflict.
+- [ ] The dispatch names at most one platform skill (`phishing-triage` and `ioc-enrichment` do not count). Two or more platform skills in one dispatch is a dispatch-mode violation; halt and return a `blocked` handoff naming the conflict.
 - [ ] Every injected tenant ref in Load First exists; customer slug matches the dispatch
 - [ ] You ran `vigil assess resume-brief --finding <slug>` and reviewed prior dispatches against this actor / target / IOC. Resume-brief surfaces parallel investigations the L1 dispatch may not have known about.
 - [ ] You read the L1 handoff via `vigil assess agent render-handoff <l1-agent-id>` — NOT by re-reading the L1 dispatch's response text. The handoff row is canonical.
@@ -214,7 +214,7 @@ Before your dispatch returns, run in this order:
 2. **Mark transient working notes as scratch.**
 
    ```bash
-   vigil assess artifact mark-scratch --under notes/scratch/
+   vigil assess artifact mark-scratch --under notes/scratch/<your-agent_id>/
    ```
 
 3. **Promote the L1 draft finding.** `vigil assess finding update <slug> --status active --agent-id <agent-id> --details-inline '{"timeline":[...],"iocs":[...],"mitre_techniques":[...],"confidence":"...","severity_rationale":"..."}'`. `verification_status` stays `unreviewed`; `finding verify` owns that transition.

@@ -8,9 +8,11 @@ skill: edr-alert-triage
 > **USE THIS AS A SCAFFOLD — DO NOT DISPATCH AGAINST IT AS-IS.**
 >
 > Produced by `vigil blue tenant init --customer <slug> --platform edr`,
-> which writes to `agent/references/tenants/<slug>-edr.md` (per
-> `PLATFORM_TO_TENANT_SUFFIX["edr"] = "edr"` in
-> `src/vigil_cli/blue.py`).
+> which writes `<slug>-edr.md` into the private workspace's
+> tenant-references directory (`tenant-references/` in a default workspace;
+> the command prints the path; `scope.json` `tenant_reference_paths[]` is
+> authoritative). The suffix comes from
+> `PLATFORM_TO_TENANT_SUFFIX["edr"] = "edr"` in `src/vigil_cli/blue.py`.
 >
 > Before this file is loaded into a real engagement:
 >
@@ -336,7 +338,7 @@ context.
 |---|---|---|
 | EDR change tickets | `<Jira project URL / change ticketing>` | Policy edits, exclusion adds, group moves, uninstalls |
 | MDM / patching log | `<Intune / Jamf / SCCM / Tanium console>` | Scheduled patches that trip detections |
-| This file's git history | `git log -- agent/references/tenants/<customer>-edr.md` | Tenant ref changes themselves are part of the change log |
+| This file's revision history | `<where the private tenant-references directory is versioned or backed up>` | Tenant ref changes themselves are part of the change log; the file lives in the private workspace, not the Vigil repository |
 
 ---
 
@@ -386,8 +388,8 @@ root.
 
 - Source: `agent/references/tenants/_template-edr.md`; modeled on
   `agent/references/tenants/_template-gws.md` for cross-platform parity.
-- Alias: `vigil blue tenant init --platform edr` writes to
-  `<customer>-edr.md` per `PLATFORM_TO_TENANT_SUFFIX["edr"] = "edr"`.
+- Alias: `vigil blue tenant init --platform edr` writes
+  `<customer>-edr.md` into the workspace tenant-references directory per `PLATFORM_TO_TENANT_SUFFIX["edr"] = "edr"`.
 - Consumers: `agent/skills/alert-triage/SKILL.md`,
   `agent/agents/alert-triage-specialist.md`,
   `agent/skills/edr-alert-triage/SKILL.md`,

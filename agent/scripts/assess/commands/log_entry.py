@@ -20,6 +20,7 @@ so a value such as ``-n`` or ``--help`` stays a value:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -170,7 +171,7 @@ def run(args) -> None:
 
     with AssessmentClient(cfg.base_url, cfg.engagement_key) as client:
         try:
-            require_write_result(
+            record = require_write_result(
                 client.post_engagement("activity-entries", payload),
                 operation="record activity entry",
                 expected={
@@ -186,6 +187,14 @@ def run(args) -> None:
             # unreadable acknowledgement may already be durable, so its
             # diagnostic directs callers to inspect instead of retrying.
             fail("vigil assess log", f"failed to record activity entry: {exc}")
+
+    # The receipt: the row id is the only handle a caller has to cite or read
+    # back this entry (`vigil assess fetch activity/audit:<id>`).
+    print(json.dumps({
+        "id": record["id"],
+        "actor_kind": record["actor_kind"],
+        "actor_name": record["actor_name"],
+    }, ensure_ascii=False), flush=True)
 
     # Emit event (fire-and-forget).
     with AssessmentClient(cfg.base_url, cfg.engagement_key) as event_client:

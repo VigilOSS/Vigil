@@ -154,14 +154,20 @@ _COMMAND_TREE = {
         "-h|--help", "finding_slug", "--action= (required)", "--target= (required)",
         "--platform= {aws,edr,generic,gws,m365,network,okta} (required)", "--rollback= (required)",
         "--blast-radius= {cross-platform,multi-tenant,multi-user,single-user} (required)", "--note=",
-        "-k|--engagement-key=", "--select",
+        "--agent-id=", "-k|--engagement-key=", "--select",
     ],
     "blue contain": [
         "-h|--help", "finding_slug", "--proposal= (required)", "--proof-artifact=", "--command-run-id=",
         "--action=", "--target=", "-k|--engagement-key=", "--select",
     ],
-    "blue report": ["-h|--help", "-k|--engagement-key=", "--select", "--template="],
-    "blue closeout": ["-h|--help", "-k|--engagement-key=", "--select", "--agent-id="],
+    "blue report": [
+        "-h|--help", "-k|--engagement-key=", "--select", "--template=", "--agent-id=", "--model=",
+        "--reasoning=", "--standing-brief-file=", "--prompt-context-json=",
+    ],
+    "blue closeout": [
+        "-h|--help", "-k|--engagement-key=", "--select", "--agent-id=", "--model=", "--reasoning=",
+        "--standing-brief-file=", "--prompt-context-json=",
+    ],
     "blue tenant": ["-h|--help"],
     "blue tenant init": ["-h|--help", "--customer= (required)", "--platform= (required)", "--force"],
     "remediation": ["-h|--help", "--engagement-key|-k="],

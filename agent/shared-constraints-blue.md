@@ -131,7 +131,8 @@ PII-bearing exports are indexed and rendered verbatim like every other artifact.
 `register` has no inline scratch flag — mark
 transient working notes as scratch in a separate call, either
 `vigil assess artifact mark-scratch <artifact-id>` for one artifact or
-`vigil assess artifact mark-scratch --under notes/scratch/` for bulk, so they
+`vigil assess artifact mark-scratch --under notes/scratch/<your-agent_id>/` for your own
+lane's notes in bulk (the operator alone sweeps the shared `notes/scratch/` prefix), so they
 do not appear in resume briefs or reports.
 
 The backend computes SHA-256 on register/refresh into
@@ -195,6 +196,16 @@ Forbidden — bypasses audit pipeline: raw host Bash hitting tenant APIs,
 ad-hoc `curl` against admin REST endpoints, `gcloud` / `gam` invocations
 outside the wrapper. The host boundary is for coordination (local engagement
 metadata reads, JSON parsing, payload construction), not tenant traffic.
+
+Never make network contact with an IOC from the operator host, and never ask
+a third party to fetch, scan, or detonate it. A blue `scope.json` declares no
+`hosts`, so host-exec refuses `curl` / `wget` except a passive GET of a public
+RDAP registry or of a reputation service's existing-report path, run as
+`curl -q …` (first argument) or `wget --no-config --max-redirect=0 …`, with no
+redirect following, request body, or proxy. The refusal names the admitted
+hosts; `agent/skills/ioc-enrichment/SKILL.md` ("Gate rules") carries the
+recipes and the refused submissions. A refused lookup is a `coverage_gaps`
+entry — never declare an IOC or a lookup service as a `hosts` entry to reach it.
 
 `host-exec` is required for tenant-facing commands. If it is unavailable,
 return a blocked handoff with a `runtime_issues[]` entry; do not run the
@@ -307,8 +318,12 @@ vigil assess agent handoff --agent-id <agent-id> --from-json <path>
 The top-level keys are exactly the ones `handoff-schema.md` defines; `agent handoff` names any
 other top-level key on stderr and exits 1, so blue role-specific fields go inside `extras`:
 
-- **`extras.disposition`** — set by L3 `incident-verifier` only; one of `verified |
-  false_positive | downgraded | escalated`. Other tiers leave this null.
+- **`extras.disposition`** — L3 `incident-verifier` sets it to the `verification_status` it
+  recorded, verbatim (`confirmed | false_positive | downgraded | disputed |
+  pending_runtime_proof | blocked`; `vigil assess contract "finding verify"` owns the enum).
+  L1 sets `null` or `"false_positive_proposed"`; L2 and L4 leave it null. The `verified` /
+  `escalated` words belong only to the operator wrapper `vigil blue verify --disposition`, which
+  maps them to `confirmed` / `disputed`.
 - **`extras.evidence_refs`** — array of artifact IDs (from `assessment_artifacts.id`),
   NOT local filesystem paths. The downstream specialist (verifier consuming
   the L2 handoff, report-writer consuming the L3 handoff) resolves artifacts
@@ -444,10 +459,12 @@ list and in `agent/rules/triage.md`'s own Reference Block; it is not re-listed
 here. The paths below are the ones this file's contracts depend on that no
 Load First names:
 
-- `agent/references/tenants/<customer>-<tenant-suffix>.md` — the tenant ref injected
-  for this dispatch (`gws` resolves to `workspace`; other supported platforms
-  retain their platform name). Use the resolved `tenant_reference_paths[]`, not
-  a filename guessed from the platform tag.
+- `<customer>-<tenant-suffix>.md` in the private workspace's tenant-references
+  directory (`tenant-references/` in a default workspace, never under `agent/`) —
+  the tenant ref injected for this dispatch (`gws` resolves to `workspace`; other
+  supported platforms retain their platform name). Use the resolved absolute paths
+  in `tenant_reference_paths[]` (from `scope.json`), not a filename guessed from the
+  platform tag.
 - `agent/references/runtime-guides/handoff-schema.md` — canonical handoff JSON
   schema (cross-mode); see "Dispatch Handoff Conventions" above.
 - `agent/references/runtime-guides/command-history-auditing.md` — the coverage-

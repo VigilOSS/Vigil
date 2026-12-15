@@ -46,7 +46,7 @@ Does NOT activate on:
 Load before the first command runs. Do not restate linked content.
 
 - `agent/rules/triage.md` (always-active) — disposition vocabulary
-  (`verified | false_positive | downgraded | escalated`), severity ↔
+  (`verification_status` values per its §3), severity ↔
   MITRE alignment, 30-day look-back, symmetric evidence bar,
   mechanical-FP citation.
 - `agent/rules/ir-evidence.md` (always-active) — attribution gates on
@@ -71,8 +71,8 @@ Load before the first command runs. Do not restate linked content.
 | PDF action / JS / embedded form triage | `pdfid.py` + `pdf-parser.py` (Didier Stevens) via host-exec | Surfaces `/JS`, `/JavaScript`, `/OpenAction`, `/AcroForm`, `/EmbeddedFile`, `/Launch` — the high-signal phishing-PDF tokens. |
 | DNS auth verification (SPF, DKIM selector, DMARC) | `dig +short TXT <name>` via host-exec | Re-resolves live DNS at investigation time; compares against the verdicts the receiving MTA stamped into `Authentication-Results`. |
 | Lookalike-domain check (homoglyph, IDN, character swap) | `dnstwist <domain>` via host-exec | Generates and resolves permutations of a target domain; flags the ones that resolve and serve mail (`--mxcheck`). |
-| URL sandbox detonation | `curl` POST `https://urlscan.io/api/v1/scan/` then GET `https://urlscan.io/api/v1/result/{uuid}/` | urlscan returns the response chain, screenshot, DOM snapshot, and IOC list. **Always submit with `"visibility": "private"`** — public scans leak the customer's lookalike domains and recipient-tailored URLs to the urlscan public feed. |
-| File / URL / domain reputation | `curl` against VirusTotal v3 (`/files/{sha256}`, `/urls/{id}`, `/domains/{d}`) via host-exec | Auth via `x-apikey: $VT_API_KEY`. URL IDs are base64url of the URL (see `ioc-enrichment/SKILL.md` §3). |
+| Existing URL scans | `curl -q` GET `https://urlscan.io/api/v1/search/?q=...` and `https://urlscan.io/api/v1/result/{uuid}/` via host-exec | Reads scans urlscan already holds: response chain, DOM, verdicts. **Submitting a scan (`POST /api/v1/scan/`) is refused** — it makes urlscan fetch the attacker URL; see `ioc-enrichment/SKILL.md` "Gate rules". |
+| File / URL / domain reputation | `curl -q` GET against VirusTotal v3 (`/files/{sha256}`, `/urls/{id}`, `/domains/{d}`) via host-exec | Existing reports only; URL submission and rescans are refused. Auth via `-H @"$VT_HEADER_FILE"`. URL IDs are base64url of the URL (see `ioc-enrichment/SKILL.md` §3). |
 | M365 Defender Advanced Hunting (delivery, click-through, post-delivery rules) | `curl` POST `https://api.security.microsoft.com/api/advancedhunting/run` with KQL body | Tables: `EmailEvents`, `EmailUrlInfo`, `EmailAttachmentInfo`, `EmailPostDeliveryEvents`, `UrlClickEvents`. Auth via Azure AD app with `ThreatHunting.Read.All`. |
 | GWS Gmail mailflow pivot | `gam`, `gcloud` Reports API (`gmail`, `rules`) | Cross-link `agent/skills/google-workspaces/SKILL.md` §3 (content search) and §Gmail content for full message access via DWD. |
 | Offline JSON / header analysis | `jq`, `python3 -c '...'` | Read-only, no host-exec needed; manipulate already-pulled artifacts. |
@@ -87,8 +87,9 @@ Load before the first command runs. Do not restate linked content.
   pattern matching against parsed headers — not a one-shot tool.
 - `file(1)` on a `.eml` says "RFC 822 mail" and nothing else — use
   `eml-parser` for real content.
-- Never submit URLs to urlscan without `"visibility": "private"` —
-  public submissions leak customer-tailored URLs to the public feed.
+- No URL detonation from the agent: urlscan / VirusTotal submission makes
+  the service fetch the attacker URL, and host-exec refuses it. A public
+  submission would also leak customer-tailored URLs to the public feed.
 
 ## Methodology
 
@@ -316,26 +317,27 @@ scan("https?://[^\\s\"<>]+")) | unique[]'` over the parsed JSON into
 via `urllib.parse` on the `url=` query parameter; write the result to
 `urls.decoded.txt`.
 
-Submit each URL to urlscan with `visibility=private`:
+Do not detonate: never fetch a URL from the operator host, and never
+submit it to urlscan or VirusTotal (submission makes the service fetch
+the attacker URL; host-exec refuses it). Search scans urlscan already
+holds for each URL's domain:
 
 ```bash
-URL=<one-url-from-the-list>
+DOMAIN=<domain-of-one-url-from-the-list>
 vigil assess host-exec --tool curl \
-  --intent "urlscan detonation for <finding-slug>" \
+  --intent "urlscan existing scans for <finding-slug>" \
   --technique IOC-ENRICH --phase investigate \
-  --scope-host "$TENANT" --target-host urlscan.io \
-  -- curl -s -X POST -H "API-Key: $URLSCAN_API_KEY" \
-       -H "Content-Type: application/json" \
-       -d "{\"url\":\"$URL\",\"visibility\":\"private\"}" \
-       "https://urlscan.io/api/v1/scan/"
+  --scope-host "$TENANT" --target-host "$DOMAIN" \
+  -- curl -q -s -H @"$URLSCAN_HEADER_FILE" \
+       "https://urlscan.io/api/v1/search/?q=domain:$DOMAIN"
 ```
 
-Submission returns a `uuid`. Poll the result (urlscan completes in
-10–60s) via host-exec at
-`https://urlscan.io/api/v1/result/<uuid>/`, save as
-`urlscan-<uuid>.json`. Result JSON carries response chain, verdicts,
-IOCs; pull the screenshot from
-`https://urlscan.io/screenshots/<uuid>.png`.
+For a matching scan, read `https://urlscan.io/api/v1/result/<uuid>/` the
+same way and save it as `urlscan-<uuid>.json`; it carries the response
+chain, verdicts, and IOCs. A URL with no existing scan or VirusTotal
+report is a `coverage_gaps` entry: the payload verdict then rests on
+tenant telemetry (click-through, post-delivery events) and the
+attachment analysis below.
 
 **Action (attachments).** Re-run `eml_parser` with
 `include_attachment_data=True`, iterate over `parsed['attachment']`,
@@ -355,7 +357,7 @@ vigil assess host-exec --tool curl \
   --intent "VT file reputation for <finding-slug>" \
   --technique IOC-ENRICH --phase investigate \
   --scope-host "$TENANT" --target-host virustotal.com \
-  -- curl -s -H "x-apikey: $VT_API_KEY" \
+  -- curl -q -s -H @"$VT_HEADER_FILE" \
        "https://www.virustotal.com/api/v3/files/$HASH" \
   > "$ENGAGEMENT_DIR/ir/evidence/vt-file-$HASH.json"
 ```
@@ -368,7 +370,7 @@ that skill records `intel_*` rows and returns intel IDs for
 **Evidence collected.**
 
 - `email-<short>.urls.decoded.txt` — extracted, SafeLinks-decoded URLs
-- `urlscan-<uuid>.json` and `urlscan-<uuid>.png` — sandbox detonation
+- `urlscan-<uuid>.json` — an existing urlscan scan of the URL, when one exists
 - `attachments-<short>/*` — each attachment + SHA-256
 - `vt-file-<hash>.json`, `vt-url-<id>.json`, `vt-domain-<d>.json` — VT
   reputation responses, one per IOC
@@ -376,8 +378,8 @@ that skill records `intel_*` rows and returns intel IDs for
 
 **Common false positives.**
 
-- URL shorteners (`t.co`, `bit.ly`, `lnkd.in`) — urlscan follows the
-  redirect chain; flag the landing, not the shortener.
+- URL shorteners (`t.co`, `bit.ly`, `lnkd.in`) — an existing urlscan
+  scan records the redirect chain; flag the landing, not the shortener.
 - DMARC report aggregators (`postmaster@google.com`,
   `eu.dmarcian.com`, `dmarc@valimail.com`) — reporting infrastructure,
   not phishing.
@@ -662,7 +664,7 @@ The specialist returns this JSON from the dispatch:
     "evidence_refs": ["<artifact-id-eml>", "<artifact-id-parsed>", "<artifact-id-urlscan>"],
     "intel_ids": [<intel-id-1>, <intel-id-2>],
     "mitre_techniques": ["T1566.002", "T1078.004"],
-    "tenant_ref_paths_consulted": ["agent/references/tenants/<slug>-m365.md"],
+    "tenant_ref_paths_consulted": ["tenant-references/<slug>-m365.md"],
     "confidence_rationale": "...",
     "containment_hints": [
       {"action": "purge_message", "target": "<message-id>", "blast_radius": "single-user|all-recipients", "rationale": "..."},
@@ -691,7 +693,7 @@ Run these four steps in order before returning the handoff JSON:
 
 2. **Mark transient working notes scratch** via
    `vigil assess artifact mark-scratch --under
-   "$ENGAGEMENT_DIR/notes/scratch/"`. Intermediate jq output, draft
+   "$ENGAGEMENT_DIR/notes/scratch/<your-agent_id>/"`. Intermediate jq output, draft
    timelines, paste-buffer screenshots are not chain-of-custody and
    must not appear in `evidence_refs`.
 
@@ -744,9 +746,10 @@ Run these four steps in order before returning the handoff JSON:
   Step 3's live DNS recheck is the verifier's reproduction signal —
   skipping it leaves `confirmed` findings that cannot withstand the
   symmetric-evidence bar.
-- **urlscan without `"visibility": "private"`.** Leaks lookalike
-  domains and recipient-tailored URLs to the public feed —
-  containment-relevant data leak.
+- **Detonating the URL.** Fetching it from the operator host, or
+  submitting it to urlscan / VirusTotal, contacts attacker
+  infrastructure and can leak recipient-tailored URLs to a public
+  feed; host-exec refuses both. Read existing scans only.
 - **Activating at L1.** Only `alert-triage` dispatches here; loading
   directly skips L1's mechanical-FP screen and the actor/target/time
   normalization this skill assumes is in `alert_normalized`.
@@ -758,7 +761,7 @@ Run these four steps in order before returning the handoff JSON:
   unambiguous — the tenant intel repo is the cross-engagement signal.
 - **Conflating M365 SafeLinks with the attacker URL.** The
   `*.safelinks.protection.outlook.com/?url=` wrapper hides the actual
-  link; decode `url=` before urlscan submission.
+  link; decode `url=` before any urlscan or VirusTotal lookup.
 - **Pulling from the wrong mailbox.** Delegate / forwarder copies
   carry different transport headers; pull from the originally named
   recipient.

@@ -114,9 +114,12 @@ Vague proposals fail the proposal recording:
      --platform <gws|m365|aws|okta|edr|network|generic> \
      --rollback "<exact rollback plan + conditions>" \
      --blast-radius <single-user|multi-user|multi-tenant|cross-platform> \
-     --note "<rationale + scope>"
+     --note "<rationale + scope>" \
+     --agent-id <your agent_id>
    ```
-   The proposal row carries the agent_id of the proposing L4 dispatch.
+   `--agent-id` records your dispatch, with its role, as the proposal row's recorder. The command
+   prints `{decision_id, approval_hint}`; list every `decision_id` in the handoff's
+   `extras.proposal_ids` and in your activity entry.
 
 Steps 2–4 (approve / execute / log) are operator-owned; the full mechanics —
 `--auto-approve`-free per-action approval, the two-step `host-exec` then `vigil blue contain`
@@ -179,7 +182,7 @@ Before your dispatch returns, run in this order:
 3. **Mark transient working notes as scratch.**
 
    ```bash
-   vigil assess artifact mark-scratch --under notes/scratch/
+   vigil assess artifact mark-scratch --under notes/scratch/<your-agent_id>/
    ```
 
 4. **For any post-execution proof artifact** (if the operator approved + executed an earlier proposal within the same dispatch window — operator approval is a separate conversation turn), register the proof:

@@ -67,7 +67,7 @@ Read top-to-bottom once at engagement start; after that, jump to the section you
 - **Always-active rules** — see "Always-Active Rules" below.
 - **Skill discovery** — `vigil assess list-skills` returns the compact skill index (`name` + one-liner). The operator does not read full skill files; specialists do.
 - **Detailed skill bodies** — `agent/skills/<name>/SKILL.md`.
-- **References / payload libraries / tenant context** — `vigil assess list-references` (`--skill <name>` for a skill's paired refs); tenant refs at `agent/references/tenants/<customer>-<tenant-suffix>.md` (`gws` uses `workspace`; other supported platforms use their platform name).
+- **References / payload libraries / tenant context** — `vigil assess list-references` (`--skill <name>` for a skill's paired refs); tenant refs are private workspace files named `<customer>-<tenant-suffix>.md` (`gws` uses `workspace`; other supported platforms use their platform name) in the workspace's tenant-references directory (`tenant-references/` in a default workspace, not under `agent/`). `scope.json` `tenant_reference_paths[]` holds the resolved absolute paths and is authoritative — use those, never a path rebuilt from the platform tag.
 
 ## Always-Active Rules
 
@@ -180,7 +180,7 @@ under `vigil blue <subcommand>` and are thin wrappers over the generic assess in
 | `vigil assess agent start --role <role> --skills <names> [--tier L1|L2|L3|L4] (--rate-budget <authored> \| --no-target-traffic) --prompt-context-json <file>` | Records the shared dispatch row, validates and injects blue tenant-ref paths into the emitted prompt, and writes `tier` on the dispatch row. Optional context supplies assignment-specific fields; the success receipt provides a short launch_message pointing to the captured packet; its schema is in `agent/references/runtime-guides/dispatch-template.md`. |
 | `vigil blue tier <finding-slug> --tier L1|L2|L3|L4 [--notes ...]` | Records current tier in parsed `details`. |
 | `vigil blue verify <finding-slug> --disposition <verified\|false_positive\|downgraded\|escalated> --reason "<rationale>" ...` | Existing blue convenience wrapper. The canonical lifecycle contract is `vigil assess finding verify <slug> --status <status>` because terminal decisions now require proof receipts and false-positive decisions require a structured counter-check. Do not use the wrapper to bypass those evidence fields. The wrapper carries every field that verdict needs, so there is nothing to drop to the canonical verb for: `verified` and `downgraded` each need at least one `--proof-receipt-id` plus `--confirm-check-file` (the completed falsification attempt the finding withstood), and `downgraded` also needs `--new-severity`. `false_positive` needs `--counter-check-file` plus **both** `--kill-reason "<which check falsified the claim and why>"` and `--kill-check <1-5>` (the numbered verification check that produced the kill) — the backend refuses the kill without those two and the finding stays `unreviewed`. The two sets are mutually exclusive and the wrapper refuses the cross: `--confirm-check-file` on a `false_positive`, or `--kill-reason`/`--kill-check` on a surviving finding, is a contradiction, not an extra. |
-| `vigil blue propose-contain <finding-slug> --action <revoke_session\|disable_account\|isolate_host\|block_ioc\|rotate_credential\|sinkhole_domain> --target <id> --platform <gws\|m365\|aws\|okta\|edr\|network\|generic> --rollback "<plan>" --blast-radius <single-user\|multi-user\|multi-tenant\|cross-platform> [--note "..."]` | Writes a `containment_proposal` dispatch-decision row that `vigil blue contain` reads for approval. Prints `{decision_id, approval_hint}` JSON — pass `decision_id` to `vigil assess approve-proposal`, execute with audited `host-exec`, then record with `vigil blue contain <finding-slug> --proposal <decision_id> --command-run-id <id>` or `--proof-artifact <path>`. |
+| `vigil blue propose-contain <finding-slug> --action <revoke_session\|disable_account\|isolate_host\|block_ioc\|reset_credential\|sinkhole_domain> --target <id> --platform <gws\|m365\|aws\|okta\|edr\|network\|generic> --rollback "<plan>" --blast-radius <single-user\|multi-user\|multi-tenant\|cross-platform> [--note "..."]` | Writes a `containment_proposal` dispatch-decision row that `vigil blue contain` reads for approval. Prints `{decision_id, approval_hint}` JSON — pass `decision_id` to `vigil assess approve-proposal`, execute with audited `host-exec`, then record with `vigil blue contain <finding-slug> --proposal <decision_id> --command-run-id <id>` or `--proof-artifact <path>`. |
 | `vigil blue contain <finding-slug> --proposal <id> (--command-run-id <id> \| --proof-artifact <path>)` | Records an approved containment action that the operator already executed through `vigil assess host-exec --require-audit`; writes structured containment metadata to `activity_entries` and bumps finding workflow status. |
 | `vigil blue report` | Wraps `vigil assess finding report` + report-writer dispatch with blue template. |
 | `vigil blue closeout` | Dispatch report-writer to produce `closeout.md` for false-positive, benign, no-impact, or inconclusive alert closure. |
@@ -199,7 +199,7 @@ overrides with a stated reason.
 - **Dispatch mode default:** —
 - **Definition of Done:**
   - [ ] Engagement declaration written with `engagement_type=blue`, `customer`, `platforms[]`, `current_phase=intake`.
-  - [ ] Tenant ref path resolved for every platform — `agent/references/tenants/<customer>-<tenant-suffix>.md` exists on disk for every platform (`gws` → `workspace`). Missing tenant ref → **halt** with a message naming the expected path.
+  - [ ] Tenant ref path resolved for every platform — every path in `scope.json` `tenant_reference_paths[]` (`<customer>-<tenant-suffix>.md`, `gws` → `workspace`, in the workspace tenant-references directory) exists on disk. Missing tenant ref → **halt** with a message naming the expected path.
   - [ ] Alert pasted into operator chat and recorded by piping it straight into `vigil blue alert record --body-file -` via heredoc — the CLI writes the canonical `ir/alerts/` copy, so do **not** save a separate file first — populating canonical alert metadata. Example:
 
     ```
@@ -216,13 +216,13 @@ overrides with a stated reason.
 - **Driver:** `alert-triage-specialist` (L1)
 - **Dispatch mode default:** `item-iterating` (30–100 items, but typically one alert per dispatch)
 - **Definition of Done:**
-  - [ ] Alert normalized to the schema in `agent/skills/alert-triage/SKILL.md`: actor, target, action, time window, source signal, severity hint, platform, suspected MITRE technique(s).
+  - [ ] Alert normalized to the schema in `agent/skills/alert-triage/SKILL.md`: actor, target, action, time window, source signal, severity hint, platform, suspected MITRE technique(s). Identifiers the pasted alert does not carry (an Alert Center `alertId`, a Gmail internal message id) are resolved by L1 only when the dispatch authored a read-only identifier-lookup budget (see the dispatch hint); otherwise L1 names them as `coverage_gaps` for L2.
   - [ ] Mechanical noise proposed as `false_positive` only with a cited tenant-ref pattern (known-benign automation account, MDM scheduled job, vendor maintenance window). No cite → no proposal. L1 records it `verification_status=unreviewed`; L3 independently confirms the structured counter-check before `false_positive` lands.
   - [ ] Non-noise dispatched to L2 with the platform skill named (`google-workspaces` / `m365-signin-investigation` / `aws-cloudtrail-investigation` / `okta-investigation` / `edr-alert-triage` / `network-threat-hunt` — pick via `vigil assess list-skills`) and the tenant-ref path quoted in the dispatch prompt's "Load First" block.
   - [ ] Draft finding skeleton recorded for each non-noise alert: `vigil assess finding record alert-triage-specialist <finding-json> --agent-id <your-agent_id>` with `workflow_status=draft`, `verification_status=unreviewed`, severity hint, platform, suspected MITRE techniques in `details.mitre_techniques`.
   - [ ] Handoff: L1 names the downstream skill and the specific evidence ladder L2 must build.
 - **Transition:** `vigil assess transition-phase investigate`
-- **Dispatch hint:** `vigil assess agent start --role alert-triage-specialist --tier L1 --skills alert-triage --rate-budget '<authored tenant query budget>' --prompt-context-json dispatch-context.json` — the helper injects every resolved tenant-ref path into the prompt's "Load First" block.
+- **Dispatch hint:** `vigil assess agent start --role alert-triage-specialist --tier L1 --skills alert-triage --no-target-traffic --prompt-context-json dispatch-context.json` — the helper injects every resolved tenant-ref path into the prompt's "Load First" block. When the alert lacks an identifier L2 needs, author a bounded read-only lookup budget instead (for example `--rate-budget 'read-only identifier lookups: ≤5 audited host-exec calls (Alert Center alert get, rfc822msgid → message id); no audit-feed sweeps'`); L1 runs exactly those lookups through `vigil assess host-exec --phase triage --technique TRIAGE-FETCH` and nothing else.
 
 ### Phase: investigate
 
@@ -261,6 +261,7 @@ overrides with a stated reason.
   - [ ] For each in-scope confirmed finding, ir-lead emits one or more containment proposals via `vigil blue propose-contain <slug> --action <revoke_session|reset_credential|disable_account|isolate_host|block_ioc|...> --target <id> --platform <gws|m365|aws|okta|edr|network|generic> --rollback "<plan>" --blast-radius <single-user|multi-user|multi-tenant|cross-platform> --note "..."`.
   - [ ] Operator reviews and approves per-action — no automated containment.
   - [ ] Each approved proposal is executed through `vigil assess host-exec --phase respond --technique CONTAINMENT --finding <slug> --intent "containment proposal=<id> action=<action>" --scope-host <customer> --require-audit -- <cmd> <exact-target-argument>` so stdout/stderr and the command-run id are audited. The target must be a distinct argv argument. Then record via `vigil blue contain <slug> --proposal <id> --command-run-id <run-id>` or `--proof-artifact <path>`; command-run proof is checked against the approved finding, proposal, action, and target before workflow status changes.
+  - [ ] Every proposal the operator decides not to execute (propose-only ROE, customer-owned action, deferred window) is recorded as such: an operator `vigil assess log` entry naming the decision ids and the reason. No verb resolves a proposal other than `approve-proposal`, so an unexecuted proposal keeps `resolution: null`; neither the `report` nor the `complete` gate inspects proposal rows. For a confirmed ≥ high finding whose containment is deliberately not executed, the `report` gate needs `vigil assess log operator "<title>" no_containment_required <slug> --actor-kind operator`, and the report lists the proposals as proposed, not executed.
   - [ ] Any benign pattern discovered during respond that the tenant ref does not document is queued for `known-benign register` update via handoff `next_steps` (file + pattern). Registration is manual; closed-loop ingest is out of scope.
 - **Transition:** `vigil assess transition-phase report`
 - **Dispatch hint:** `vigil assess agent start --role ir-lead --tier L4 --skills incident-containment[,<platform-skill-in-containment-mode>] --dispatch-mode deep-manual --rate-budget '<authored tenant query budget>' --prompt-context-json dispatch-context.json`.
@@ -273,8 +274,9 @@ overrides with a stated reason.
   - [ ] `vigil assess transition-phase report` succeeds without `--force`; this is the blue readiness gate for verifier dispositions, evidence artifacts, and containment closure.
   - [ ] For false-positive, benign, no-impact, or inconclusive closure: dispatch `vigil blue closeout` and ensure `closeout.md` is registered as `kind=ir_closeout`.
   - [ ] For `confirmed` incidents: dispatch `vigil blue report` (wraps `vigil assess finding report --mode final --json` + report-writer dispatch with `--skills report-generation` and the blue template).
-  - [ ] QA-and-fix pass completed on the drafted `closeout.md` or `report.md`; returns `QA PASS` or `QA BLOCKED` with exact slugs.
-  - [ ] On `QA PASS`: emit `report.generated` for reports or `closeout.generated` for closeouts, mark included findings terminal (`reported`, `false_positive`, `contained`, `eradicated`, or `recovered`), transition with `vigil assess transition-phase complete --track blue`.
+  - [ ] The writer registers `report.md` with its own dispatch id (`vigil assess artifact register report.md --kind ir_evidence --agent-id <writer-agent-id>`; see report-generation "Blue Mode"). Nobody else registers or refreshes `report.md` before QC: a registration or refresh of changed bytes without the writer's attribution clears the writer binding, and any dispatch that registered `report.md` is disqualified as its reviewer.
+  - [ ] Independent review: dispatch a second `report-writer` (not the writer) in "Report QC Mode" (`agent/skills/report-generation/SKILL.md`). It is review-only — it never edits `report.md` or a finding — and records `vigil assess agent decision --kind report_qc_verdict` with the artifact id and sha256 it reviewed. A `blocked` verdict goes back to the writer (`agent continue <writer-id>`), who fixes and re-registers; then a fresh QC dispatch reviews the new bytes. Fixes never happen in the QC dispatch. `closeout.md` gets the same writer self-review; the backend binds a QC verdict only to `report.md`.
+  - [ ] On a `pass` verdict (or a self-reviewed `closeout.md`): emit `report.generated` for reports or `closeout.generated` for closeouts, mark included findings terminal (`reported`, `false_positive`, `contained`, `eradicated`, or `recovered`), transition with `vigil assess transition-phase complete --track blue`.
 - **Transition:** `vigil assess transition-phase complete --track blue`
 
 ## Tenant Context Injection
@@ -328,7 +330,7 @@ vigil assess artifact mark-scratch --under notes/scratch/
 ```
 
 L3 KILL outcomes do NOT delete artifacts. `vigil assess artifact mark-scratch
---id <id>` keeps the artifact auditable but excludes it from resume brief and
+<id>` keeps the artifact auditable but excludes it from resume brief and
 final report.
 
 CLI: `agent/scripts/assess/commands/artifact.py` (`refresh | search | get |
@@ -450,11 +452,17 @@ vigil assess agent start \
 `agent start` writes tenant-ref paths into the prompt "Load First"
 block and stamps `tier`. It requires the exact authored target-traffic budget,
 or `--no-target-traffic` for an offline lane; Vigil invents no numeric default.
-When the dispatch returns, mark it complete with the slugs it produced:
+When the dispatch returns and its native worker is observed terminal, close it from its handoff:
 
 ```bash
-vigil assess agent done <agent-id> --status completed --finding-slugs <slugs>
+vigil assess agent close <agent-id>
 ```
+
+`agent close` closes a dispatch whose handoff is `ready` or `blocked`, copies the handoff's
+finding slugs onto the dispatch, and records a `dispatch_closed_from_handoff` decision. With no
+final handoff, use `agent close <agent-id> --status failed --reason "<observed return>"` (nothing
+usable came back) or `--status blocked --reason "..."`. Reserve `agent done` for a dispatch that
+has no handoff row to close from.
 
 ### Iteration-mode (dispatch_mode) Declaration
 
@@ -481,7 +489,7 @@ tier: <L1|L2|L3|L4>
 customer: <customer-slug>
 platforms: [<platform>, ...]
 tenant_reference_paths:
-  - agent/references/tenants/<customer>-<tenant-suffix>.md  # gws → workspace
+  - <resolved path from scope.json tenant_reference_paths[]>  # <customer>-<tenant-suffix>.md; gws → workspace
 ```
 
 Choose and register the backend `agent_id` before native launch. Pass it unchanged in
@@ -590,11 +598,14 @@ or register the proof and pass `--proof-artifact <path>`.
 Engagement has multiple platforms (e.g., `gws + okta`) and the verifier
 reports a correlation gap (clock skew, missing identity bridge).
 
-Recovery: the verifier records the gap in disposition and `next_steps`. The
-operator dispatches a follow-up investigator pass with both platform skills
-(`google-workspaces` + `okta-investigation`) and the named bridging identity
-field. Do not mark the finding `confirmed` until the gap closes or is
-accepted as a known limitation in the report.
+Recovery: the verifier records the gap in `coverage_gaps` and `next_steps`. An
+investigator loads one platform skill per dispatch, so the operator dispatches one
+follow-up investigator per platform (one with `google-workspaces`, one with
+`okta-investigation`), each given the same finding slug, UTC window, and the named
+bridging identity field, and each writing `extras.cross_platform_correlation_notes`
+from its side. Then re-dispatch the verifier with both handoffs. Do not mark the
+finding `confirmed` until the gap closes or is accepted as a known limitation in
+the report.
 
 ## Communication
 
@@ -616,12 +627,12 @@ list and name which gate is satisfied before claiming completion.
 
 - [ ] **Every finding has a verifier disposition.** `vigil assess finding list --verification-status unreviewed` returns empty.
 - [ ] **Every approved containment action is in `activity_entries`.** `vigil assess fetch 'activity-entries' --paginate` shows one row per executed proposal, with `metadata.proposal_id` and `metadata.containment_action` matching the proposal. `--paginate` is what makes "every" checkable here: a hand-written `limit` omits the rest with no notice printed, so the gate would read as satisfied on rows it never fetched.
-- [ ] **Every IR pull is in `assessment_artifacts`.** Run `vigil assess artifact search --finding <slug>` per finding and confirm at least the L2 evidence ladder steps are registered with `producer_command_run_id` linkage. Off-pipeline pulls are re-run through `host-exec` or registered verbatim with a noted operator decision.
+- [ ] **Every IR pull is in `assessment_artifacts`.** Run `vigil assess artifact search --finding <slug> --paginate --json` per finding and confirm at least the L2 evidence ladder steps are registered with `producer_command_run_id` linkage. The text view shows one 50-row page and omits the producer columns; the JSON rows carry `producer_agent_id` and `producer_command_run_id` (as does `artifact get <id> --json`). Off-pipeline pulls are re-run through `host-exec` or registered verbatim with a noted operator decision.
 - [ ] **Resume-brief is clean.** `vigil assess resume-brief` produces no "stale dispatch" warnings, no "handoff missing" warnings, no "unlinked artifact" warnings.
 - [ ] **Severity matches MITRE technique impact.** No `critical` findings with techniques that are detection-only (e.g., T1087 Account Discovery without a downstream credential-access or impact technique). Fix mismatches via `vigil assess finding update <slug> --severity <level> --details-inline '{"mitre_techniques":["..."]}'`.
 - [ ] **Tenant ref `known-benign register` updated** for every benign pattern discovered during respond. ir-lead's final handoff lists the patterns and the tenant-ref path; operator commits the update.
 - [ ] **Cross-platform correlation gaps documented or closed.** Multi-platform engagements list any unresolved gaps in the report's "Known Limitations" section.
-- [ ] **A final closeout artifact exists.** False-positive/no-incident paths register `closeout.md` as `kind=ir_closeout`; `confirmed` incidents register `report.md` as `kind=ir_evidence`.
+- [ ] **A final closeout artifact exists.** False-positive/no-incident paths register `closeout.md` as `kind=ir_closeout`; `confirmed` incidents register `report.md` as `kind=ir_evidence` by the writer dispatch (the blue `complete` gate looks for one of those two kinds), with a current independent `report_qc_verdict` pass recorded against those bytes before publish.
 - [ ] **Blue transition gates are clean.** `vigil assess transition-phase report` and `vigil assess transition-phase complete` run without `--force`; do not rely on generic red `check-phase-readiness --phase report` for containment semantics.
 - [ ] **No `evidence_type='theoretical'` findings without `chain_required=true` or an explicit operator deferral.** Theoretical blue findings are unusual — most blue findings should carry `evidence_type=telemetry_corroborated` or `reproduced`. Theoretical findings need either a follow-up investigator pass scheduled or a written rationale for shipping them as-is.
 

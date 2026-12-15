@@ -2874,7 +2874,7 @@ def _operator_pointer_body(
 Artifacts:
 {artifact_guidance}- Treat backend records and indexed engagement artifacts as shared durable memory; client-local memory is not visible to other clients or the audit trail
 - Start clients through this engagement directory's launcher so ENGAGEMENT_DIR is exported for artifact paths and VIGIL_SESSION_ENGAGEMENT_DIR binds engagement state
-- The local .orchestrator.env provides this engagement's orchestrator base URL; install-root env files are only fallbacks
+- The local .orchestrator.env carries an ORCHESTRATOR_BASE_URL only when this engagement was created under a non-default backend override; an empty file is normal and means the URL resolves through the ORCHESTRATOR_BASE_URL environment variable, then `vigil config get orchestrator_base_url`, then install-root env files, then the built-in default
 """
     return (
         f"{_SPECIALIST_STOP_SIGN}\n"

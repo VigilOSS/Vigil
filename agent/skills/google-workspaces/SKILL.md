@@ -45,8 +45,8 @@ does not restate or replace them.
 |---|---|---|
 | Pull login / token / admin / user_accounts / drive / gmail / saml / groups_enterprise / mobile / rules / context_aware_access activities | `gcloud` + `curl` (Admin Reports API) | Read-only, no DWD needed, one ADC token |
 | Alert Center (`alertcenter.googleapis.com`) | **GAM** | `apps.alerts` requires a DWD-authorized service account |
-| Gmail Mailbox Settings (filters, forwarding, vacation, IMAP/POP, S/MIME) per user | **GAM** (DWD) | Per-user impersonation; gcloud ADC cannot impersonate other users |
-| Gmail message content (subject, body, headers, attachments) | **GAM** (DWD + `gmail.readonly`) or Google Vault | Admin Reports Gmail feed contains only ML-flagged delivery metadata; full message access requires impersonation or Vault |
+| Gmail Mailbox Settings (filters, forwarding, vacation, IMAP/POP, S/MIME) per user | **GAM** (DWD), or direct Gmail API `GET`s with a `gmail.readonly` DWD token | Per-user impersonation; gcloud ADC cannot impersonate other users. GAM's Gmail verbs need GAM's broader Gmail scopes (see §6) |
+| Gmail message content (subject, body, headers, attachments) | **GAM** (DWD) or the direct Gmail API fallback in §3 (DWD + `gmail.readonly`), or Google Vault | The Admin Reports Gmail feed carries event metadata only, never content; message access requires impersonation or Vault |
 | Admin Console → Reporting → Email Log Search | UI only | Envelope-level metadata (sender, recipient, subject, spam verdict), last 30 days; no API equivalent |
 | List / revoke a user's OAuth tokens | GAM or `curl` Directory API (`tokens.list`, `tokens.delete`) | Equivalent; GAM is shorter |
 | signOut a user (invalidate every refresh token + session cookie) | `curl` Directory API (`/users/{key}/signOut`) | Atomic one-liner with ADC |
@@ -54,6 +54,11 @@ does not restate or replace them.
 | SQL-style queries over pulled JSON | `jq` + `python3` | Read-only, fast, no tenant calls |
 
 Rule of thumb: `gcloud` for read-heavy Reports pulls; **GAM** for anything that touches `apps.alerts`, Gmail mailbox settings, Gmail content, or per-user impersonation; raw `curl` when neither tool has a direct verb.
+
+`vigil assess host-exec` runs the command without an interactive shell, so a `gam` shell alias
+or a PATH entry added only in an interactive profile does not resolve there. Invoke GAM (and any
+helper) by the absolute binary path the tenant reference records; the bare `gam` in the examples
+below stands for that path.
 
 ## Scope Map
 
@@ -177,8 +182,15 @@ TOKEN=$(gcloud auth application-default print-access-token)
 curl -s "https://oauth2.googleapis.com/tokeninfo?access_token=$TOKEN" | python3 -m json.tool
 curl -s -o /dev/null -w "Reports probe: HTTP %{http_code}\n" \
   -H "Authorization: Bearer $TOKEN" \
+  -H "x-goog-user-project: <quota-project-id>" \
   "https://admin.googleapis.com/admin/reports/v1/activity/users/all/applications/login?maxResults=1"
 ```
+
+ADC user credentials need a quota project when calling `admin.googleapis.com` directly: send
+`x-goog-user-project: <quota-project-id>` on every raw REST request (a GCP project with the Admin
+SDK API enabled that the caller may bill against; the tenant reference records it), or set it once
+with `gcloud auth application-default set-quota-project <quota-project-id>`. Without it the call
+returns 403 with a message that the API requires a quota project.
 
 `apps.alerts` does not belong in this list — the gcloud ADC client is not on Google's allowlist for that scope, and including it causes the interactive login to fail with `Error 400: invalid_scope`.
 
@@ -189,7 +201,7 @@ curl -s -o /dev/null -w "Reports probe: HTTP %{http_code}\n" \
 - `Alerts Service/App not enabled` → `admin_email` impersonates a user who does not have Alert Center access; set it to a Super Admin via `gam config admin_email <superadmin> save`.
 - `Gmail API Service/App not enabled` → two independent causes; verify both before acting:
   1. Gmail API actually disabled on the GCP project — `gcloud services list --project=<gam-project-id> --filter="NAME:gmail"`. If absent, `gcloud services enable gmail.googleapis.com --project=<gam-project-id>` and wait 60 seconds.
-  2. Gmail API is enabled but GAM's DWD preflight still fails — GAM's `check serviceaccount` (without arguments) probes `gmail.modify` as its Gmail test scope, **not** `gmail.readonly`. A DWD entry that grants only `gmail.readonly` will cause GAM to report this error even though read access works fine. Do not add `gmail.modify` to DWD to silence it — instead bypass GAM's preflight entirely using the Python DWD fallback in §3, which tests `gmail.readonly` directly.
+  2. Gmail API is enabled but the DWD entry grants only `gmail.readonly`. GAM's Gmail verbs request the Gmail scopes selected for GAM's service account — by default the full-access, `gmail.modify`, and settings scopes (GAM wiki, "Authorization") — so a readonly-only DWD entry makes the token request fail and GAM prints `User: <user>, Gmail API Service/App not enabled` (observed exit status 73). This hits `check serviceaccount` without arguments, `print messages`, `show message`, and every `show filters` / `forward` / `forwardingaddresses` / `delegates` / `sendas` / `imap` / `pop` read alike, even though read access works. Do not widen DWD mid-incident to silence it; use the direct Gmail API fallback in §3 (GET-only, `gmail.readonly`) for message and settings reads.
 - `check serviceaccount` reports scope failures → the DWD entry is missing those scopes. Append them at `https://admin.google.com/ac/owl/domainwidedelegation` and wait for propagation. **Note:** running `check serviceaccount` without arguments tests a fixed internal list that includes `gmail.modify` but not `gmail.readonly`. To check `gmail.readonly` specifically, use `gam user <target> check serviceaccount scopes "https://www.googleapis.com/auth/gmail.readonly"`, or use the Python DWD test in §3 as the authoritative check.
 - After rotating the OAuth client secret in GCP, delete `~/.gam/oauth2.txt` and re-run `gam oauth create` — the old token is bound to the previous secret.
 
@@ -220,6 +232,7 @@ Applications worth pulling during BEC or AiTM IR: `login`, `token`, `admin`, `us
 ```bash
 DIR="$ENGAGEMENT_DIR/ir/reports"
 TOKEN=$(gcloud auth application-default print-access-token)
+QUOTA_PROJECT=<quota-project-id>   # from the tenant reference
 APP=login
 USER=all
 START=2026-04-01T00:00:00Z
@@ -231,6 +244,7 @@ OUT="$DIR/activity_${APP}_${USER//[^a-zA-Z0-9]/_}.json"
 while :; do
   resp=$(curl -s -G \
     -H "Authorization: Bearer $TOKEN" \
+    -H "x-goog-user-project: $QUOTA_PROJECT" \
     --data-urlencode "startTime=$START" \
     --data-urlencode "endTime=$END" \
     --data-urlencode "maxResults=1000" \
@@ -241,6 +255,10 @@ while :; do
   [ -z "$pageToken" ] && break
 done
 ```
+
+**Gmail feed window.** For `APP=gmail`, the Reports API requires both `startTime` and `endTime`
+and refuses a span longer than 30 days (HTTP 400). Pull a 60-day look-back (`agent/rules/triage.md`
+§6 boundary extension) as consecutive ≤30-day chunks, one output file per chunk, and register each.
 
 Narrow with `filters` when hunting a specific IP or event name:
 
@@ -300,7 +318,7 @@ gam user <user@domain> show message <gmail-internal-id> format raw > "$DIR/msg_<
 
 Gmail search operators that matter for phishing hunts: `from:`, `to:`, `subject:`, `has:attachment`, `filename:.html`, `list:`, `in:anywhere` (includes Spam and Trash), `rfc822msgid:`. Dates in `after:` / `before:` use `YYYY/MM/DD`.
 
-**Direct Gmail API fallback when GAM is uncooperative.** Some GCP project configurations (Gmail API freshly enabled, billing not linked, project ID reused across tools) leave GAM's preflight stuck on `Gmail API Service/App not enabled` even though DWD authenticates and the API itself is reachable. The direct-JWT path sidesteps the preflight and uses the service-account key + `gmail.readonly` DWD scope to talk to `gmail.googleapis.com` end-to-end. It also works identically on any host with `python3` + `openssl`, which is useful for environments where GAM is not installed:
+**Direct Gmail API fallback when GAM is uncooperative.** When the DWD entry grants only `gmail.readonly` (see Setup troubleshooting), or a GCP project configuration (Gmail API freshly enabled, billing not linked, project ID reused across tools) leaves GAM failing with `Gmail API Service/App not enabled`, GAM's Gmail verbs cannot run. The direct-JWT path requests only the `gmail.readonly` DWD scope and talks to `gmail.googleapis.com` end-to-end, so it can issue `GET`s and nothing else. Save it as a helper script inside the engagement (for example `$ENGAGEMENT_DIR/tools/gmail_readonly.py`, not a session scratchpad outside the engagement) and run it through `vigil assess host-exec --tool python3`. It also works identically on any host with `python3` + `openssl`, which is useful for environments where GAM is not installed:
 
 ```python
 # Requires nothing beyond python3 + openssl. Reuses ~/.gam/oauth2service.json.
@@ -408,13 +426,21 @@ curl -sS -X POST \
 
 ```bash
 gam user <user> show filters
-gam user <user> show forwarding
+gam user <user> show forward              # auto-forwarding state; GAM 7 has no `show forwarding`
 gam user <user> show forwardingaddresses
 gam user <user> show vacation
-gam user <user> show imap pop
+gam user <user> show imap
+gam user <user> show pop
 gam user <user> show sendas
-gam user <user> show delegate
+gam user <user> show delegates
 ```
+
+These GAM verbs need GAM's Gmail scopes; with a `gmail.readonly`-only DWD entry they fail with
+`Gmail API Service/App not enabled`. Read the same settings with the §3 fallback token instead —
+`GET https://gmail.googleapis.com/gmail/v1/users/me/settings/<resource>` for `filters`,
+`autoForwarding`, `forwardingAddresses`, `delegates`, `sendAs`, `imap`, `pop`, and `vacation`.
+Keep the fallback to `GET`s; a filter or forwarding change is a WRITE that goes through the
+containment proposal flow.
 
 Patterns to pull out: filters that forward or delete based on vendor-name substrings (`bank`, `stripe`, `paypal`, `bill.com`, `ach`, `wire`, `invoice`, `payment`, `remit`); forwarding addresses to external gmail/outlook/protonmail; delegate grants the user didn't request.
 
@@ -885,7 +911,7 @@ Each entry below reflects a specific mistake observed on at least one engagement
 
 **A2. Assuming the browser extension is the attack vector before checking History.** Browser extensions are visible, suspicious-looking, and have suggestive names — but the attack vector in AiTM compromises is almost always a phishing URL in History. Correct approach: query `History.urls` + `History.visits` for the 10-minute window around the earliest anomalous cloud event, then consider extensions only if History is clean.
 
-**A3. Treating Admin Reports Gmail feed as complete email telemetry.** The Admin Reports `gmail` application only records ML-flagged events (spam/phishing/malware decisions); it does not record normal deliveries. Correct approach: Admin Reports for policy-flagged events, DWD + `gmail.readonly` (or Vault) for message content, Admin Console Email Log Search for envelope metadata in the last 30 days.
+**A3. Misreading the Admin Reports Gmail feed.** The `gmail` application reports `delivery` events whose `mail_event_type` covers ordinary sends (`1`) and receipts (`2`), user actions such as opens (`7`), views (`31`), attachment previews (`28`), link clicks, and deletions, and spam/quarantine decisions — it is not limited to ML-flagged mail. It carries metadata, never content; each request spans at most 30 days; and Google does not document it as a complete per-message record. Correct approach: decode every `mail_event_type` against Google's Gmail activity-event reference (`agent/rules/ir-evidence.md` §6) before calling an event a delivery, corroborate a missing message with Email Log Search, and read content through DWD + `gmail.readonly` (or Vault).
 
 **A4. Password reset as containment.** Password reset does not invalidate OAuth refresh tokens or session cookies. An attacker who stole a session via AiTM keeps access after a password change. Correct approach: `signOut` the user, revoke every OAuth token not known to belong to the user, then reset the password.
 

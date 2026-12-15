@@ -19,6 +19,14 @@ vigil blue tenant init --customer <customer-slug> \
     --platform <gws|m365|aws|okta|edr|network|generic>
 ```
 
+The command copies `agent/references/tenants/_template-<platform>.md` to
+`<customer-slug>-<suffix>.md` (`gws` uses the `workspace` suffix) in the workspace's private
+tenant-references directory — `tenant-references/` in a default workspace — and prints the path.
+It refuses to write inside the application tree. When an engagement is created, the resolved
+paths are stored in `scope.json` as `tenant_reference_paths`; that list is what dispatches load.
+Record tool binaries by absolute path in the reference: `vigil assess host-exec` runs commands
+non-interactively, so shell aliases do not resolve.
+
 Then create the engagement:
 
 ```bash
@@ -91,7 +99,16 @@ Containment is split into three recorded steps:
    dispatch-decision row and prints the approval hint. It writes nothing to disk.
 2. **Approve and execute** — `vigil assess approve-proposal <id> --approved-by
    <operator>`, then the audited execution itself.
-3. **Record** — `vigil blue contain` with a command-run id or a proof artifact.
+3. **Record** — `vigil blue contain` with a command-run id or a proof artifact. Actions taken in
+   an admin console with no API (for example Gmail blocked senders or content compliance rules)
+   are recorded with `--proof-artifact` only.
+
+`approve-proposal` is the only verb that resolves a proposal. A proposal left unapproved (a
+propose-only engagement, or an action the customer will perform) keeps an empty resolution, and
+neither the `report` nor the `complete` gate inspects proposal rows. Record that decision with an
+operator `vigil assess log` entry; for a confirmed high or critical finding whose containment is
+not executed, the `report` gate requires
+`vigil assess log operator "<title>" no_containment_required <slug> --actor-kind operator`.
 
 Other recording verbs: `vigil blue tier` (current tier on a finding),
 `vigil blue verify` (blue verification vocabulary mapped onto CLI storage),
@@ -103,5 +120,12 @@ Every engagement finishes with one of:
 vigil blue closeout    # customer-facing closeout summary
 vigil blue report      # full incident report
 ```
+
+The writer registers `report.md` as `kind=ir_evidence` (or `closeout.md` as `kind=ir_closeout`)
+with its own `--agent-id`; the blue `complete` gate looks for one of those. A second
+report-writer dispatch then reviews `report.md` in report-generation's review-only "Report QC
+Mode" and records a `report_qc_verdict` decision. The backend refuses that verdict when the
+current bytes were registered without the writer's attribution or when the reviewer ever
+registered `report.md`, so fixes go back to the writer, never to the reviewer.
 
 Methodology: the [athena-log-investigation skill](../agent/skills/athena-log-investigation/SKILL.md).

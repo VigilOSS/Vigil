@@ -507,7 +507,7 @@ silent gap.
     "severity": "high",
     "confidence_rationale": "Three independent network signals; no endpoint corroboration yet.",
     "tenant_ref_paths_consulted": [
-      "agent/references/tenants/<customer>-network.md"
+      "tenant-references/<customer>-network.md"
     ],
     "tenant_ref_eliminations": [
       {"register": "documented_outbound_jobs", "outcome": "miss"},
@@ -538,7 +538,7 @@ silent gap.
    `$ENGAGEMENT_DIR/ir/evidence/network/`.
 
 3. **Mark transient notes as scratch:**
-   `vigil assess artifact mark-scratch --under "$ENGAGEMENT_DIR/notes/scratch/"`.
+   `vigil assess artifact mark-scratch --under "$ENGAGEMENT_DIR/notes/scratch/<your-agent_id>/"`.
 
 4. **Record the activity entry** (verb is `log`, one word):
 

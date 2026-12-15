@@ -133,3 +133,22 @@ def test_dispatch_decision_by_id_reads_a_row_and_404s_json(seeded) -> None:
 
     # The literal list route still resolves.
     assert seeded.get(f"{base}/dispatch-decisions").status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("path", "suggested"),
+    [
+        # An engagement-level family asked for under /assessment/.
+        ("assessment/activity", "activity"),
+        # A hyphen where the route nests.
+        ("assessment/code-files", "assessment/code/files"),
+        # A point read on a list-only route.
+        ("activity-entries/4102", "activity-entries"),
+    ],
+)
+def test_an_unmatched_api_path_names_the_nearest_registered_routes(seeded, path, suggested) -> None:
+    response = seeded.get(f"/engagements/{ENGAGEMENT_KEY}/{path}")
+
+    assert response.status_code == 404, response.text
+    detail = response.json()["detail"]
+    assert f"'/engagements/{ENGAGEMENT_KEY}/{suggested}'" in detail

@@ -2229,7 +2229,12 @@ def _blue_check_report_to_complete(
                 continue
             kind = str(art.get("kind") or "").lower()
             rel = str(art.get("relative_path") or "").lower()
-            if (kind == "ir_evidence" and "report" in rel) or (kind == "ir_closeout" and "closeout" in rel):
+            # The incident report is the engagement's report.md (the path the
+            # backend's report QC binds to), not any evidence under a
+            # report-named directory.
+            if (kind == "ir_evidence" and rel.removeprefix("./") == "report.md") or (
+                kind == "ir_closeout" and "closeout" in rel
+            ):
                 has_report = True
                 break
         if not has_report:
@@ -2237,10 +2242,13 @@ def _blue_check_report_to_complete(
                 "kind": "no_report_artifact",
                 "detail": (
                     "no registered final artifact found — expected either "
-                    "kind='ir_evidence' with a report path or kind='ir_closeout' "
+                    "report.md as kind='ir_evidence' or kind='ir_closeout' "
                     "with a closeout path. Run `vigil blue report` for incidents "
-                    "or `vigil blue closeout` for false-positive/no-incident "
-                    "closure, then register the output."
+                    "(its writer registers `vigil assess artifact register report.md "
+                    "--kind ir_evidence --agent-id <writer dispatch>`) or `vigil blue "
+                    "closeout` for false-positive/no-incident closure (`vigil assess "
+                    "artifact register closeout.md --kind ir_closeout --agent-id "
+                    "<writer dispatch>`)."
                 ),
             })
 

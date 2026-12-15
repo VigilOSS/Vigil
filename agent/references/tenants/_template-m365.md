@@ -8,9 +8,11 @@ skill: m365-signin-investigation
 > **USE THIS AS A SCAFFOLD — DO NOT DISPATCH AGAINST IT AS-IS.**
 >
 > Produced by `vigil blue tenant init --customer <slug> --platform m365`,
-> which writes to `agent/references/tenants/<slug>-m365.md` (per
-> `PLATFORM_TO_TENANT_SUFFIX["m365"] = "m365"` in
-> `src/vigil_cli/blue.py`).
+> which writes `<slug>-m365.md` into the private workspace's
+> tenant-references directory (`tenant-references/` in a default workspace;
+> the command prints the path; `scope.json` `tenant_reference_paths[]` is
+> authoritative). The suffix comes from
+> `PLATFORM_TO_TENANT_SUFFIX["m365"] = "m365"` in `src/vigil_cli/blue.py`.
 >
 > Before this file is loaded into a real engagement:
 >
@@ -344,7 +346,7 @@ requires identifying who was on-call during the alert's time window.
 | Tenant config change tickets | `<Jira project URL / change ticketing>` | Every role assignment, CA policy edit, app registration, OAuth consent should be tracked |
 | Entra audit logs | `Get-MgAuditLogDirectoryAudit` | Source of truth for directory changes |
 | Unified audit log | `Search-UnifiedAuditLog` | Cross-workload audit (Exchange, SharePoint, Teams, AAD) |
-| This file's git history | `git log -- agent/references/tenants/<customer>-m365.md` | Tenant ref changes themselves are part of the change log |
+| This file's revision history | `<where the private tenant-references directory is versioned or backed up>` | Tenant ref changes themselves are part of the change log; the file lives in the private workspace, not the Vigil repository |
 
 ---
 
@@ -398,8 +400,8 @@ root.
 
 - Source: `agent/references/tenants/_template-m365.md`; modeled on
   `agent/references/tenants/_template-gws.md` for cross-platform parity.
-- Alias: `vigil blue tenant init --platform m365` writes to
-  `<customer>-m365.md` per `PLATFORM_TO_TENANT_SUFFIX["m365"] = "m365"`.
+- Alias: `vigil blue tenant init --platform m365` writes
+  `<customer>-m365.md` into the workspace tenant-references directory per `PLATFORM_TO_TENANT_SUFFIX["m365"] = "m365"`.
 - Consumers: `agent/skills/alert-triage/SKILL.md`,
   `agent/agents/alert-triage-specialist.md`,
   `agent/skills/m365-signin-investigation/SKILL.md`,

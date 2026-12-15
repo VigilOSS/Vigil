@@ -556,6 +556,25 @@ def test_report_qc_needs_the_reviewed_bytes_registered_with_attribution(
     assert response.status_code == 201, response.text
 
 
+@pytest.mark.parametrize(("tracks", "kind"), [
+    ({"blue": {"phase": "report"}}, "ir_evidence"),
+    ({"web": {"phase": "report"}}, "report"),
+])
+def test_report_qc_attribution_hint_names_the_kind_the_tracks_complete_gate_accepts(
+    client, isolate_settings, tracks, kind
+) -> None:
+    """Blue `complete` accepts report.md only as ir_evidence, so re-registering it
+    as `--kind report` on the QC gate's advice would fail the blue close."""
+    _seed_reportable_finding(client, isolate_settings)
+    scope_path = _root(isolate_settings) / "scope.json"
+    scope = json.loads(scope_path.read_text(encoding="utf-8"))
+    scope_path.write_text(json.dumps({**scope, "tracks": tracks}), encoding="utf-8")
+    artifact = _register_report(client, isolate_settings, producer=None)
+    response = _record(client, "report_qc_verdict", _report_payload(client, artifact))
+    assert response.status_code == 422, response.text
+    assert f"register report.md --kind {kind} --agent-id" in response.json()["detail"]
+
+
 def test_a_distinct_reviewer_passes_after_the_drafter_fixes_a_blocked_report(
     client, isolate_settings
 ) -> None:

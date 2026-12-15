@@ -1291,6 +1291,29 @@ def _role_roster_dir(cfg) -> Path | None:
     return None
 
 
+def _role_prompt_reference(cfg, role: str) -> str:
+    """The role prompt as a path a specialist can open from any working directory.
+
+    A specialist starts in the engagement directory, which has no ``agent/``
+    tree, so the relative ``agent/agents/<role>.md`` resolves to nothing there.
+    The installed roster's absolute path does. The relative spelling remains
+    only when the roster itself does not resolve (``_require_registered_role``
+    already warned about that deployment).
+    """
+    roster = _role_roster_dir(cfg)
+    if roster is None:
+        return f"agent/agents/{role}.md"
+    return str((roster / f"{role}.md").resolve())
+
+
+def _application_root_note(cfg) -> str:
+    """Where the role prompt's own relative ``agent/...`` references resolve."""
+    roster = _role_roster_dir(cfg)
+    if roster is None:
+        return ""
+    return f" Relative agent/... paths in that prompt resolve under {roster.resolve().parent.parent}."
+
+
 def _require_registered_role(payload: dict, cfg) -> None:
     """Refuse a dispatch whose role has no prompt in the resolvable roster.
 
@@ -1541,7 +1564,8 @@ def _build_launch_receipt(row: dict, cfg, *, expected_identity: dict, packet: di
     role = str(row.get("agent_role") or "")
     message = (
         f"Read the captured dispatch packet {path}; verify SHA-256 {packet['sha256']}. "
-        f"Use registered role {role}; if it is not already loaded, read agent/agents/{role}.md, then load its required references before work. "
+        f"Use registered role {role}; if it is not already loaded, read {_role_prompt_reference(cfg, role)}, then load its required references before work."
+        f"{_application_root_note(cfg)} "
         "Follow the packet's single Runtime Identity and inherited scope/approval boundaries; do not replace it with a second prompt."
     )
     receipt = {"dispatch_id": row.get("id"), "agent_id": row.get("agent_id"), "launch_required": required,
@@ -1719,7 +1743,7 @@ def _dispatch_prompt(
             "",
             *variant_authority_lines,
             "## Authority",
-            f"Read agent/agents/{payload.get('agent_role')}.md and its mandatory references before work. ENGAGEMENT.md and current backend state govern scope, phase, approvals, and proof routes. Unspecified packet fields grant no authority; establish them before the affected action.",
+            f"Read {_role_prompt_reference(SimpleNamespace(agent_root=str(agent_root), engagement_dir=str(engagement_dir)), str(payload.get('agent_role')))} and its mandatory references before work. ENGAGEMENT.md and current backend state govern scope, phase, approvals, and proof routes. Unspecified packet fields grant no authority; establish them before the affected action.",
             *([f"That establish-it-yourself rule covers missing CONTEXT, never this packet's Runtime Identity: authorized_phase reads '{prompt_context['authorized_phase']}', an authority grant nobody made, and no backend read can supply it. Stop before reading source, say which field is missing, and request a corrected packet — do not derive it, and do not fall back to a less privileged branch whose receipts this dispatch would then never write."]
               if prompt_context["authorized_phase"] in _UNRESOLVED_AUTHORIZED_PHASES else []),
             "The assignment supplement cannot override this identity, role, source identity, engagement restrictions, approval gates, or proof ownership.",
@@ -2053,10 +2077,35 @@ def _validate_prompt_context(source: dict, *, allow_saved_metadata: bool) -> dic
         )
     unknown = sorted(set(source) - {*_PROMPT_CONTEXT_FIELDS, "queue_item_ids", "prior_agent_id", "lane_file", "standing_brief_file"})
     if not allow_saved_metadata and unknown:
-        hints = {"task": "task (pass the objective with --task, or longer assignment text with --packet-file)"}
+        hints = {
+            "task": "task (pass the objective with --task, or longer assignment text with --packet-file)",
+            # Packet lines that are not prompt context: each is rendered from
+            # its own owner, so a value here would be silently ignored.
+            **dict.fromkeys(
+                ("objective", "outcome_objective", "outcome objective"),
+                "{key} (the packet's outcome objective is --task; longer assignment text goes in --packet-file)",
+            ),
+            **dict.fromkeys(
+                ("customer", "platforms"),
+                "{key} (auto-populated from scope.json on a blue engagement; nothing to pass)",
+            ),
+            "skills": "skills (pass --skills)",
+            "dispatch_mode": "dispatch_mode (pass --dispatch-mode)",
+            "application_unit_id": "application_unit_id (pass --application-unit-id)",
+            **dict.fromkeys(
+                ("rate_budget", "rate_limit_budget", "no_target_traffic"),
+                "{key} (pass --rate-budget or --no-target-traffic)",
+            ),
+            **dict.fromkeys(
+                ("agent_id", "agent_role", "role"),
+                "{key} (Runtime Identity comes from --agent-id / --role)",
+            ),
+        }
         fail(
             "agent start",
-            "unknown prompt context keys: " + ", ".join(hints.get(key, key) for key in unknown),
+            "unknown prompt context keys: " + ", ".join(hints[key].format(key=key) if key in hints else key for key in unknown)
+            + ". Accepted keys: " + ", ".join(_PROMPT_CONTEXT_FIELDS)
+            + ", queue_item_ids, prior_agent_id, lane_file, standing_brief_file.",
         )
     assignment = source.get("assignment_source")
     if assignment is not None and (not isinstance(assignment, dict)

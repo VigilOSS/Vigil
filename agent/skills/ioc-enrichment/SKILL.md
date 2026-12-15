@@ -57,14 +57,52 @@ enrichment uses `--technique IOC-ENRICH`.
 |------|----------------|-------|
 | `whois` | IP / ASN / domain registration | Free; use for ASN ownership and domain age |
 | `dig` | DNS A / AAAA / MX / NS / TXT / SOA / CNAME / PTR | Free; resolve domain → IP; PTR resolve IP → hostname |
-| `curl` against VirusTotal API | IP / domain / URL / file-hash reputation | Requires `VT_API_KEY` env var; v3 API documented at virustotal.com/reference/files |
-| `curl` against AbuseIPDB | IP reputation, abuse confidence score | Requires `ABUSEIPDB_API_KEY` env var |
-| `curl` against AlienVault OTX | IP / domain / URL / hash; threat-actor pulse linkage | `OTX_API_KEY` env var |
-| `curl` against Shodan | IP service / banner fingerprint | `SHODAN_API_KEY` env var |
-| `curl` against urlscan.io | URL screenshot, DOM, response chain | `URLSCAN_API_KEY` for higher rate limits |
-| `curl` against MaxMind GeoIP2 | IP → geo + ASN lookup | Local database OR API depending on customer setup |
+| `curl` against public RDAP registries | IP / ASN / domain registration as JSON | No key; registry hosts only, no redirect following (see "Gate rules" below) |
+| `curl` against VirusTotal API | IP / domain / URL / file-hash reputation | `VT_API_KEY`; GET of an existing report only — URL submission, rescan (`/analyse`), and sample download are refused |
+| `curl` against AbuseIPDB | IP reputation, abuse confidence score | `ABUSEIPDB_API_KEY`; `GET /api/v2/check` only — `/report` is refused |
+| `curl` against AlienVault OTX | IP / domain / URL / hash; threat-actor pulse linkage | `OTX_API_KEY`; `GET /api/v1/indicators/...` only |
+| `curl` against Shodan | IP service / banner fingerprint from Shodan's existing crawl | `SHODAN_API_KEY`; `GET /shodan/host/<ip>` only — on-demand `/shodan/scan` probes the IOC and is refused |
+| `curl` against urlscan.io | Existing scans: response chain, DOM, verdicts | `URLSCAN_API_KEY`; `GET /api/v1/search/` and `/api/v1/result/<uuid>/` only — submitting a scan (`POST /api/v1/scan/`) makes urlscan fetch the IOC and is refused |
+| `curl` against MaxMind GeoIP2 | IP → geo + ASN lookup | Local database, or `GET /geoip/v2.1/{country,city,insights}/<ip>` |
 | `python3 -c 'import ipaddress; ...'` | RFC1918 / cloud-provider CIDR classification | No external calls; pure-stdlib |
 | `jq` | Filtering reputation JSON | No external calls |
+
+### Gate rules for hostless blue engagements
+
+The IOC is the attacker's infrastructure: never make network contact with it
+from the operator host, and never ask a third party to fetch, scan, or
+detonate it on your behalf.
+A blue engagement's `scope.json` declares no `hosts`, so `vigil assess
+host-exec` refuses `curl` / `wget` except for a passive read of a third party
+that already holds data about the IOC. The gate (`agent/scripts/assess/lib/scope.py`)
+owns the host and path lists, and its refusal message names them. A command is
+admitted only when it is:
+
+- a direct `curl` or `wget` (no shell, `env`, or launcher wrapper), every URL
+  `https://` on a listed RDAP registry or on a listed reputation service's
+  report path, with no bare host or other positional argument;
+- a GET: no `-X`/`--request`, `-d`/`--data*`, `-F`/`--form*`, `--json`,
+  `-T`/`--upload-file`, `-G`, `--request-target`, or wget `--post-*` /
+  `--body-*` / `--method`. Put query parameters in the URL;
+- free of redirect following: no curl `-L` / `--location` /
+  `--location-trusted` / `--follow`, and wget must carry `--max-redirect=0`
+  (wget follows redirects by default). No wget recursion (`-r`, `-p`, `-m`,
+  `-H`);
+- free of client config files, which can follow redirects or add URLs the argv
+  never shows: curl's **first** argument is `-q` (or `--disable`), and wget
+  carries `--no-config`;
+- free of rerouting: no proxy, `--resolve`, `--connect-to`, `-K`/`--config`,
+  `--url`, `--next`, or wget `-i` / `-e` / `-B`.
+
+Redirects are refused, not restricted, because neither client can hold a
+redirect to a host allowlist (curl's `--proto-redir` limits only the scheme),
+and an RDAP referral can name a registrar's server — for an attacker-registered
+domain, a server its owner may influence. `rdap.org` is a bootstrap
+redirector: query it with `curl -q -sI` to read the authoritative server from
+the `Location` header, then query that server directly only if it is a listed
+registry. For a TLD whose registry is not listed, read the IANA bootstrap file
+(`https://data.iana.org/rdap/dns.json`) to name the server and fall back to
+`whois`; record the gap rather than following the referral.
 
 ### API key conventions
 
@@ -82,8 +120,15 @@ URLSCAN_API_KEY=<urlscan-key>
 MAXMIND_LICENSE_KEY=<maxmind-key>
 ```
 
-The actual key values do NOT enter the engagement repository, the
-`host-exec` `--intent` field, or the `intel record` payload. Missing
+Key values never go in the `host-exec` `--intent` field or the `intel
+record` payload. A key the shell expands into the argv (`-H "x-apikey:
+$VT_API_KEY"`, Shodan's `?key=` query parameter, curl `-u`) is recorded
+verbatim in the command-run row: Vigil does not mask operator credentials
+(ADR 0019). To keep a header key out of the recorded argv, write the header
+to a file beside the secrets file, outside the engagement repository, and pass
+`-H @<file>` (curl reads headers from a file); the recipes below use
+`$VT_HEADER_FILE`, `$ABUSEIPDB_HEADER_FILE`, `$OTX_HEADER_FILE`, and
+`$URLSCAN_HEADER_FILE` for this. Missing
 API keys for a given source surface as `coverage_gaps` in the dispatch
 handoff so the operator can decide whether to re-dispatch with
 credentials.
@@ -160,20 +205,42 @@ vigil assess host-exec \
   -- <tool argv>
 ```
 
-Per-IOC tool argv (substitute into the envelope above):
+Per-IOC tool argv (substitute into the envelope above). Every `curl` row
+follows the gate rules above: `-q` first, GET only, no `-L`, query
+parameters in the URL.
 
 | IOC kind | Tool argv | Source |
 |----------|-----------|--------|
 | `ip` | `whois <ip>` | WHOIS ASN + abuse contacts |
-| `ip` | `curl -s -G -H "Key: $ABUSEIPDB_API_KEY" -H "Accept: application/json" "https://api.abuseipdb.com/api/v2/check" --data-urlencode "ipAddress=<ip>" --data-urlencode "maxAgeInDays=90"` | AbuseIPDB |
-| `ip` | `curl -s -H "x-apikey: $VT_API_KEY" "https://www.virustotal.com/api/v3/ip_addresses/<ip>"` | VirusTotal |
+| `ip` | `curl -q -s "https://rdap.arin.net/registry/ip/<ip>"` | RDAP (ARIN redirects other regions' space: read `Location` with `-sI`, then query the named RIR host directly) |
+| `ip` | `curl -q -s -H @"$ABUSEIPDB_HEADER_FILE" -H "Accept: application/json" "https://api.abuseipdb.com/api/v2/check?ipAddress=<ip>&maxAgeInDays=90"` | AbuseIPDB (header file holds `Key: <key>`) |
+| `ip` | `curl -q -s -H @"$VT_HEADER_FILE" "https://www.virustotal.com/api/v3/ip_addresses/<ip>"` | VirusTotal (header file holds `x-apikey: <key>`) |
+| `ip` | `curl -q -s -H @"$OTX_HEADER_FILE" "https://otx.alienvault.com/api/v1/indicators/IPv4/<ip>/general"` | OTX (header file holds `X-OTX-API-KEY: <key>`) |
+| `ip` | `curl -q -s "https://api.shodan.io/shodan/host/<ip>?key=$SHODAN_API_KEY"` | Shodan existing crawl (key is recorded in the argv) |
 | `domain` | `whois <domain>` | WHOIS registrar + age |
+| `domain` | `curl -q -s "https://rdap.verisign.com/com/v1/domain/<domain>"` | RDAP for `.com` / `.net` (`/net/v1/`); other TLDs per the IANA bootstrap file |
 | `domain` | `dig +noall +answer <domain> A AAAA MX NS TXT SOA` | DNS resolution |
-| `domain` | `curl -s -H "x-apikey: $VT_API_KEY" "https://www.virustotal.com/api/v3/domains/<domain>"` | VirusTotal |
-| `url` | `curl -s -H "x-apikey: $VT_API_KEY" "https://www.virustotal.com/api/v3/urls/$URL_ID"` where `URL_ID=$(printf '%s' "<url>" \| base64 -w0 \| tr -d '=' \| tr '/+' '_-')` | VirusTotal (URL ID is base64-url of the URL) |
-| `hash` | `curl -s -H "x-apikey: $VT_API_KEY" "https://www.virustotal.com/api/v3/files/<hash>"` | VirusTotal (SHA256 / SHA1 / MD5 all accepted) |
+| `domain` | `curl -q -s -H @"$VT_HEADER_FILE" "https://www.virustotal.com/api/v3/domains/<domain>"` | VirusTotal |
+| `domain` | `curl -q -s -H @"$URLSCAN_HEADER_FILE" "https://urlscan.io/api/v1/search/?q=domain:<domain>"` | urlscan existing scans (header file holds `API-Key: <key>`) |
+| `url` | `curl -q -s -H @"$VT_HEADER_FILE" "https://www.virustotal.com/api/v3/urls/$URL_ID"` where `URL_ID=$(printf '%s' "<url>" \| base64 -w0 \| tr -d '=' \| tr '/+' '_-')` | VirusTotal existing report (URL ID is base64-url of the URL; a never-seen URL returns `NotFoundError` — record the gap, do not submit) |
+| `hash` | `curl -q -s -H @"$VT_HEADER_FILE" "https://www.virustotal.com/api/v3/files/<hash>"` | VirusTotal (SHA256 / SHA1 / MD5 all accepted) |
 | `email` | Split `domain=$(printf '%s' "<email>" \| cut -d@ -f2)`, then run domain-reputation queries against `$domain` | Domain enrichment of email's domain part |
 | `asn` | `whois <asn>` | WHOIS ownership; third-party ASN reputation is inconsistent — WHOIS + prior-engagement cross-reference is the durable signal |
+
+Refused by the gate, with no recipe here — each makes a third party (or the
+operator host) contact the IOC, or writes to a public service:
+
+| Request | Why refused |
+|---------|-------------|
+| Any `curl` / `wget` to the IOC itself, or `curl -L` / wget without `--max-redirect=0` toward a registry | Direct contact with attacker infrastructure; a followed redirect can land on it |
+| urlscan.io `POST /api/v1/scan/` | Detonation: urlscan fetches the IOC |
+| VirusTotal `POST /api/v3/urls`, `POST /api/v3/{urls,files}/<id>/analyse` | Submission / rescan: VirusTotal fetches the URL |
+| VirusTotal `GET /api/v3/files/<id>/download` | Pulls a live sample onto the operator host |
+| Shodan `POST /shodan/scan` | On-demand scan probes the IOC |
+| AbuseIPDB `POST /api/v2/report`, OTX pulse creation | Writes to a public feed and discloses the investigation |
+
+A lookup the gate refuses is a `coverage_gaps` entry on the handoff, never a
+reason to declare the IOC or the service as a `hosts` entry.
 
 Save each raw response to `$ENGAGEMENT_DIR/ir/evidence/ioc-<kind>-<value>.json`
 or `.txt`. Each saved file becomes a registered artifact in Step 7.
@@ -350,7 +417,11 @@ this pass; missing providers (no API key, rate-limited) surface as
   pipeline. The downstream verifier cannot cite "the enrichment that
   drove the Check 1 outcome" because the query is invisible.
 - **Hardcoding API keys in commands.** The `--intent` field gets
-  audited; keys must live in env vars sourced from the secrets file.
+  audited; keys must live in env vars or `-H @<file>` header files kept
+  beside the secrets file, outside the engagement repository.
+- **Following a referral to reach the IOC's registrar.** `curl -L` or a
+  default `wget` is refused because a redirect can land on a host the
+  attacker influences; read `Location`, then query a listed registry.
 
 ## Reference Block
 
@@ -376,6 +447,6 @@ this pass; missing providers (no API key, rate-limited) surface as
   intel_emails, intel_domains, intel_cves, intel_dns_records,
   intel_social_profiles, intel_breach_records, intel_org_facts,
   intel_notes).
-- `agent/references/tenants/<customer>-<tenant-suffix>.md` — the tenant
+- `tenant-references/<customer>-<tenant-suffix>.md` — the tenant
   ref's "Documented egress IP ranges" and "Partner / vendor allowlist"
   sections drive Step 4's cross-check.

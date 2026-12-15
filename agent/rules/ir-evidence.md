@@ -92,16 +92,22 @@ Before asking "who did this?", ask "what does this event actually represent?"
 
 | Event characteristic | What it tells you | Common misread |
 |---|---|---|
-| `mail_event_type=28` (outbound delivery) | A message was sent from this mailbox | Does not reveal whether content was composed by the session holder or sent from a pre-existing draft |
-| `mail_event_type=31` (inbound delivery) | A message arrived in the mailbox | Does not mean the user read it; it means the MTA delivered it |
-| `mail_event_type=7` (sent-message copy) | Gmail stored a copy in Sent | Does not prove the user composed the message — auto-forwards and delegated sends also produce sent copies |
+| `mail_event_type=1` (message sent) | The mailbox's session sent a message | Does not reveal whether content was composed by the session holder or sent from a pre-existing draft |
+| `mail_event_type=2` (message received) | A message arrived in the mailbox | Does not mean the user read it; it means the message was delivered |
+| `mail_event_type=7` (message opened for the first time) / `31` (message viewed, first and later readings) | A client rendered the message | Open/view is not delivery and not a click; attribute it to the session that opened it, which may not be the mailbox owner |
+| `mail_event_type=28` (one or more attachments previewed) | An attachment was previewed in Gmail | Previewing is not downloading (`17`) or saving to Drive (`18`) |
+| `mail_event_type=11` (autoforwarded by a forwarding setting) | A forwarding setting copied the message out | Creating the forwarding setting is a separate audit event; find it and who made it before attributing the copies |
 | `blocked_sender_change` | A sender was blocked or unblocked | Event lives in `applicationName=login`, not `gmail` — searching only `gmail` misses it |
 | `authorize` on a token | An OAuth token was granted | Does not mean a new device — Chrome re-authorizes on session refresh |
 | `view` on a Drive file | The file metadata was accessed | Does not prove the content was read — preview pane triggers `view` |
 | `download` on a Drive file | The file was downloaded to the session's device | This is the exfiltration signal, not `view` |
 
 This list is not exhaustive. The principle is: read the event specification for the
-platform before writing what the event "means."
+platform before writing what the event "means." The Gmail `mail_event_type` codes come from
+Google's Gmail activity-event reference
+(`https://developers.google.com/workspace/admin/reports/v1/appendix/activity/gmail`) and the
+Gmail-logs-in-BigQuery schema, which carry the full 0–35 list; look a code up there rather
+than inferring its meaning from where it appears in a timeline.
 
 ## 7. IP reputation is context, not verdict
 
@@ -154,9 +160,11 @@ attribution protocol. Rework the claim.
 
 The audit log has coverage gaps. Common ones:
 
-- **Google Workspace Gmail feed** records ML-flagged deliveries and policy events, not
-  every normal send/receive. A message the attacker sent may not appear in `gmail`
-  audit if Gmail's ML engine did not flag it.
+- **Google Workspace Gmail feed** (`applicationName=gmail`) reports `delivery` events whose
+  `mail_event_type` covers ordinary sends and receipts as well as user actions and spam/quarantine
+  decisions, but Google does not document it as a complete per-message record, and each request
+  covers at most 30 days. A message missing from a pull is not proof it was never sent or
+  received; confirm with Email Log Search or a DWD/Vault mailbox read.
 - **Drive audit** does not emit per-attachment open events. "No Drive access from
   attacker IP" means no Drive API call was logged, not that the attacker did not read
   attachments inline in Gmail.

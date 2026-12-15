@@ -1480,9 +1480,14 @@ def _validate_report_qc(
     if artifact["sha256"] != sha256:
         problems.append("report QC sha256 differs from the registered report.md")
     if not artifact["content_producer_agent_id"]:
+        from ..engagement_tracks import has_track
+
+        # Blue `complete` accepts report.md only as ir_evidence; re-kinding it
+        # to `report` here would fail that gate.
+        kind = "ir_evidence" if has_track(Path(engagement.engagement_root), "blue") else "report"
         problems.append(
             "report QC needs report.md's current bytes registered by their writer: "
-            "`vigil assess artifact register report.md --kind report --agent-id <writer dispatch>`, "
+            f"`vigil assess artifact register report.md --kind {kind} --agent-id <writer dispatch>`, "
             "then review those bytes"
         )
     if reviewer is not None and reviewer in _artifact_producers(artifact):
