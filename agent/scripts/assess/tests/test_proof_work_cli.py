@@ -141,7 +141,12 @@ def test_claim_persists_canonical_source_prompt_before_atomic_ownership(tmp_path
     assert 'proof_route: code' in packet['rendered_prompt']
     assert 'proof_work_id: 3' in packet['rendered_prompt']
     assert 'authorized_phase: code-verify' in packet['rendered_prompt']
-    assert '--agent-name PROOF-1' in packet['rendered_prompt']
+    attribution = next(
+        line for line in packet['rendered_prompt'].splitlines()
+        if line.startswith('proof command attribution:')
+    )
+    # The flag the packet names is the one the audited-run verbs parse.
+    assert '`--agent-id PROOF-1`' in attribution
     assert 'not the role name' in packet['rendered_prompt']
 
 

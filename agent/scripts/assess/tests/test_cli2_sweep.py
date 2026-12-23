@@ -75,7 +75,6 @@ def _sweep_args(**overrides) -> SimpleNamespace:
         force=False,
         container_name="vigil",
         identity=None,
-        kali_agent_name=None,
         kali_agent_id=None,
         engagement_dir=None,
     )

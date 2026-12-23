@@ -47,6 +47,7 @@ from ._common import (
 )
 from .cvss import CvssVectorError, base_score, versioned_vector
 from .finding_details import (
+    BLOCK_REASON_MAX_CHARS,
     validate_finding_details,
 )
 from .links import (
@@ -3581,11 +3582,6 @@ def _validate_submission_identity(
                 "'withdrawn'"
             ),
         )
-
-
-# A blocked verdict's ``details.block_reason`` names what the attempt waits on
-# in one line; the full account belongs in the transition reason.
-BLOCK_REASON_MAX_CHARS = 500
 
 
 def _validate_blocked_verification_details(

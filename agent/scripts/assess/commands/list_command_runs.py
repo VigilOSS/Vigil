@@ -63,7 +63,19 @@ def register(subparsers) -> None:
             "and the topic. Mutually exclusive with --exact."
         ),
     )
-    p.add_argument("--agent-name", dest="agent_name", default="", help="Filter to a single dispatching agent")
+    p.add_argument(
+        "--agent-id",
+        dest="agent_name",
+        default="",
+        help="Filter to the runs attributed to one dispatch agent_id (the run's recorded agent_name)",
+    )
+    p.add_argument(
+        "--agent-name",
+        action=RemovedOptionAction,
+        nargs="?",
+        const="command-run list filters attribution with --agent-id <dispatch agent_id>",
+        help=argparse.SUPPRESS,
+    )
     p.add_argument("--phase", default="", help="Filter to a specific engagement phase")
     p.add_argument("--tool-name", dest="tool_name", default="", help="Filter to the route-derived tool label (e.g. nmap, command)")
     p.add_argument("--tool-bin", dest="tool_bin", default="", help="Filter to the argv[0] binary (e.g. curl, sqlmap) — useful for execute_command runs")
@@ -234,7 +246,7 @@ def _continuation_command(args, offset: int) -> str:
     for attr, flag in (
         ("q", "--q"),
         ("sort", "--sort"),
-        ("agent_name", "--agent-name"),
+        ("agent_name", "--agent-id"),
         ("phase", "--phase"),
         ("tool_name", "--tool-name"),
         ("tool_bin", "--tool-bin"),

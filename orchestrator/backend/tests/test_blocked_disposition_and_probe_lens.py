@@ -235,6 +235,30 @@ def test_verify_blocked_rejects_oversized_block_reason(client, seeded_engagement
     assert "500" in resp.json()["detail"]
 
 
+@pytest.mark.parametrize(
+    "write",
+    [
+        lambda client: client.patch(
+            f"{BASE}/findings/VA-001", json={"details": {"block_reason": "z" * 501}}
+        ),
+        lambda client: client.post(
+            f"{BASE}/findings",
+            json=_finding_payload(
+                "VA-001", details={"evidence": "e", "impact": "i", "block_reason": "z" * 501}
+            ),
+        ),
+    ],
+    ids=["update", "record"],
+)
+def test_every_finding_write_caps_block_reason(client, seeded_engagement, write):
+    """A stored block_reason over the cap would 400 every later blocked verify."""
+    _create_finding(client, "VA-001")
+    resp = write(client)
+    assert resp.status_code == 400, resp.text
+    assert "details.block_reason" in resp.json()["detail"]
+    assert "500" in resp.json()["detail"]
+
+
 def test_create_finding_cannot_bypass_blocked_verification_gate(client, seeded_engagement):
     resp = client.post(
         f"{BASE}/findings",

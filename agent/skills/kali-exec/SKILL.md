@@ -79,12 +79,12 @@ verb and `kali exec`. The CLI fails closed without them, because an env-var fall
 mislabel the row. `--destructive` marks writes and deletes. `--force` only silences the
 dedup-window warning for an intentional retry. The enums are in `vigil assess contract kali <verb>`.
 
-Attribution resolves from `--agent-name`, then `--agent-id`, `$AGENT_NAME`, `$VIGIL_AGENT_NAME`,
-then `operator`. A dispatched specialist passes `--agent-id <your dispatch agent_id>` and no
-`--agent-name`, so the run belongs to the dispatch. A command run that backs verifier evidence
-needs that dispatch id. A helper script that calls `kali exec` itself inherits attribution only
-through env: run it as `VIGIL_AGENT_NAME=<your dispatch agent_id> ./tools/<helper>`, or through
-`vigil assess host-exec --agent-name <your dispatch agent_id>`, which exports it to the child. The engagement key comes from the single assessment binding; there is no
+Attribution resolves from `--agent-id`, then `$AGENT_NAME`, `$VIGIL_AGENT_NAME`, then
+`operator`. A dispatched specialist passes `--agent-id <your dispatch agent_id>`, so the run
+belongs to the dispatch. A command run that backs verifier evidence needs that dispatch id. A
+helper script that calls `kali exec` itself inherits attribution only through env: run it as
+`AGENT_NAME=<your dispatch agent_id> ./tools/<helper>`, or through
+`vigil assess host-exec --agent-id <your dispatch agent_id>`, which exports it to the child. The engagement key comes from the single assessment binding; there is no
 second override.
 
 ## Required attribution headers (program-mandated, e.g. Bugcrowd)

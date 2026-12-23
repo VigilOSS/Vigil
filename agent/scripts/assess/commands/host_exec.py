@@ -35,7 +35,12 @@ from assess.lib.kali import (
     prepare_execution_command,
     required_header_env_pairs,
 )
-from assess.lib.kali_audit import _extract_target_anchor, attribution_env_pairs
+from assess.lib.kali_audit import (
+    _extract_target_anchor,
+    _resolve_agent_name,
+    add_agent_id_argument,
+    attribution_env_pairs,
+)
 from assess.lib.kali_output import audited_execution_policy
 
 # Conservative destructive-token list. Operators must pass --allow-destructive
@@ -111,22 +116,7 @@ def register(subparsers) -> None:
         default="",
         help="Specific host or service identity the command targets (optional).",
     )
-    p.add_argument(
-        "--agent-name",
-        dest="agent_name",
-        default=None,
-        help="Agent name for audit attribution (defaults to --agent-id, VIGIL_AGENT_NAME, AGENT_NAME, then operator).",
-    )
-    p.add_argument(
-        "--agent-id",
-        dest="agent_id",
-        default=None,
-        help=(
-            "Dispatch agent_id from your Runtime Identity block. When --agent-name is "
-            "omitted it is the run's attribution verbatim, so a run backing verifier "
-            "evidence carries the dispatch id (same rule as kali --agent-id)."
-        ),
-    )
+    add_agent_id_argument(p)
     p.add_argument(
         "--scope-host",
         dest="scope_host",
@@ -265,7 +255,6 @@ def _merge_from_json(args: argparse.Namespace, doc: dict) -> None:
         "technique": "technique",
         "phase": "phase",
         "target_host": "target_host",
-        "agent_name": "agent_name",
         "agent_id": "agent_id",
         "scope_host": "scope_host",
         "cwd": "cwd",
@@ -278,6 +267,12 @@ def _merge_from_json(args: argparse.Namespace, doc: dict) -> None:
         "identity": "identity",
         "identity_scope": "identity_scope",
     }
+    if doc.get("agent_name") is not None:
+        raise AssessError(
+            "--from-json: agent_name is not an attribution field; set agent_id to "
+            "your dispatch agent_id (omitted, attribution is $AGENT_NAME, "
+            "$VIGIL_AGENT_NAME, then operator)"
+        )
     for json_key, attr in field_map.items():
         if json_key in doc and doc[json_key] is not None:
             setattr(args, attr, doc[json_key])
@@ -350,20 +345,6 @@ def _resolve_finding_id(client: AssessmentClient, ref: str) -> int:
     if not isinstance(row, dict) or not row.get("id"):
         raise AssessError(f"finding {ref!r} not found")
     return int(row["id"])
-
-
-def _resolve_agent_name(args: argparse.Namespace) -> str:
-    for value in (
-        getattr(args, "agent_name", None),
-        getattr(args, "agent_id", None),
-        os.environ.get("VIGIL_AGENT_NAME"),
-        os.environ.get("AGENT_NAME"),
-        "operator",
-    ):
-        text = str(value or "").strip()
-        if text:
-            return text
-    return "operator"
 
 
 def _bounded_text(value: Any, limit: int = _OUTPUT_PREVIEW_BYTES) -> str:
@@ -992,7 +973,7 @@ def run(args) -> None:
             "argv": argv,
             "tool_name": args.tool.strip(),
             "route": "host_exec",
-            "agent_name": _resolve_agent_name(args),
+            "agent_name": _resolve_agent_name(getattr(args, "agent_id", None)),
             "phase": args.phase.strip(),
             "return_code": None,
             "timed_out": False,
@@ -1080,7 +1061,7 @@ def run(args) -> None:
         "argv": argv,
         "tool_name": args.tool.strip(),
         "route": "host_exec",
-        "agent_name": _resolve_agent_name(args),
+        "agent_name": _resolve_agent_name(getattr(args, "agent_id", None)),
         "phase": args.phase.strip(),
         "return_code": None,
         "timed_out": False,

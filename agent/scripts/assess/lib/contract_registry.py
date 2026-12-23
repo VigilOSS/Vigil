@@ -630,13 +630,13 @@ KALI_VERBS: tuple[str, ...] = KALI_TARGET_VERBS + KALI_MAINT_VERBS
 
 
 # The synchronous verbs' notes a `kali job start` does not share: it has no
-# --agent-id, --force or --extra-args, its --timeout is optional, and it exits as
-# soon as the job is spawned (`kali job status` reports the run).
+# --force or --extra-args, its --timeout is optional, and it exits as soon as
+# the job is spawned (`kali job status` reports the run).
 _KALI_REQUIRED_FLAGS_NOTE = (
     "Every target-facing kali verb requires --technique, --intent, --probe-kind, --phase, and --timeout. The CLI rejects a call missing any of these before it reaches the backend."
 )
 _KALI_ATTRIBUTION_NOTE = (
-    "The run's attribution (its agent_name) resolves from --agent-name, then --agent-id, then $AGENT_NAME, $VIGIL_AGENT_NAME, then `operator`. A dispatched specialist passes --agent-id <your dispatch agent_id> from its Runtime Identity block and no --agent-name, so the run is attributed to the dispatch itself; a command run that backs verifier evidence (`proof-receipt create --kind command`) must carry the verifier's dispatch id, because a role or operator label is not dispatch identity."
+    "The run's attribution (its agent_name) resolves from --agent-id, then $AGENT_NAME, then $VIGIL_AGENT_NAME, then `operator`. A dispatched specialist passes --agent-id <your dispatch agent_id> from its Runtime Identity block, so the run is attributed to the dispatch itself; a command run that backs verifier evidence (a `proof-receipt create` command receipt) must carry the verifier's dispatch id, because a role or operator label is not dispatch identity."
 )
 _KALI_FORCE_NOTE = (
     "--force bypasses the dedup window. Use only when re-running an identical command is intentional."
@@ -677,14 +677,13 @@ _KALI_COMMON_NOTES: tuple[str, ...] = (
 # What `kali job start` takes in their place.
 KALI_JOB_NOTES: tuple[str, ...] = (
     "`kali job start` requires --technique, --intent, --probe-kind and --phase; --timeout is the job's wall-clock budget and defaults to 24 hours, with a stderr WARN, when omitted.",
-    "The job's attribution (its agent_name) resolves from --agent-name, then $AGENT_NAME, then $VIGIL_AGENT_NAME, then `operator`.",
     Scoped("The call exits once the job is spawned and prints its record; `kali job status <job-id>` and `kali job tail <job-id>` report the run, and its command-run row carries the verdict.", "start", "status", "tail"),
     Scoped("`job stop` records `killed` for a job that had not published its exit code when the stop was requested — the tool's own exit code is kept, so a SIGTERM-trapping tool that exits 0 reads `killed` with exit_code 0, never `completed`. A job that finished before the stop keeps `completed`/`failed`. The paired command-run, `job status`/`list` and `sweep-orphans` read the same outcome (the stop request is recorded beside the exit marker as `<uuid>.stop`).", "stop", "status", "list"),
     *(
         note
         for note in _KALI_COMMON_NOTES
         if note not in {
-            _KALI_REQUIRED_FLAGS_NOTE, _KALI_ATTRIBUTION_NOTE, _KALI_FORCE_NOTE,
+            _KALI_REQUIRED_FLAGS_NOTE, _KALI_FORCE_NOTE,
             _KALI_EXTRA_ARGS_NOTE, _KALI_EXIT_CODE_NOTE,
         }
     ),
@@ -712,11 +711,8 @@ KALI_JOB_TIMEOUT_FIELD = (
 )
 
 KALI_AGENT_ID_FIELD = (
-    "--agent-id <your dispatch agent_id>, with no --agent-name: attributes the run to your "
-    "dispatch, which a command run backing verifier evidence requires"
-)
-KALI_JOB_AGENT_FIELD = (
-    "--agent-name <name> (optional; otherwise $AGENT_NAME, $VIGIL_AGENT_NAME, then `operator`)"
+    "--agent-id <your dispatch agent_id>: attributes the run to your dispatch, which a "
+    "command run backing verifier evidence requires"
 )
 
 # The audit flags every target-facing kali verb takes, as the compact view's
@@ -1003,7 +999,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "Set details.chain_required/details.chain_rationale/details.required_followup when the finding is concrete but only becomes exploitation-worthy as part of a larger chain. details.chain_required=true is ENFORCED to carry details.chain_rationale — client-side by the schema and server-side on every write — because a park that names no chain step is a follow-up nobody can action. Specialists own these via finding record/finding update; verification reviews but does not own them.",
             "Write the working finding in readable Markdown while the live session and exact evidence are available: one explicitly numbered details.steps_to_reproduce string, fenced commands/requests/responses, annotated details.evidence, and a Markdown operational replay log in notes. Raw captures belong in an artifact or poc_request/poc_response. The report-writer later edits Summary, Steps, Evidence, Attack Scenario, Impact, and Remediation to submission quality and writes them back; the backend does not invent or rewrite security evidence on persistence.",
             "Include details.repro_runs only when you have real command-run ids from this engagement; copied example ids are refused. Map the ids to the steps they actually exercised.",
-            "Re-recording an existing finding applies the same verdict policy as `finding update` (keep, claim_review or invalidate per changed axis; see `vigil assess contract finding update`), and the response carries verification_effect and changed_axes. A rediscovery that folds into a killed (false_positive) finding keeps it killed.",
+            "Re-recording an existing finding applies the same verdict policy as `finding update` (keep, claim_review or invalidate per changed axis; see `vigil assess contract finding update`), and the response carries verification_effect and changed_axes, which stderr names (`finding record: <slug> verdict effect <effect> (<axes>)`). A rediscovery that folds into a killed (false_positive) finding keeps it killed.",
             "Blocked-attempt convention (schema-validated under details): when a technique is proven-shaped but walled off by missing provisioning, set details.block_reason (short why), details.unblock_requirements {kind, description, requested_from}, and details.attempts_summary (what was already tried). These keys are validated by finding-record.schema.json under details (additionalProperties=false); only `kind` carries a documented vocabulary (account|line|device|credential|access) — that vocabulary is a convention, NOT a JSON-Schema-enforced enum. A blocked finding stays OUT of the report; record the wall with `vigil assess block-technique` and, once a finding/chain satisfies it, connect them from the finding side with `vigil assess finding link <unblocking-finding-slug> --link-kind unblocks --target-kind blocked_technique --target-ref <technique_key>`.",
             "Do not put `link_kind=root_cause` in the `links` array. Record the finding first, then `vigil assess finding link` after verification — root/sibling grouping is an explicit lifecycle action.",
             "evidence_ref should point at ONE existing engagement path — a file OR a directory holding a capture set — which is auto-registered and linked on record. Nothing here BLOCKS the record: a URL ref is rerouted into details.references, and a prose ref, a composite ref that joins several references (\"scans/a.out; scans/b.out\", \"command-runs 56052/56054\"), or a path-shaped ref with nothing on disk is WARNED and still recorded. A ref that is not a single path mints NO artifact row, so report-readiness will flag the finding until real evidence is attached — check-phase-readiness --phase report is the backstop, not record time. Put external URLs in details.references; pass --allow-unindexed-evidence only for a theoretical/code-inferred finding with no file.",
@@ -1371,12 +1367,12 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "--technique",
             "--phase",
             "--finding <slug-or-id> (optional; links the audit row to a finding)",
-            "--agent-id <your dispatch agent_id>, with no --agent-name: attributes the run to your dispatch (required for a run that backs verifier evidence)",
+            "--agent-id <your dispatch agent_id>: attributes the run to your dispatch (required for a run that backs verifier evidence)",
         ),
         helper_defaults=(
             ("--timeout", "600 seconds"),
             ("--audit-source", "header"),
-            ("--agent-name", "--agent-id, then VIGIL_AGENT_NAME, then AGENT_NAME, then operator"),
+            ("--agent-id", "$AGENT_NAME, then $VIGIL_AGENT_NAME, then operator"),
             ("--cwd", "engagement directory"),
         ),
         notes=(
@@ -1413,6 +1409,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "--work-item-ids <id...> (OVERRIDE — narrow the default drain to exactly these ids)",
             "--resolve-surface <id> (OVERRIDE — advance exactly that surface instead of the FK-linked ones)",
             "--no-drain (SUPPRESS the default cascade — leave the buffer and surfaces untouched)",
+            "--agent-id <your dispatch agent_id> (attribution; otherwise $AGENT_NAME, then $VIGIL_AGENT_NAME, then operator)",
         ),
         helper_defaults=(
             ("tool_name", "manual"),
@@ -1839,7 +1836,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
                 fields=(
                     "--run-id <id> --kind <source_observation|command|http_exchange|browser_action|oob_event|artifact>",
                     "evidence: --expected-result / --observed-result / --artifact-id / --source-read-id / --command-run-id / --evidence-sha256",
-                    "--run-id for a terminal `finding verify`: a run that ends completed, under a dispatch separate from the finding author's (a command run passes kali --agent-id, no --agent-name); attribution is fixed once the receipt binds the evidence",
+                    "--run-id for a terminal `finding verify`: a run that ends completed, under a dispatch separate from the finding author's (a command run passes kali --agent-id); attribution is fixed once the receipt binds the evidence",
                     "health: --evidence-health <healthy|missing|stale|tombstoned> (a REQUEST when healthy; see notes) / --tombstone-reason",
                 ),
             ),
@@ -1857,12 +1854,12 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             ),
         ),
         notes=(
-            "Start the owning proof run first. Artifact-backed receipts bind to the backend artifact identity and current SHA-256. Source observations bind to an exact trusted source-read record; HTTP, browser, and OOB observations require a registered artifact. Caller-authored prose alone is not proof.",
+            "Start the owning proof run first. Artifact-backed receipts bind to the backend artifact identity and current SHA-256. A registered directory has no single body to hash, so a receipt on it is refused with 409: register the one file inside it that holds the observation (`vigil assess artifact register <dir>/<file> --agent-id <your dispatch agent_id>`) and bind that artifact id. Source observations bind to an exact trusted source-read record; HTTP, browser, and OOB observations require a registered artifact. Caller-authored prose alone is not proof.",
             "A receipt records only while its run is RUNNING, and the three run states have three different answers — they are not interchangeable, and treating them as one is what makes an operator open a replacement run that cannot record either. QUEUED: a `--purpose scan` run is CREATED queued and records nothing yet, so run `vigil assess proof-run begin <run-id>` and record the receipt against the same run; a replacement would only be queued as well. RUNNING: record now — nothing is owed. TERMINAL (completed, partial, failed, interrupted, canceled): the run is SEALED and never reopens, so open a child with `vigil assess proof-run start <new-run-uuid> --resume-from <run-id>` and record there — the child inherits the parent's sources and source reads, and a receipt in it may cite a source read from anywhere in the lineage. The 409 names which of the three you are in.",
             "Receipt evidence remains exact and immutable. Historical derivative rows expose migration provenance without reintroducing a derivative-creation control.",
             "Command receipts must reference an actual terminal command-run row from the same engagement; free-text command claims are not execution proof.",
             "--evidence-health healthy is a REQUEST, not a stored value: the backend measures the cited command output or artifact snapshot and stores what it found, so the response can legitimately come back missing or stale. The CLI prints that as a WARN, because only a healthy receipt can carry a terminal `finding verify`; re-capture the evidence rather than re-sending the flag. A caller-DECLARED degradation is stored verbatim and must come back unchanged.",
-            "Only receipts from a completed verifier run under a dispatch distinct from the author's can support a terminal finding decision. This checks dispatch separation, not distinct human identity. A command receipt's run must carry the verifier dispatch agent_id as its agent_name: run kali with `--agent-id <your dispatch agent id>` and no `--agent-name`, because a role or operator label is not dispatch identity. A source-read receipt's read must belong to the verifier dispatch. An artifact with a producing command is attributed by that command, so an artifact `--agent-id` cannot override it; only an artifact with no producing command is attributed by its `--agent-id`. A verifier reusing author-produced evidence fails the dispatch-separation check. Attribution is fixed once a receipt binds the evidence, so `proof-receipt create` returns `verifier_attribution_issue` (and warns) while the run is still open when the run's own dispatch could not cite the receipt; re-run the observation under the dispatch instead of sealing the run. Receipt history remains durable when evidence later becomes missing, stale, or tombstoned.",
+            "Only receipts from a completed verifier run under a dispatch distinct from the author's can support a terminal finding decision. This checks dispatch separation, not distinct human identity. A command receipt's run must carry the verifier dispatch agent_id as its agent_name: run kali with `--agent-id <your dispatch agent id>`, because a role or operator label is not dispatch identity. A source-read receipt's read must belong to the verifier dispatch. An artifact receipt is citable only when the artifact's attribution is the verifier dispatch: that attribution is its producing command's agent_name when the artifact names a producing command (`artifact register --command-run-id`), so an artifact `--agent-id` cannot override it, and the artifact's own `--agent-id` only when it names none. A verifier reusing author-produced evidence fails the dispatch-separation check. Attribution is fixed once a receipt binds the evidence, so `proof-receipt create` returns `verifier_attribution_issue` (and warns) while the run is still open when the run's own dispatch could not cite the receipt; re-run the observation under the dispatch instead of sealing the run. `get`, `list` and the run's receipt reads carry the same field, computed by the check `finding verify` applies (null when the dispatch can cite the receipt). Receipt history remains durable when evidence later becomes missing, stale, or tombstoned.",
             "--finding lists the receipts that finding's verification cites and those from runs associated with it; each row's finding_association is verification (cited) or proof_run (associated run, not yet cited).",
             "List reads one bounded page by default and reports an exact or lower-bound total plus a continuation command; --paginate is the explicit all-page opt-in.",
         ),
@@ -2163,6 +2160,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "The patch payload field is `details` on write, and the API returns it back as `details` on GET/list responses. "
             "A top-level `details_json` key in the patch payload is rejected with a 422 (unknown field); "
             "`details_json` is an internal storage column, not a public wire alias.",
+            "Each updated slug prints its verdict effect to stderr (`finding update: <slug> verdict effect <effect> (<axes>)`); the JSON result carries verification_effect, verification_invalidated and changed_axes.",
             *FINDING_CHANGE_EFFECT_NOTES,
             _FINDING_WRITE_ENVELOPE_NOTE,
             _CVSS_SCORE_DERIVATION_NOTE,
@@ -2274,6 +2272,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "So relocate is NOT the way to attach live proof to a source finding: it would destroy that finding's pending_runtime_proof marker and drop it out of `finding list --holding`. Source location stays canonical and live proof attaches as a receipt instead: proof-run, then proof-receipt, then `finding verify --proof-receipt-id`. `vigil assess contract exploit` carries the complete invocation for each step.",
             "The required expected row version makes the relocation a compare-and-swap, so concurrent finding edits fail with a conflict instead of being overwritten.",
             "Moving into file: requires provenance.code_snapshot bound to the current verified repository snapshot. Moving out preserves the old binding under superseded_code_snapshot rather than erasing reviewed-source history.",
+            "The CLI prints the verdict effect to stderr (`finding relocate: <slug> verdict effect <effect> (<axes>)`); the JSON result carries verification_effect, verification_invalidated and changed_axes.",
             *FINDING_CHANGE_EFFECT_NOTES,
         ),
         common_mistakes=(
@@ -3921,7 +3920,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         ),
         author_supplied_fields=(),
         notes=(
-            "Read-only audit search. `--q` is a fuzzy keyword search over command/tool/previews/metadata/finding-aliases; `--sort {relevance|recent|distant}` (distant surfaces coverage-gap candidates); filters include --agent-name / --phase / --tool-name / --tool-bin / --target-host / --technique / --route.",
+            "Read-only audit search. `--q` is a fuzzy keyword search over command/tool/previews/metadata/finding-aliases; `--sort {relevance|recent|distant}` (distant surfaces coverage-gap candidates); filters include --agent-id / --phase / --tool-name / --tool-bin / --target-host / --technique / --route.",
             "`--match-all` requires every --q term to match. The old ambiguous `--all` spelling is removed and returns an error naming `--match-all` and `--paginate`; it is not a silent alias.",
             "`--output-attention` returns only rows whose output cleanup/integrity is pending or warning, whose physical cleanup is deferred, or whose retention is untrusted/integrity_failure. Use `--paginate` to traverse every page from --offset, or --limit / --offset to page manually; stderr reports the exact or lower-bound total and continuation.",
             "Drill into a single row with `vigil assess command-run get <id>`.",
@@ -4324,13 +4323,14 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         schema_name="scope.json exploit_review_state + approved_targets (guarded write)",
         preferred_invocations=(
             "vigil assess exploit review",
+            "vigil assess exploit review --json",
             "vigil assess exploit approve all",
             "vigil assess exploit approve selected <slug> [<slug> ...]",
             "vigil assess exploit approve defer",
         ),
         author_supplied_fields=(),
         variants=(
-            ContractVariant("review"),
+            ContractVariant("review", fields=("--json (optional)",)),
             ContractVariant(
                 "approve",
                 fields=(
@@ -4340,7 +4340,8 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             ),
         ),
         notes=(
-            "`review` is READ-ONLY — it prints current_phase, exploit_policy, review_state, the backend exploit candidates, and a second `Runtime proof owed` section. `approve` is the WRITE: it updates scope.json's exploit review state.",
+            "`review` is READ-ONLY — it prints current_phase, exploit_policy, review_state, approved_targets, the backend exploit candidates, and a second `Runtime proof owed` section. `approve` is the WRITE: it updates scope.json's exploit review state.",
+            Scoped("`approved_targets` is resolved exactly as `check-phase-readiness --phase exploit` gates on it: the approved slugs, `*` for every current candidate (full_send or `approve all`), or `none (<reason>)` when the gate is closed, naming the phase, review state or stale slug that closes it. `--json` prints one object with current_phase, exploit_policy, review_state, approved_targets, approval_blocker (the reason, or null), candidate_rule, candidates, and runtime_proof_owed {rule, items, total, total_at_least, has_more, continuation_command}.", "review"),
             "A candidate's verdict cell can read `confirmed [OPERATOR-ATTESTED]`: that verdict was recorded on the operator's own out-of-snapshot evidence and the row holds NO proof receipt. `candidate_reason` reads `verified_<severity>` for every candidate either way, so the marker is the only thing that separates the two, and it rides INSIDE the verdict cell rather than adding a seventh field. A line beside `location:` carries the citation and the operator's own reason — `operator_authority: intel note 7 — no proof receipt; <reason>` — and `vigil assess intel get note 7` opens the row it cites. This is the queue live exploitation gets authorized off, so approve such a row only after reading what the attestation rests on; `vigil assess contract finding verify` owns how one is recorded (ADR 0043).",
             Scoped("`Runtime proof owed` is the COMPLEMENT of the candidate list, not more of it: findings at verification_status=pending_runtime_proof that are not merged, whose source evidence was accepted while runtime proof is still owed. The backend candidate predicate excludes that status deliberately — proof owed is not proof — so these rows are not approvable here and `approve selected` refuses them. The full listing is `vigil assess proof-work list`; `--holding` is broader (it also sweeps blocked rows and theoretical evidence at any status).", "review", "approve"),
             "Use `vigil assess contract proof-work` for owed proof: prepare its objective and explicit code/web route, claim ownership atomically, then launch the fresh specialist from the current operator. The claim creates the normal dispatch row. Proof-work has its own approval path; do not widen the verified exploit-candidate predicate to make pending rows approvable here.",

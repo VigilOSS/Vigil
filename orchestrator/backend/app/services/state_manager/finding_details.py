@@ -16,6 +16,11 @@ from typing import Any
 
 from fastapi import HTTPException, status
 
+# A blocked verdict's ``details.block_reason`` names what the attempt waits on
+# in one line; the full account belongs in the transition reason. The schema
+# below carries the cap, so every write that authors the key meets it.
+BLOCK_REASON_MAX_CHARS = 500
+
 FINDING_DETAIL_CORE_PROPERTIES: dict[str, dict[str, Any]] = {
     "discovered_by": {
         "type": "string",
@@ -312,7 +317,8 @@ FINDING_DETAIL_CORE_PROPERTIES: dict[str, dict[str, Any]] = {
     },
     "block_reason": {
         "type": "string",
-        "description": "Why the finding cannot be advanced right now — a provisioning/access wall blocking the next proof step (as opposed to an ROE policy wall or a missing-bug chain park). Surfaced in the resume-brief Attempts ledger.",
+        "maxLength": BLOCK_REASON_MAX_CHARS,
+        "description": f"Why the finding cannot be advanced right now, in one line of at most {BLOCK_REASON_MAX_CHARS} characters — a provisioning/access wall blocking the next proof step (as opposed to an ROE policy wall or a missing-bug chain park); the full account belongs in the transition reason. Surfaced in the resume-brief Attempts ledger.",
     },
     "unblock_requirements": {
         "type": "object",

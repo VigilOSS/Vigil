@@ -182,7 +182,7 @@ def _attach_claim_prompt(payload, work, args, cfg, client) -> None:
                   f"proof_work_id: {work['id']}\nfinding_slug: {work['finding_slug']}\n"
                   f"target_hosts: {', '.join(work['target_hosts']) or 'none — local execution only'}\n"
                   + _next_test_lines(work.get('next_test')) +
-                  f"proof command attribution: pass `--agent-name {payload['agent_id']}` on every audited run used by a proof receipt; use this dispatch agent_id, not the role name.\n"
+                  f"proof command attribution: pass `--agent-id {payload['agent_id']}` on every audited run used by a proof receipt; use this dispatch agent_id, not the role name.\n"
                   'Read `vigil assess proof-work get ' + str(work['id']) +
                   '` before execution; use only its current authorized route and targets. '
                   'The operator records human approval per work item and preparation; proceed when current approval permits. '

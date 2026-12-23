@@ -606,3 +606,37 @@ def test_record_probe_evidence_ref_check_survives_unresolvable_config(
 
     assert "is not a single engagement-local path" in capsys.readouterr().err
     assert len(fake.posts) == 1
+
+
+# -- attribution -----------------------------------------------------------------
+
+_ANCHOR = [
+    "record-probe", "--result-status", "no-signal", "--attack-family", "idor",
+    "--target-host", "app.example.com", "--input-slot", "path:id", "--auth-context", "member",
+]
+
+
+@pytest.mark.parametrize(
+    ("flags", "env", "expected"),
+    [
+        (["--agent-id", "va-7f3"], {"AGENT_NAME": "stale-role"}, "va-7f3"),
+        ([], {"AGENT_NAME": "sa-acme-1"}, "sa-acme-1"),
+        ([], {"VIGIL_AGENT_NAME": "sa-acme-2"}, "sa-acme-2"),
+        ([], {}, "operator"),
+    ],
+)
+def test_record_probe_attributes_through_the_shared_resolver(
+    tmp_path, monkeypatch, capsys, flags, env, expected
+):
+    """--agent-id, then the inherited env carriers, then operator — as kali exec does."""
+    for name in ("AGENT_NAME", "VIGIL_AGENT_NAME"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    fake = _FakeClient()
+    _install(monkeypatch, tmp_path, fake)
+
+    record_probe.run(_parse([*_ANCHOR, *flags], str(tmp_path)))
+    capsys.readouterr()
+
+    assert fake.posts[0][1]["agent_name"] == expected

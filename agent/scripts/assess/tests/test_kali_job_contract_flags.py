@@ -1,8 +1,8 @@
 """`contract kali job start` names only flags `kali job start` accepts.
 
 The job verb shares the kali audit flags, but it is its own parser: it has no
-`--force`, `--extra-args` or `--agent-id`, and a contract that inherited the
-synchronous verbs' notes sent the operator to flags argparse refuses.
+`--force` or `--extra-args`, and a contract that inherited the synchronous
+verbs' notes sent the operator to flags argparse refuses.
 """
 from __future__ import annotations
 

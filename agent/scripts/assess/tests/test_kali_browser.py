@@ -87,7 +87,6 @@ def _browser_args(**overrides) -> SimpleNamespace:
         destructive=False,
         timeout=120,
         force=False,
-        kali_agent_name=None,
         kali_agent_id=None,
         identity=None,
         identity_scope="",

@@ -54,8 +54,6 @@ from .contract_registry import (
     FRAMEWORK_REGISTRATION_KINDS as FRAMEWORK_REGISTRATION_KINDS,
     KALI_AUDIT_FIELDS as KALI_AUDIT_FIELDS,
     KALI_BLOCKING_TIMEOUT_FIELD,
-    KALI_AGENT_ID_FIELD,
-    KALI_JOB_AGENT_FIELD,
     KALI_JOB_NOTES,
     KALI_JOB_TIMEOUT_FIELD,
     KALI_MAINT_VERBS as KALI_MAINT_VERBS,
@@ -1976,7 +1974,6 @@ def _kali_verb_contract(verb: str) -> CommandContract | None:
                     fields=tuple(
                         {
                             KALI_BLOCKING_TIMEOUT_FIELD: KALI_JOB_TIMEOUT_FIELD,
-                            KALI_AGENT_ID_FIELD: KALI_JOB_AGENT_FIELD,
                         }.get(entry, entry)
                         for entry in KALI_AUDIT_FIELDS
                     )

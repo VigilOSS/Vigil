@@ -10,6 +10,7 @@ makes it onto the wire at all.
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import ipaddress
 import os
@@ -34,6 +35,7 @@ from .client import (
 from .phases import AUDIT_PHASE_TAGS, code_audit_tag
 from .scope import execution_policy_notes
 from .config import Config
+from .list_output import RemovedOptionAction
 from .kali_output import (
     _CURL_NON_ARM_URL_FLAGS,
     _utcnow_iso,
@@ -612,27 +614,23 @@ def _validate_inputs(
 
 
 def _resolve_agent_name(
-    explicit: str | None,
+    agent_id: str | None,
     *,
-    agent_id: str | None = None,
     phase: str | None = None,
     warn: bool = False,
 ) -> str:
-    """Resolve the kali audit attribution with a deterministic carrier.
+    """Resolve an audited write's attribution with a deterministic carrier.
 
-    Precedence (CR-35):
-        explicit ``--agent-name`` > ``--agent-id`` > $AGENT_NAME >
-        $VIGIL_AGENT_NAME > "operator".
+    Precedence: ``--agent-id`` > $AGENT_NAME > $VIGIL_AGENT_NAME > "operator".
+    One resolver for every verb that takes ``--agent-id`` as its attribution
+    (the kali verbs, ``kali job start``, ``host-exec``, ``record-probe``).
 
-    The ``--agent-id`` companion is a deterministic carrier for the common
-    case where a specialist knows its dispatch id (from its Runtime Identity
-    block) but not its role string: the dispatch id (e.g. ``va-7f3``) is
-    itself a non-"operator" attribution that ties the row to a specific
-    dispatch, so it is used verbatim WITHOUT a backend lookup (no hot-path
-    GET, no auto-inference of the in-progress dispatch — parallel lanes make
-    that ambiguous). Env is an unreliable carrier because subagent shells do
-    not inherit AGENT_NAME and Bash env does not persist across calls, so the
-    explicit flags are the real fix.
+    The dispatch id (e.g. ``va-7f3``) from the Runtime Identity block is used
+    verbatim WITHOUT a backend lookup (no hot-path GET, no auto-inference of the
+    in-progress dispatch — parallel lanes make that ambiguous). Env is an
+    unreliable carrier because subagent shells do not inherit AGENT_NAME and
+    Bash env does not persist across calls, so the explicit flag is the real fix;
+    env is how an audited run hands its attribution to a helper it starts.
 
     The "operator" default lets the operator run mechanical pipeline checks
     (tier-pick smoke, runtime health, credential validation) without
@@ -643,27 +641,60 @@ def _resolve_agent_name(
     "operator" default in a specialist-only phase — see
     :data:`_SPECIALIST_ONLY_PHASES` for which phases and why.
     """
+    explicit = str(agent_id or "").strip()
     if explicit:
         return explicit
-    if agent_id:
-        return agent_id
     env_value = next(
-        (os.environ[name] for name in ATTRIBUTION_ENV_NAMES if os.environ.get(name)), ""
+        (
+            os.environ[name].strip()
+            for name in ATTRIBUTION_ENV_NAMES
+            if os.environ.get(name, "").strip()
+        ),
+        "",
     )
     if env_value:
         return env_value
     if warn and (phase or "").strip().lower() in _SPECIALIST_ONLY_PHASES:
         print(
             f"warning: kali run in --phase '{phase}' resolved to agent_name='operator' "
-            "(no --agent-name/--agent-id and no AGENT_NAME env). If you are a specialist, "
-            "pass --agent-id <your dispatch agent_id> (no --agent-name) so the run is attributed "
+            "(no --agent-id and no AGENT_NAME env). If you are a specialist, "
+            "pass --agent-id <your dispatch agent_id> so the run is attributed "
             "to your dispatch, not the operator.",
             file=sys.stderr,
         )
     return "operator"
 
 
-# The env carriers ``_resolve_agent_name`` (and host-exec's own resolver) read.
+AGENT_ID_HELP = (
+    "Dispatch agent_id (e.g. va-7f3) from your Runtime Identity block: the "
+    "attribution this write records, used verbatim. Omitted, it is $AGENT_NAME, "
+    "then $VIGIL_AGENT_NAME, then 'operator'. A run backing verifier evidence "
+    "must carry the verifier's dispatch id."
+)
+
+
+def add_agent_id_argument(parser, *, dest: str = "agent_id", help: str = AGENT_ID_HELP) -> None:
+    """Register ``--agent-id``, the one attribution flag of every audited write verb.
+
+    ``--agent-name`` is recognized only to say which flag carries attribution,
+    so a stale invocation is refused with the fix instead of a bare
+    ``unrecognized arguments``.
+    """
+    parser.add_argument("--agent-id", dest=dest, default=None, help=help)
+    parser.add_argument(
+        "--agent-name",
+        action=RemovedOptionAction,
+        nargs="?",
+        const=(
+            "--agent-name is not an attribution flag; pass --agent-id <your dispatch "
+            "agent_id> (omitted, attribution is $AGENT_NAME, $VIGIL_AGENT_NAME, then "
+            "operator)"
+        ),
+        help=argparse.SUPPRESS,
+    )
+
+
+# The env carriers ``_resolve_agent_name`` reads, in precedence order.
 ATTRIBUTION_ENV_NAMES: tuple[str, ...] = ("AGENT_NAME", "VIGIL_AGENT_NAME")
 
 
@@ -673,8 +704,7 @@ def attribution_env_pairs(agent_name: str) -> list[tuple[str, str]]:
     A helper script an audited run executes may itself call ``vigil assess
     kali exec`` or ``host-exec`` without ``--agent-id``; with these exported it
     resolves to the same agent instead of falling through to ``operator``.
-    Every carrier is set, because the resolvers read them in different orders
-    and a stale value in the lower-precedence one must not win.
+    Every carrier is set, so a stale value already in either one cannot win.
     """
     return [(name, agent_name) for name in ATTRIBUTION_ENV_NAMES]
 

@@ -18,7 +18,7 @@ When a prior run genuinely answers your current question, cite its id ("reused c
 
 ```bash
 vigil assess command-run list --q "nmap 10.0.0.1" --show-matches     # broad, cross-agent, cross-phase
-vigil assess command-run list --agent-name recon-specialist --phase recon
+vigil assess command-run list --agent-id <dispatch agent_id> --phase recon
 vigil assess command-run list --tool-bin sqlmap --success           # argv[0] binary, even inside a generic exec wrapper
 vigil assess command-run list --target-host app.example.com         # parsed target for httpx / nuclei / katana / ffuf / sqlmap / wafw00f rows, list files included
 vigil assess command-run list --timed-out                           # coverage likely incomplete

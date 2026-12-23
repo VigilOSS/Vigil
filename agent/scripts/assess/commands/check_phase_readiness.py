@@ -63,7 +63,7 @@ from assess.lib import coverage_checks as cc
 from assess.lib.client import AssessError, AssessmentClient
 from assess.lib.code_record_input import fail
 from assess.lib.config import load_config
-from assess.lib.exploit_targets import resolve_approved_target_slugs
+from assess.lib.exploit_targets import exploit_projection
 from assess.lib.phases import (
     CODE_PHASES,
     PHASE_INPUT_ALIASES,
@@ -357,7 +357,9 @@ def run(args: argparse.Namespace) -> None:
                 exit_nonzero = True
 
         if phase == "exploit":
-            exploit_proj, exploit_lines, exploit_err = _exploit_projection(cfg)
+            exploit_proj, exploit_lines, exploit_err = exploit_projection(
+                cfg, load_scope(cfg.engagement_dir)
+            )
             projection["exploit_policy"] = exploit_proj.get("exploit_policy")
             projection["approved_targets"] = exploit_proj.get("approved_targets")
             text_lines.extend(exploit_lines)
@@ -616,39 +618,6 @@ def _run_redispatch(
         max_recommendations=int(args.max_recommendations),
         deny_entries=cc.out_of_scope_entries(load_scope(cfg.engagement_dir)),
     )
-
-
-def _exploit_projection(cfg) -> tuple[dict[str, Any], list[str], bool]:
-    """Resolve the exploit projection from scope.json (old check-exploit-gate).
-
-    Preserves the machine-readable projection AND the same text tokens
-    specialists key off:
-      * ``exploit_policy == "full_send"`` → prints ``full_send``;
-      * a selected/approved policy → prints the comma-list of approved slugs,
-        or ``*`` when none are explicitly recorded.
-    Returns ``(projection, text_lines, error)`` where ``projection`` is
-    ``{"exploit_policy": ..., "approved_targets": [...] | "*"}``.
-    """
-    scope = load_scope(cfg.engagement_dir)
-    policy = str(scope.get("exploit_policy") or "pause")
-    lines: list[str] = []
-
-    try:
-        approved_targets = resolve_approved_target_slugs(cfg, scope)
-    except SystemExit as exc:
-        lines.append(str(exc))
-        return ({"exploit_policy": policy, "approved_targets": []}, lines, True)
-
-    if policy == "full_send":
-        lines.append("full_send")
-        return ({"exploit_policy": policy, "approved_targets": "*"}, lines, False)
-
-    if approved_targets:
-        lines.append(",".join(approved_targets))
-        return ({"exploit_policy": policy, "approved_targets": approved_targets}, lines, False)
-
-    lines.append("*")
-    return ({"exploit_policy": policy, "approved_targets": "*"}, lines, False)
 
 
 def _depth_unsatisfied(ledger: Any) -> bool:

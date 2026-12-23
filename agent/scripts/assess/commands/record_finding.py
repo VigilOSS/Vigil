@@ -14,6 +14,7 @@ from assess.lib.client import (
     AssessError,
     AssessmentClient,
     require_finding_write_response,
+    verdict_effect_line,
 )
 from assess.lib.code_record_input import fail
 from assess.lib.code_snapshot_binding import fill_binding
@@ -922,6 +923,9 @@ def run(args) -> None:
         print_write_envelope_notes(
             "finding record", response, quiet=getattr(args, "quiet", False)
         )
+        effect = verdict_effect_line("finding record", finding_slug, response)
+        if effect:
+            print(effect, file=sys.stderr)
 
     # Emit event (outside lock)
     with AssessmentClient(cfg.base_url, cfg.engagement_key) as client:

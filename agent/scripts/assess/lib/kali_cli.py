@@ -2,7 +2,7 @@
 
 These helpers are pure CLI-glue: register the audit/lifecycle flags
 (``--technique``, ``--intent``, ``--probe-kind``, ``--phase``, ``--timeout``,
-``--destructive``, ``--force``, ``--agent-name``, ``--container-name``) +
+``--destructive``, ``--force``, ``--agent-id``, ``--container-name``) +
 the optional ``--extra-args`` passthrough, parse them off an argparse
 Namespace into a kwargs dict suitable for ``kali_exec(**kwargs)``, and
 emit the final ``KaliResult`` as a single JSON object on stdout. Lives
@@ -28,6 +28,7 @@ from .kali_audit import (
     _INTENT_MAX_LEN,
     _enum_reject_message,
     _resolve_agent_name,
+    add_agent_id_argument,
 )
 from .kali_output import KaliResult, kali_exit_code
 
@@ -154,27 +155,7 @@ def add_required_kali_flags(parser) -> None:
             "backend to skip the supersede-link record on the new row."
         ),
     )
-    parser.add_argument(
-        "--agent-name",
-        dest="kali_agent_name",
-        default=None,
-        help=(
-            "Audit attribution override. Defaults to --agent-id / $AGENT_NAME / "
-            "$VIGIL_AGENT_NAME / 'operator'; a dispatched specialist passes --agent-id "
-            "instead, because a run backing verifier evidence must carry the dispatch id."
-        ),
-    )
-    parser.add_argument(
-        "--agent-id",
-        dest="kali_agent_id",
-        default=None,
-        help=(
-            "Dispatch agent_id (e.g. va-7f3) from your Runtime Identity block. "
-            "Companion to --agent-name: when --agent-name is omitted, the agent_id "
-            "is used verbatim as the deterministic audit attribution (no backend "
-            "lookup) so the run is tied to your dispatch instead of 'operator'."
-        ),
-    )
+    add_agent_id_argument(parser, dest="kali_agent_id")
     parser.add_argument(
         "--identity",
         dest="identity",
@@ -321,13 +302,12 @@ def kali_args_to_kwargs(args) -> dict[str, Any]:
     """
     explicit_dir = getattr(args, "engagement_dir", None)
     # Resolve the audit attribution here (where --phase is in scope) so the
-    # CR-35 deterministic carrier (--agent-name > --agent-id > env > operator)
-    # and the specialist-phase WARN run exactly once per CLI invocation. The
-    # resolved value is passed to kali_exec as `agent_name`; kali_exec re-runs
-    # the resolver, but on a now-explicit value that is a no-op passthrough.
+    # deterministic carrier (--agent-id > env > operator) and the
+    # specialist-phase WARN run exactly once per CLI invocation. The resolved
+    # value is passed to kali_exec as `agent_name`; kali_exec re-runs the
+    # resolver, but on a now-explicit value that is a no-op passthrough.
     resolved_agent_name = _resolve_agent_name(
-        getattr(args, "kali_agent_name", None),
-        agent_id=getattr(args, "kali_agent_id", None),
+        getattr(args, "kali_agent_id", None),
         phase=getattr(args, "phase", None),
         warn=True,
     )

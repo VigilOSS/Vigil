@@ -6,7 +6,11 @@ import json
 import sys
 from urllib.parse import quote
 
-from assess.lib.client import AssessmentClient, require_finding_write_response
+from assess.lib.client import (
+    AssessmentClient,
+    require_finding_write_response,
+    verdict_effect_line,
+)
 from assess.lib.config import load_config
 from assess.lib.contracts import render_contract_epilog
 from assess.lib.json_inputs import parse_optional_inline_json
@@ -101,4 +105,7 @@ def run(args) -> None:
             finding_slug=finding_slug,
             operation="finding relocate",
         )
+    effect = verdict_effect_line("finding relocate", finding_slug, response)
+    if effect:
+        print(effect, file=sys.stderr)
     print(json.dumps(response, indent=2, ensure_ascii=False))

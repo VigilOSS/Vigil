@@ -6,7 +6,11 @@ import json
 import sys
 from pathlib import Path
 
-from assess.lib.client import AssessmentClient, require_finding_write_response
+from assess.lib.client import (
+    AssessmentClient,
+    require_finding_write_response,
+    verdict_effect_line,
+)
 from assess.lib.code_record_input import fail
 from assess.lib.config import input_path, load_config
 from assess.lib.contract_registry import FINDING_CHANGE_EFFECTS
@@ -747,6 +751,9 @@ def run(args) -> None:
                 )
                 results.append(result)
                 print_write_envelope_notes(f"finding update: {slug}", result)
+                effect = verdict_effect_line("finding update", slug, result)
+                if effect:
+                    print(effect, file=sys.stderr)
             except Exception as exc:  # noqa: BLE001 - one bad slug must not drop the rest
                 failed += 1
                 print(f"finding update: {slug} failed: {exc}", file=sys.stderr)

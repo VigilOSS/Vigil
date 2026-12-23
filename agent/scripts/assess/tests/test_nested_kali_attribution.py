@@ -46,7 +46,7 @@ class _Client:
         return response
 
 
-def _run_host_exec(monkeypatch, tmp_path: Path, *, agent_name: str | None, command: list[str]):
+def _run_host_exec(monkeypatch, tmp_path: Path, *, agent_id: str | None, command: list[str]):
     (tmp_path / "scope.json").write_text(json.dumps({"hosts": ["app.example.com"]}))
     client = _Client()
     monkeypatch.setattr(host_exec, "AssessmentClient", lambda *a, **k: client)
@@ -70,7 +70,7 @@ def _run_host_exec(monkeypatch, tmp_path: Path, *, agent_name: str | None, comma
     args = SimpleNamespace(
         engagement_dir=str(tmp_path), from_json=None, technique="RECON", phase="recon",
         target_host="", scope_host="", cwd=str(tmp_path), timeout=30, audit_source="argv",
-        allow_destructive=False, agent_name=agent_name, require_audit=False, finding=None,
+        allow_destructive=False, agent_id=agent_id, require_audit=False, finding=None,
         identity=None, identity_scope="", command=command, tool=command[0],
         intent="engagement login helper",
     )
@@ -85,7 +85,7 @@ def test_host_exec_hands_its_attribution_to_the_child(monkeypatch, tmp_path):
     monkeypatch.setenv("VIGIL_AGENT_NAME", "stale-role")
 
     client, seen = _run_host_exec(
-        monkeypatch, tmp_path, agent_name="sa-acme-1114w", command=["bash", "tools/login.sh"]
+        monkeypatch, tmp_path, agent_id="sa-acme-1114w", command=["bash", "tools/login.sh"]
     )
 
     exported = dict(seen["env_pairs"])
@@ -100,7 +100,7 @@ def test_a_nested_kali_exec_resolves_to_the_inherited_agent(monkeypatch):
 
     assert _resolve_agent_name(None) == "sa-acme-1114w"
     # An explicit flag on the nested call still wins.
-    assert _resolve_agent_name(None, agent_id="va-7f3") == "va-7f3"
+    assert _resolve_agent_name("va-7f3") == "va-7f3"
 
 
 def test_host_exec_records_a_script_run_as_unknown_target_traffic(monkeypatch, tmp_path):
@@ -108,7 +108,7 @@ def test_host_exec_records_a_script_run_as_unknown_target_traffic(monkeypatch, t
     monkeypatch.delenv("VIGIL_AGENT_NAME", raising=False)
 
     client, _seen = _run_host_exec(
-        monkeypatch, tmp_path, agent_name=None, command=["python3", "tools/login.py"]
+        monkeypatch, tmp_path, agent_id=None, command=["python3", "tools/login.py"]
     )
 
     notes = json.loads(client.posts[0][1]["notes"])

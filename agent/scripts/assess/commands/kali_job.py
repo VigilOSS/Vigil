@@ -36,7 +36,11 @@ from assess.lib.kali import (
     resolve_identity_env,
     _required_headers,
 )
-from assess.lib.kali_audit import _enum_reject_message, _extract_target_anchor
+from assess.lib.kali_audit import (
+    _enum_reject_message,
+    _extract_target_anchor,
+    add_agent_id_argument,
+)
 from assess.lib.kali_jobs import (
     job_list,
     job_status,
@@ -99,7 +103,7 @@ def register(subparsers) -> None:
         ),
     )
     start.add_argument("--destructive", action="store_true")
-    start.add_argument("--agent-name", dest="agent_name", required=False, default=None)
+    add_agent_id_argument(start)
     start.add_argument(
         "--identity",
         default=None,
@@ -238,7 +242,7 @@ def _run_start(args) -> None:
         timeout_value = _DEFAULT_JOB_TIMEOUT_SECONDS
     elif timeout_value <= 0:
         raise AssessError("--timeout must be > 0")
-    resolved_agent = _resolve_agent_name(args.agent_name)
+    resolved_agent = _resolve_agent_name(args.agent_id)
     cfg = _load_job_config(args)
     explicit_dir = getattr(args, "engagement_dir", None)
     engagement_dir = Path(explicit_dir).expanduser().resolve() if explicit_dir else Path(cfg.engagement_dir).resolve()

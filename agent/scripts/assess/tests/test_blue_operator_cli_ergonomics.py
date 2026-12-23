@@ -17,6 +17,7 @@ from _fake_client import StubClient
 
 from assess.commands import agent, artifact, host_exec, log_entry
 from assess.lib import scope as scope_lib
+from assess.lib.client import AssessError
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 AGENT_ROOT = REPO_ROOT / "agent"
@@ -192,17 +193,15 @@ def _host_exec_args(*flags: str) -> argparse.Namespace:
                               "--phase", "investigate", *flags, "--", "dig", "example.com"])
 
 
-@pytest.mark.parametrize(
-    ("flags", "expected"),
-    [
-        (("--agent-id", "acme-ver-a"), "acme-ver-a"),
-        (("--agent-name", "named", "--agent-id", "acme-ver-a"), "named"),
-    ],
-)
-def test_host_exec_attributes_the_run_to_the_dispatch_agent_id(monkeypatch, flags, expected) -> None:
-    monkeypatch.delenv("VIGIL_AGENT_NAME", raising=False)
-    monkeypatch.delenv("AGENT_NAME", raising=False)
-    assert host_exec._resolve_agent_name(_host_exec_args(*flags)) == expected
+def test_host_exec_attributes_the_run_to_the_dispatch_agent_id(monkeypatch) -> None:
+    monkeypatch.setenv("AGENT_NAME", "stale-role")
+    args = _host_exec_args("--agent-id", "acme-ver-a")
+    assert host_exec._resolve_agent_name(args.agent_id) == "acme-ver-a"
+
+
+def test_host_exec_from_json_refuses_an_attribution_it_would_drop() -> None:
+    with pytest.raises(AssessError, match="set agent_id"):
+        host_exec._merge_from_json(_host_exec_args(), {"agent_name": "acme-ver-a"})
 
 
 def test_host_exec_from_json_accepts_agent_id(monkeypatch) -> None:
@@ -210,7 +209,7 @@ def test_host_exec_from_json_accepts_agent_id(monkeypatch) -> None:
     monkeypatch.delenv("AGENT_NAME", raising=False)
     args = _host_exec_args()
     host_exec._merge_from_json(args, {"agent_id": "acme-ver-a"})
-    assert host_exec._resolve_agent_name(args) == "acme-ver-a"
+    assert host_exec._resolve_agent_name(args.agent_id) == "acme-ver-a"
 
 
 # ── host-exec gate: blue third-party enrichment ────────────────────────────

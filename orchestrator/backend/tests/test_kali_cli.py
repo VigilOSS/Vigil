@@ -2801,7 +2801,7 @@ def test_kali_job_start_validates_audit_metadata_and_resolves_agent(
     contract the typed verbs do (technique against TECHNIQUE_ENUM, intent
     length, probe-kind in PROBE_KIND_ENUM, phase in ALLOWED_PHASES, timeout
     optional but warned), and it must resolve agent name from $AGENT_NAME
-    when --agent-name is omitted."""
+    when --agent-id is omitted."""
     cli = _import("assess.cli")
     _import("assess.lib.kali_jobs")
     monkeypatch.setenv("AGENT_NAME", "vulnerability-analyst")
@@ -2853,6 +2853,35 @@ def test_kali_job_start_validates_audit_metadata_and_resolves_agent(
     assert captured["kwargs"]["engagement_dir"] == fake_engagement.resolve()
 
 
+def test_kali_job_start_attributes_the_job_to_the_dispatch_agent_id(
+    monkeypatch, fake_engagement
+):
+    """`kali job start` takes the same --agent-id the synchronous kali verbs do."""
+    cli = _import("assess.cli")
+    _import("assess.lib.kali_jobs")
+    monkeypatch.setenv("AGENT_NAME", "vulnerability-analyst")
+    captured: dict = {}
+
+    def fake_start_job(cmd, *, audit_meta, **kwargs):
+        captured["audit_meta"] = dict(audit_meta)
+        return {"id": 7, "status": "running", "dtach_socket_path": "/tmp/x.sock"}
+
+    mod = _import("assess.commands.kali_job")
+    monkeypatch.setattr(mod, "start_job", fake_start_job)
+
+    cli.main(
+        [
+            "--engagement-dir", str(fake_engagement),
+            "kali", "job", "start",
+            "--technique", "RECON", "--intent", "long sweep",
+            "--probe-kind", "fingerprint", "--phase", "recon", "--timeout", "1200",
+            "--agent-id", "va-7f3",
+            "--", "nuclei", "-l", "hosts.txt",
+        ]
+    )
+    assert captured["audit_meta"]["agent_name"] == "va-7f3"
+
+
 def test_kali_job_start_uses_shared_identity_header_and_oob_preparation(
     monkeypatch, fake_engagement
 ):
@@ -2899,7 +2928,7 @@ def test_kali_job_start_uses_shared_identity_header_and_oob_preparation(
         phase="recon",
         timeout=60,
         destructive=False,
-        agent_name="recon-specialist",
+        agent_id="recon-specialist",
         target_host="example.com",
         engagement_dir=str(fake_engagement),
         command=["nuclei", "-u", "https://example.com"],
@@ -2962,7 +2991,7 @@ def test_kali_job_start_applies_scope_policy_before_spawning(monkeypatch, fake_e
         phase="recon",
         timeout=60,
         destructive=False,
-        agent_name="recon-specialist",
+        agent_id="recon-specialist",
         target_host="evil.example",
         engagement_dir=str(fake_engagement),
         command=["nuclei", "-u", "https://evil.example"],
@@ -3016,7 +3045,7 @@ def test_kali_job_start_refuses_script_path_for_another_engagement(
         phase="recon",
         timeout=60,
         destructive=False,
-        agent_name="recon-specialist",
+        agent_id="recon-specialist",
         target_host="allowed.example",
         engagement_dir=str(fake_engagement),
         command=["python3", "/engagements/other-engagement/probe.py"],
@@ -3051,7 +3080,7 @@ def test_kali_job_start_rejects_caller_owned_parent_command_run(
         phase="recon",
         timeout=60,
         destructive=False,
-        agent_name="recon-specialist",
+        agent_id="recon-specialist",
         target_host="allowed.example",
         engagement_dir=str(fake_engagement),
         command=["nuclei", "-u", "https://allowed.example"],
@@ -3090,7 +3119,7 @@ def test_kali_job_start_derives_inner_shell_tool_for_policy(monkeypatch, fake_en
         phase="recon",
         timeout=60,
         destructive=False,
-        agent_name="recon-specialist",
+        agent_id="recon-specialist",
         target_host=None,
         engagement_dir=str(fake_engagement),
         command=["sh", "-c", "nuclei -l hosts.txt -ni"],
@@ -3134,7 +3163,7 @@ def test_kali_job_start_prepares_and_records_launcher_wrapped_nuclei(
         phase="recon",
         timeout=60,
         destructive=False,
-        agent_name="recon-specialist",
+        agent_id="recon-specialist",
         target_host="allowed.example",
         engagement_dir=str(fake_engagement),
         command=[
@@ -3190,7 +3219,7 @@ def test_kali_job_start_denies_inner_tool_behind_launcher(
         phase="recon",
         timeout=60,
         destructive=False,
-        agent_name="recon-specialist",
+        agent_id="recon-specialist",
         target_host="allowed.example",
         engagement_dir=str(fake_engagement),
         command=["sudo", "-n", "nuclei", "-u", "https://allowed.example"],
@@ -5907,7 +5936,7 @@ def test_timeout_above_the_caller_ceiling_is_refused(monkeypatch, fake_engagemen
         timeout=1800, destructive=False, force=False, container_name=None,
         identity=None, identity_scope="", identity_target="",
         engagement_dir=None,
-        kali_agent_name="recon-specialist", kali_agent_id=None,
+        kali_agent_id="recon-specialist",
     )
     with pytest.raises(kali_cli.AssessError) as excinfo:
         kali_cli.kali_args_to_kwargs(args)

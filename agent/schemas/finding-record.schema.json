@@ -498,7 +498,8 @@
         },
         "block_reason": {
           "type": "string",
-          "description": "Why the finding cannot be advanced right now — a provisioning/access wall blocking the next proof step (as opposed to an ROE policy wall or a missing-bug chain park). Surfaced in the resume-brief Attempts ledger."
+          "maxLength": 500,
+          "description": "Why the finding cannot be advanced right now, in one line of at most 500 characters — a provisioning/access wall blocking the next proof step (as opposed to an ROE policy wall or a missing-bug chain park); the full account belongs in the transition reason. Surfaced in the resume-brief Attempts ledger."
         },
         "unblock_requirements": {
           "type": "object",

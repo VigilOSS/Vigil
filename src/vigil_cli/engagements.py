@@ -658,8 +658,8 @@ def create_engagement(
         #
         # AGENT_NAME defaulting to "operator" is handled in
         # agent/scripts/assess/lib/kali_audit.py (`_resolve_agent_name`) so the env
-        # file only carries `ORCHESTRATOR_BASE_URL`; specialist dispatch wrappers
-        # must export AGENT_NAME=<role> or pass --agent-name explicitly.
+        # file only carries `ORCHESTRATOR_BASE_URL`; a dispatched specialist passes
+        # --agent-id <its dispatch agent_id> on each audited write.
         #
         # Only seed `.orchestrator.env` when an explicit override is in effect.
         # The default base URL falls through `resolve_orchestrator_base_url`
@@ -3878,13 +3878,12 @@ def _write_launcher(
     # dotenv normalization, so a launcher cannot retarget the backend by applying
     # a different precedence chain. The parent-shell override still wins.
     #
-    # AGENT_NAME is no longer exported here. The kali helper now defaults
-    # to "operator" when neither --agent-name nor $AGENT_NAME / $VIGIL_AGENT_NAME
-    # is set, so operator-executed mechanical pipeline work (tier-pick smoke,
+    # AGENT_NAME is not exported here. The attribution resolver defaults to
+    # "operator" when neither --agent-id nor $AGENT_NAME / $VIGIL_AGENT_NAME is
+    # set, so operator-executed mechanical pipeline work (tier-pick smoke,
     # runtime health, credential validation) still records the right
-    # agent_name without the launcher poking the env. Specialist dispatch
-    # wrappers must export AGENT_NAME=<role> before launching or pass
-    # --agent-name explicitly in their commands.
+    # agent_name without the launcher poking the env. A dispatched specialist
+    # passes --agent-id <its dispatch agent_id> on each audited write.
     script = f"""#!/usr/bin/env bash
 set -euo pipefail
 

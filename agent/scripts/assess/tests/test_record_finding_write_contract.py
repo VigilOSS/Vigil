@@ -565,3 +565,23 @@ def test_record_quiet_silences_advisories_but_still_names_derived_values(
     assert "1 advisory" in count_line
     assert "acme_advisory" in count_line
     assert "--quiet" in count_line
+
+
+class _InvalidatingRecordClient(_FakeClient):
+    def post(self, path: str, payload: dict):
+        response = super().post(path, payload)
+        if path == "findings":
+            response.update(verification_effect="invalidate", changed_axes=["severity"])
+        return response
+
+
+def test_record_names_the_verdict_effect_on_stderr(tmp_path, monkeypatch, capsys):
+    fake = _InvalidatingRecordClient()
+    monkeypatch.setattr(record_finding, "load_config", lambda *a, **k: _Cfg(tmp_path))
+    monkeypatch.setattr(record_finding, "AssessmentClient", lambda *a, **k: fake)
+    monkeypatch.setattr(record_finding, "next_finding_id", lambda *a, **k: "VA-001")
+
+    record_finding.run(_record_args(tmp_path, _network_payload()))
+
+    err = capsys.readouterr().err
+    assert "finding record: VA-001 verdict effect invalidate (severity)" in err

@@ -261,24 +261,20 @@ def test_every_target_facing_kali_view_carries_the_audit_flags_rules(name: str) 
     from assess.lib.audit_enums import PROBE_KIND_ENUM
 
     supplies = _section_lines(contracts.render_contract(name), "Author supplies:")
-    # `kali job start` is attributed by --agent-name (it has no --agent-id).
-    attribution = "--agent-name" if name == "kali job start" else "--agent-id"
     by_flag = {
         flag: next((entry for entry in supplies if entry.startswith(f"  - {flag} ")), "")
-        for flag in ("--probe-kind", "--phase", "--destructive", attribution)
+        for flag in ("--probe-kind", "--phase", "--destructive", "--agent-id")
     }
     assert all(by_flag.values()), (name, supplies)
     assert all(kind in by_flag["--probe-kind"] for kind in PROBE_KIND_ENUM)
     assert all(phase in by_flag["--phase"] for phase in contracts.ALLOWED_PHASES)
     assert "current_phase" in by_flag["--phase"]
-    if attribution == "--agent-id":
-        assert "--agent-id <your dispatch agent_id>" in by_flag["--agent-id"]
-        assert "--agent-name" in by_flag["--agent-id"]
+    assert "--agent-id <your dispatch agent_id>" in by_flag["--agent-id"]
 
 
 def test_kali_attribution_note_agrees_with_the_proof_receipt_rule() -> None:
     # A command receipt backing verifier evidence needs a run attributed to the
-    # dispatch id; the kali note that explains --agent-name must say the same.
+    # dispatch id; the kali note that explains attribution must say the same.
     note = next(note for note in contracts._KALI_COMMON_NOTES if "$VIGIL_AGENT_NAME" in note)
     assert "--agent-id <your dispatch agent_id>" in note
 

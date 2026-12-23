@@ -18,6 +18,7 @@ from assess.lib import vuln_taxonomy
 from assess.lib.client import AssessError, AssessmentClient
 from assess.lib.config import load_config
 from assess.lib.evidence_ref import warn_evidence_ref
+from assess.lib.kali_audit import _resolve_agent_name, add_agent_id_argument
 from assess.lib.schema_validation import suggest_close_match
 
 
@@ -134,7 +135,7 @@ def add_common_probe_args(parser) -> None:
         ),
     )
     parser.add_argument("--notes", default="", help="Short free-text note on what was tried and what the outcome shows.")
-    parser.add_argument("--agent-name", dest="agent_name", default="", help="Recording agent name (audit attribution).")
+    add_agent_id_argument(parser)
     parser.add_argument(
         "--finding",
         dest="finding",
@@ -363,7 +364,7 @@ def build_probe_payload(args, *, attack_family: str, result_status: str) -> dict
         "target_path": (args.target_path or "").strip(),
         "evidence_ref": args.evidence_ref or "",
         "notes": args.notes or "",
-        "agent_name": args.agent_name or "",
+        "agent_name": _resolve_agent_name(args.agent_id),
     }
     if args.target_port is not None:
         payload["target_port"] = int(args.target_port)

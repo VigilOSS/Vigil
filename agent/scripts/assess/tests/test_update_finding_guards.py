@@ -272,3 +272,25 @@ def test_update_names_each_derived_value_and_advisory_on_stderr(
     err = capsys.readouterr().err
     assert "finding update: VA-001: derived details.kill_reason" in err
     assert "finding update: VA-001: advisory [acme_advisory] Acme advisory text." in err
+
+
+class _InvalidatingClient(_FakeClient):
+    def patch(self, path: str, payload: dict) -> dict:
+        response = super().patch(path, payload)
+        response.update(verification_effect="invalidate", changed_axes=["severity"])
+        return response
+
+
+def test_update_names_the_verdict_effect_on_stderr(tmp_path, monkeypatch, capsys):
+    fake = _InvalidatingClient()
+    _install(monkeypatch, tmp_path, fake)
+    args = _parse(["update", "VA-001", "--severity", "critical", "--reason", "r"], str(tmp_path))
+
+    update_finding.run(args)
+
+    captured = capsys.readouterr()
+    assert (
+        "finding update: VA-001 verdict effect invalidate (severity); verification "
+        "is unreviewed"
+    ) in captured.err
+    assert "verdict effect" not in captured.out

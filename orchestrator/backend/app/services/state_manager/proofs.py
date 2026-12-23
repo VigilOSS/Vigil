@@ -489,6 +489,30 @@ def _serialize_run_receipt(row: sqlite3.Row) -> dict[str, Any]:
     return record
 
 
+def _unhashed_artifact_detail(artifact_id: int, relative_path: str, *, present: bool) -> str:
+    """Why an artifact has no content SHA-256 to bind, and the registration that has one.
+
+    The index hashes only a present regular file; a present path with no hash is
+    a registered directory (or another non-file), which has no single body.
+    """
+    prefix = (
+        f"artifact-backed proof receipt requires a current content SHA-256, and "
+        f"artifact {artifact_id} ({relative_path}) has none: "
+    )
+    if present:
+        return prefix + (
+            "it is a directory, which has no single body to hash. Register the one "
+            "file inside it that holds the observation with `vigil assess artifact "
+            f"register {relative_path}/<file> --agent-id <your dispatch agent_id>` "
+            "and bind that artifact id"
+        )
+    return prefix + (
+        "it is missing on disk. Re-capture the observation, register the new file "
+        "with `vigil assess artifact register <path> --agent-id <your dispatch "
+        "agent_id>`, and bind that artifact id"
+    )
+
+
 def create_proof_receipt(
     engagement_id: int,
     *,
@@ -645,9 +669,8 @@ def create_proof_receipt(
             ):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail=(
-                        "artifact-backed proof receipt requires a current "
-                        "content SHA-256"
+                    detail=_unhashed_artifact_detail(
+                        int(artifact_id), artifact_path, present=bool(artifact["present"])
                     ),
                 )
             if not str(artifact["producer_agent_id"] or "").strip() and artifact["producer_command_run_id"] is None:
@@ -706,28 +729,50 @@ def create_proof_receipt(
             ),
         )
         receipt_id = int(cursor.lastrowid)
-        receipt = _serialize_receipts(
-            connection,
-            engagement.id,
-            [_receipt_row(connection, engagement.id, receipt_id)],
-        )[0]
         # Attribution is immutable once a receipt binds its evidence, so a
         # receipt its own dispatch cannot cite is known now. Say so while the
         # run is still open, instead of at finding verify after it is sealed.
-        receipt["verifier_attribution_issue"] = _verifier_evidence_issue(
-            connection, engagement.id, receipt_id
-        )
-        return receipt
+        return _with_attribution_issues(
+            connection,
+            engagement.id,
+            _serialize_receipts(
+                connection,
+                engagement.id,
+                [_receipt_row(connection, engagement.id, receipt_id)],
+            ),
+        )[0]
 
 
 def get_proof_receipt(engagement_id: int, receipt_id: int) -> dict[str, Any]:
     engagement = _engagement_or_404(engagement_id)
     with _common.get_connection() as connection:
-        return _serialize_receipts(
+        return _with_attribution_issues(
             connection,
             engagement.id,
-            [_receipt_row(connection, engagement.id, receipt_id)],
+            _serialize_receipts(
+                connection,
+                engagement.id,
+                [_receipt_row(connection, engagement.id, receipt_id)],
+            ),
         )[0]
+
+
+def _with_attribution_issues(
+    connection: sqlite3.Connection,
+    engagement_id: int,
+    receipts: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Stamp each receipt with ``verifier_attribution_issue`` (``None`` when citable).
+
+    Every receipt read carries the reason a terminal ``finding verify`` would
+    refuse it, computed by the same check the verify runs, so a stored read
+    never looks citable while the decision 409s.
+    """
+    for receipt in receipts:
+        receipt["verifier_attribution_issue"] = _verifier_evidence_issue(
+            connection, engagement_id, int(receipt["id"])
+        )
+    return receipts
 
 
 def list_proof_receipts(
@@ -782,7 +827,9 @@ def list_proof_receipts(
             """,
             (engagement.id, *params, limit, offset),
         ).fetchall()
-        return _serialize_receipts(connection, engagement.id, rows)
+        return _with_attribution_issues(
+            connection, engagement.id, _serialize_receipts(connection, engagement.id, rows)
+        )
 
 
 def list_run_proof_receipts(
@@ -869,10 +916,14 @@ def list_run_proof_receipts(
                 offset,
             ),
         ).fetchall()
-        serialized = _apply_live_evidence_health(
+        serialized = _with_attribution_issues(
             connection,
             engagement.id,
-            [_serialize_run_receipt(row) for row in rows],
+            _apply_live_evidence_health(
+                connection,
+                engagement.id,
+                [_serialize_run_receipt(row) for row in rows],
+            ),
         )
         return {
             "items": serialized,
@@ -1372,8 +1423,8 @@ def _verifier_evidence_issue(
     evidence_kind = str(row["evidence_kind"])
     verifier = str(row["verifier_agent_id"])
     rerun = (
-        f"re-run it under this dispatch with `--agent-id {verifier}` and no "
-        "`--agent-name` (a role or operator label is not dispatch identity)"
+        f"re-run it under this dispatch with `--agent-id {verifier}` (a role or "
+        "operator label is not dispatch identity)"
     )
     reason: str | None
     if evidence_kind == "command":

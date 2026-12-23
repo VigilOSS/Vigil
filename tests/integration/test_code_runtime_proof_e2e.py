@@ -507,7 +507,7 @@ def test_code_finding_runtime_proof_end_to_end(vigil: Vigil) -> None:
         f"proof_work_id: {work_id}",
         f"finding_slug: {slug}",
         "target_hosts: none — local execution only",
-        f"--agent-name {PROVER}",
+        f"--agent-id {PROVER}",
         f"vigil assess proof-work get {work_id}",
         f"agent_id: {PROVER}",
         "agent_role: code-vuln-verifier",
@@ -565,7 +565,7 @@ def test_code_finding_runtime_proof_end_to_end(vigil: Vigil) -> None:
         "kali", "exec", "--technique", "PATH-TRAVERSAL",
         "--intent", "reproduce read_report traversal on a copy of the sealed source",
         "--probe-kind", "exploit", "--phase", "code-verify", "--timeout", "120",
-        "--agent-name", PROVER, "--", "sh", "-c", script, timeout=900,
+        "--agent-id", PROVER, "--", "sh", "-c", script, timeout=900,
     )
     assert isinstance(executed, dict)
     assert (executed["status"], executed["return_code"]) == ("completed", 0)
@@ -784,7 +784,7 @@ finally:
     executed = vigil.assess_json('kali', 'exec', '--technique', 'INFO-DISCLOSURE',
         '--intent', 'Challenge controlled localhost response with a denied control',
         '--probe-kind', 'exploit', '--phase', 'exploit', '--timeout', '60',
-        '--agent-name', verifier, '--', 'python3', '-c', script)
+        '--agent-id', verifier, '--', 'python3', '-c', script)
     assert executed['return_code'] == 0
     assert 'report: 200 ACME-HTTP-CANARY' in executed['stdout_preview']
     assert 'control: 403' in executed['stdout_preview']

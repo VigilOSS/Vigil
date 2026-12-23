@@ -1697,7 +1697,7 @@ def test_role_attributed_command_output_is_flagged_at_receipt_create(
     assert f"artifact {artifact['id']}" in issue
     assert f"command run {command['id']}" in issue
     assert "'vulnerability-analyst'" in issue
-    assert "`--agent-id VERIFY-1` and no `--agent-name`" in issue
+    assert "`--agent-id VERIFY-1` (a role or operator label" in issue
 
     verified = _verify(
         client,
@@ -1722,6 +1722,60 @@ def test_verifier_command_output_receipt_has_no_attribution_issue(
     )
 
     assert receipt["verifier_attribution_issue"] is None
+    read = client.get(f"{BASE}/proof-receipts/{receipt['id']}").json()
+    assert read["verifier_attribution_issue"] is None
+
+
+def test_receipt_reads_report_the_attribution_issue_create_returned(
+    client, isolate_settings
+) -> None:
+    """A stored receipt read says what create said, so a later 409 is no surprise."""
+    engagement_dir = _seed(client, isolate_settings)
+    _role, _artifact, role_receipt = _role_command_artifact_receipt(
+        client,
+        engagement_dir,
+        command_agent_name="vulnerability-analyst",
+        run_uuid="proof-read-role-command-1",
+        path="proof/read-role-command.txt",
+    )
+    issue = role_receipt["verifier_attribution_issue"]
+    assert issue
+
+    read = client.get(f"{BASE}/proof-receipts/{role_receipt['id']}")
+    assert read.status_code == 200, read.text
+    assert read.json()["verifier_attribution_issue"] == issue
+    listed = {
+        row["id"]: row["verifier_attribution_issue"]
+        for row in client.get(f"{BASE}/proof-receipts").json()
+    }
+    assert listed == {role_receipt["id"]: issue}
+
+
+def test_a_directory_artifact_receipt_refusal_names_the_single_file_remedy(
+    client, isolate_settings
+) -> None:
+    engagement_dir = _seed(client, isolate_settings)
+    run = _run(client)
+    capture = engagement_dir / "proof" / "capture-set"
+    capture.mkdir(parents=True)
+    (capture / "response.txt").write_text("observed")
+    artifact = client.post(
+        f"{BASE}/artifacts",
+        json={"path": "proof/capture-set", "kind": "proof", "producer_agent_id": "VERIFY-1"},
+    )
+    assert artifact.status_code == 201, artifact.text
+
+    receipt = client.post(
+        f"{BASE}/proof-receipts",
+        json={
+            "run_id": run["id"], "evidence_kind": "artifact",
+            "artifact_id": artifact.json()["id"], "observed_result": "observed",
+        },
+    )
+    assert receipt.status_code == 409, receipt.text
+    detail = receipt.json()["detail"]
+    assert "directory" in detail
+    assert "vigil assess artifact register proof/capture-set/<file>" in detail
 
 
 def test_verifier_reregistration_cannot_relabel_role_labelled_author_output(
@@ -1846,7 +1900,7 @@ def test_role_attributed_command_receipt_names_attribution_and_recovery(
     assert "was not executed by the verifier dispatch" in detail
     assert f"command run {command.json()['id']}" in detail
     assert "'code-vuln-verifier'" in detail
-    assert "`--agent-id VERIFY-1` and no `--agent-name`" in detail
+    assert "`--agent-id VERIFY-1` (a role or operator label" in detail
 
 
 def test_a_queued_scan_run_is_told_to_begin_not_mistaken_for_sealed(
