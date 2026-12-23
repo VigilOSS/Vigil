@@ -20,8 +20,17 @@ from . import _common
 from ..sql_like import like_contains, like_prefix
 
 
+# A kali run's notes record ``required_header_status``; rows written before its
+# "every required header was already on the command" outcome got its current
+# label carry ``noop``, and read back with the one label the contract documents.
+_LEGACY_REQUIRED_HEADER_STATUS = ('"required_header_status":"noop"', '"required_header_status":"already_present"')
+
+
 def _serialize_command_run(row, *, include_output: bool) -> dict[str, Any]:
     data = dict(row)
+    notes = data.get("notes")
+    if isinstance(notes, str) and _LEGACY_REQUIRED_HEADER_STATUS[0] in notes:
+        data["notes"] = notes.replace(*_LEGACY_REQUIRED_HEADER_STATUS)
     try:
         data["argv"] = json.loads(data.pop("argv_json", None) or "[]")
     except json.JSONDecodeError:

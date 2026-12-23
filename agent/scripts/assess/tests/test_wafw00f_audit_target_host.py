@@ -37,9 +37,14 @@ def test_wafw00f_input_list_names_each_host(tmp_path):
     assert _extract_target_host("wafw00f", cmd, engagement_dir=engagement) == "api.example.com,www.example.com"
 
 
-def test_wafw00f_input_list_that_does_not_fit_stays_empty(tmp_path):
+def test_wafw00f_input_list_that_does_not_fit_records_the_hosts_that_do(tmp_path):
     engagement = tmp_path / "acme-eng"
     engagement.mkdir()
-    hosts = [f"https://h{index:03d}.example.com" for index in range(MAX_COMMAND_RUN_TARGET_HOST_LEN // 10)]
+    count = MAX_COMMAND_RUN_TARGET_HOST_LEN // 10
+    hosts = [f"https://h{index:03d}.example.com" for index in range(count)]
     listed = _list_file(engagement, hosts)
-    assert _extract_target_host("wafw00f", ["wafw00f", "-i", listed], engagement_dir=engagement) == ""
+    recorded = _extract_target_host("wafw00f", ["wafw00f", "-i", listed], engagement_dir=engagement)
+    assert len(recorded) <= MAX_COMMAND_RUN_TARGET_HOST_LEN
+    names = recorded.split(",")
+    assert 0 < len(names) < count
+    assert names == [f"h{index:03d}.example.com" for index in range(len(names))]

@@ -434,6 +434,10 @@ class ProbeRunRecordRequest(BaseModel):
     # Optional attempt→finding linkage. Validated to belong to the engagement
     # (404 otherwise) and COALESCE-backfilled on a re-run of the same probe.
     finding_id: int | None = None
+    # The command run an auto-emitted row reports (kali exec sets it). Validated
+    # to belong to the engagement (404 otherwise) and part of the probe key, so
+    # each run owns its row and never overwrites another run's or a deliberate one.
+    command_run_id: int | None = None
     # 1b — work-buffer drain OVERRIDE. A covering probe carrying a
     # ``coverage_item_id`` drains its FK-linked work-items BY DEFAULT; passing an
     # explicit id list narrows the drain to exactly these ids instead (and fires

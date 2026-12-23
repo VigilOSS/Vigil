@@ -65,3 +65,41 @@ def test_non_auth_probe_still_rejects_an_http_denial_as_coverage() -> None:
     )
 
     assert client.payloads[0]["result_status"] == "error"
+
+
+def _emit(client: _RecordingClient, **overrides: object) -> None:
+    kwargs: dict = dict(
+        engagement_type="web",
+        technique="SQLI",
+        probe_kind="payload",
+        auth_context="anonymous",
+        tool_name="curl",
+        agent_name="va-sqli",
+        return_code=0,
+        timed_out=False,
+        cmd=["curl", "-i", "https://api.example.test/search?q=probe"],
+        evidence_ref="scans/sqli-response.txt",
+        stdout_preview="HTTP/1.1 200 OK\r\n\r\nbody",
+        command_run_id=41,
+    )
+    kwargs.update(overrides)
+    kali._emit_probe_run(client, **kwargs)
+
+
+def test_auto_emitted_probe_row_is_bound_to_its_command_run() -> None:
+    client = _RecordingClient()
+
+    _emit(client)
+
+    assert client.payloads[0]["command_run_id"] == 41
+
+
+def test_run_with_no_single_target_emits_no_probe_row_and_says_so(capsys) -> None:
+    client = _RecordingClient()
+
+    _emit(client, tool_name="nuclei", cmd=["nuclei", "-l", "scans/live.txt", "-t", "sqli/"])
+
+    assert client.payloads == []
+    err = capsys.readouterr().err
+    assert "no probe row" in err
+    assert "record-probe" in err

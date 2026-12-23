@@ -861,3 +861,55 @@ def test_kali_exec_curl_sS_header_only_marker_is_acknowledged_blind_spot(
     )
     assert res_i.waf_challenge is True
     assert "akamai" in res_i.waf_challenge_detail.lower()
+
+
+@pytest.mark.parametrize(
+    ("cmd", "tool_name"),
+    [
+        # kali exec derives the tool name itself.
+        (["bash", "-lc", "curl -sS https://api.example.com/"], None),
+        (["sh", "-c", "curl -sS https://api.example.com/ | head -c 4000"], None),
+        # Detection follows what the command runs, whatever name the caller gave.
+        (["bash", "-c", "set -e; curl -sS https://api.example.com/ | head"], "bash"),
+        (["bash", "-c", "wget -qO- https://api.example.com/"], "bash"),
+    ],
+)
+def test_kali_exec_shell_wrapped_http_client_waf_challenge_is_flagged(
+    monkeypatch, fake_engagement, capsys, cmd, tool_name
+):
+    kali, client = _setup(monkeypatch, fake_engagement)
+    result = _run_with_stdout(
+        monkeypatch, kali, _CLOUDFLARE_BODY,
+        cmd=cmd, tool_name=tool_name, eng_dir=fake_engagement,
+    )
+    assert result.waf_challenge is True
+    assert result.status == "waf_challenge"
+    assert len(client.decisions) == 1
+    err = capsys.readouterr().err
+    assert "warning: WAF/challenge/edge-block response detected" in err
+
+
+def test_kali_exec_shell_wrapped_curl_i_threads_its_headers(monkeypatch, fake_engagement):
+    kali, _client = _setup(monkeypatch, fake_engagement)
+    dump = (
+        "HTTP/2 403\r\nServer: AkamaiGHost\r\n"
+        "Set-Cookie: _abck=ABCD~-1~deadbeef~-1; Path=/\r\n\r\n<html><body>ok</body></html>"
+    )
+    result = _run_with_stdout(
+        monkeypatch, kali, dump,
+        cmd=["bash", "-c", "echo start; curl -i -sS https://api.example.com/"],
+        tool_name="bash", eng_dir=fake_engagement,
+    )
+    assert result.waf_challenge is True
+    assert "akamai" in result.waf_challenge_detail.lower()
+
+
+def test_kali_exec_shell_without_http_client_is_not_inspected(monkeypatch, fake_engagement):
+    kali, _client = _setup(monkeypatch, fake_engagement)
+    result = _run_with_stdout(
+        monkeypatch, kali, _CLOUDFLARE_BODY,
+        cmd=["bash", "-c", "cat scans/saved-challenge.html"],
+        tool_name=None, eng_dir=fake_engagement,
+    )
+    assert result.waf_challenge is False
+    assert result.status == "completed"

@@ -436,6 +436,8 @@ def _probe_key(
     target_path: str = "",
     target_port: int | None = None,
     lens: str = "",
+    agent_name: str = "",
+    command_run_id: int | None = None,
 ) -> tuple[str, str]:
     payload_hash = hashlib.sha256(payload_value.encode("utf-8")).hexdigest() if payload_value else ""
     key_fields: dict[str, Any] = {
@@ -459,6 +461,15 @@ def _probe_key(
     # lens column existed, so dedup stays intact for rows written pre-migration.
     if lens:
         key_fields["lens"] = lens
+    # The same conditional-field rule partitions attribution. ``command_run_id``
+    # makes an auto-emitted row (kali exec) per run, so a later run can never
+    # re-attribute, re-point or downgrade another run's row or a deliberate
+    # record-probe row. ``agent_name`` is passed only when another agent already
+    # owns the unpartitioned key (see ``_upsert_probe_run``).
+    if command_run_id is not None:
+        key_fields["command_run_id"] = command_run_id
+    if agent_name:
+        key_fields["agent_name"] = agent_name
     probe_key = hashlib.sha256(
         json.dumps(key_fields, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
@@ -489,7 +500,16 @@ def _upsert_probe_run(
     target_port: int | None = None,
     lens: str = "",
     finding_id: int | None = None,
+    command_run_id: int | None = None,
 ) -> dict[str, Any]:
+    """Insert one probe row, or amend the row its probe key names.
+
+    A re-record amends: the same agent re-adjudicating the same probe (or one
+    run re-posting its own auto-emitted row) replaces the verdict and backfills
+    the rest. It never moves a row to a different author: when another agent
+    already owns the key, this agent's record keys a row of its own, so
+    attribution, evidence and a covering verdict are never taken over.
+    """
     result_status = _normalize_probe_result_status(result_status)
     # lens is free-text: light strip/normalize only, never hard-enumerated.
     lens = (lens or "").strip()
@@ -505,7 +525,17 @@ def _upsert_probe_run(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"finding id={finding_id} not found",
             )
-    payload_hash, probe_key = _probe_key(
+    if command_run_id is not None:
+        run_row = connection.execute(
+            "SELECT id FROM assessment_command_runs WHERE engagement_id = ? AND id = ?",
+            (engagement_id, command_run_id),
+        ).fetchone()
+        if run_row is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"command run id={command_run_id} not found",
+            )
+    key_args: dict[str, Any] = dict(
         request_variant_id=request_variant_id,
         service_id=service_id,
         coverage_item_id=coverage_item_id,
@@ -519,7 +549,15 @@ def _upsert_probe_run(
         target_path=target_path,
         target_port=target_port,
         lens=lens,
+        command_run_id=command_run_id,
     )
+    payload_hash, probe_key = _probe_key(**key_args)
+    owner = connection.execute(
+        "SELECT agent_name FROM assessment_probe_runs WHERE engagement_id = ? AND probe_key = ?",
+        (engagement_id, probe_key),
+    ).fetchone()
+    if owner is not None and agent_name and owner["agent_name"] and owner["agent_name"] != agent_name:
+        payload_hash, probe_key = _probe_key(**key_args, agent_name=agent_name)
     connection.execute(
         """
         INSERT INTO assessment_probe_runs (
@@ -527,10 +565,12 @@ def _upsert_probe_run(
             payload_family, payload_value_hash, probe_key, tool_name, agent_name, result_status,
             observed_http_status, signal_type, outcome_assertion, evidence_ref, notes,
             target_host, target_path, target_port,
-            lens, finding_id
+            lens, finding_id, command_run_id
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(engagement_id, probe_key) DO UPDATE SET
+            -- A conflict is the same author's key (see the docstring), so this
+            -- only ever backfills an empty agent_name.
             agent_name = COALESCE(NULLIF(excluded.agent_name, ''), assessment_probe_runs.agent_name),
             result_status = excluded.result_status,
             observed_http_status = COALESCE(excluded.observed_http_status, assessment_probe_runs.observed_http_status),
@@ -577,6 +617,7 @@ def _upsert_probe_run(
             target_port,
             lens,
             finding_id,
+            command_run_id,
         ),
     )
     row = connection.execute(
@@ -2381,6 +2422,7 @@ def record_probe_run(
     target_port: int | None = None,
     lens: str = "",
     finding_id: int | None = None,
+    command_run_id: int | None = None,
     work_item_ids: list[int] | None = None,
     resolve_surface_id: int | None = None,
     no_drain: bool = False,
@@ -2419,6 +2461,7 @@ def record_probe_run(
             target_port=target_port,
             lens=lens,
             finding_id=finding_id,
+            command_run_id=command_run_id,
         )
         # 1b — DEFAULT-ON FK-derived cascade (the coverage-state write-unification
         # fix). A covering probe (normalized ``result_status`` in

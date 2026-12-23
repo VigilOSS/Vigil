@@ -2258,13 +2258,18 @@ def _create_assessment_entity_tables(connection: sqlite3.Connection) -> None:
                 -- ON DELETE SET NULL (mirrors coverage_item_id); NOT part of
                 -- _probe_key, so a re-run of the same probe COALESCE-backfills it.
                 finding_id INTEGER,
+                -- The command run an auto-emitted row reports (kali exec). Part
+                -- of _probe_key when set, so each run owns its own row and never
+                -- overwrites another run's or a deliberate record-probe row.
+                command_run_id INTEGER,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(engagement_id, probe_key),
                 FOREIGN KEY(engagement_id) REFERENCES engagements(id) ON DELETE CASCADE,
                 FOREIGN KEY(request_variant_id) REFERENCES assessment_request_variants(id) ON DELETE CASCADE,
                 FOREIGN KEY(service_id) REFERENCES assessment_services(id) ON DELETE CASCADE,
                 FOREIGN KEY(coverage_item_id) REFERENCES assessment_coverage_items(id) ON DELETE SET NULL,
-                FOREIGN KEY(finding_id) REFERENCES assessment_findings(id) ON DELETE SET NULL
+                FOREIGN KEY(finding_id) REFERENCES assessment_findings(id) ON DELETE SET NULL,
+                FOREIGN KEY(command_run_id) REFERENCES assessment_command_runs(id) ON DELETE SET NULL
             )
             """,
     )
@@ -2300,6 +2305,16 @@ def _create_assessment_entity_tables(connection: sqlite3.Connection) -> None:
             "ALTER TABLE assessment_probe_runs "
             "ADD COLUMN outcome_assertion TEXT NOT NULL DEFAULT ''"
         )
+    # command_run_id: legacy DBs get a plain nullable INTEGER (SQLite cannot ALTER
+    # in a REFERENCES constraint; the application validates the link).
+    if probe_columns and "command_run_id" not in probe_columns:
+        connection.execute(
+            "ALTER TABLE assessment_probe_runs ADD COLUMN command_run_id INTEGER"
+        )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_assessment_probe_runs_command_run "
+        "ON assessment_probe_runs(command_run_id)"
+    )
     # Child key first: ``ON DELETE SET NULL`` enforcement looks probes up by
     # ``coverage_item_id`` alone, so an engagement-leading index would leave
     # every coverage-item delete (and the dedupe below) scanning all probes.
@@ -2681,20 +2696,21 @@ def _create_assessment_finding_tables(connection: sqlite3.Connection) -> None:
     _create_blocked_techniques_table(connection)
 
 
-# ``assessment_command_runs`` search. ``tool_bin`` (the resolved binary) and
-# ``intent`` (added alongside ``technique`` as a command-metadata field) are the
-# two columns a legacy virtual table can lack, so they are the drift guard.
-# ``probe_kind``/``destructive`` are filter axes only — not in FTS — so they are
-# deliberately NOT part of it.
+# ``assessment_command_runs`` search. ``tool_bin`` (the resolved binary),
+# ``intent`` (added alongside ``technique`` as a command-metadata field) and
+# ``target_host`` (so a list-mode run is found by the hosts its list file names,
+# which its command text does not show) are the columns a legacy virtual table
+# can lack, so they are the drift guard. ``probe_kind``/``destructive`` are
+# filter axes only — not in FTS — so they are deliberately NOT part of it.
 _COMMAND_RUN_FTS = _ContentFts(
     base_table="assessment_command_runs",
     fts_table="assessment_command_runs_fts",
-    required_columns=frozenset({"tool_bin", "intent"}),
+    required_columns=frozenset({"tool_bin", "intent", "target_host"}),
     row_columns="""(
                     rowid, command, tool_name, tool_bin, agent_name, phase,
                     stdout_preview, stderr_preview,
                     stdout_suppression_reason, stderr_suppression_reason, notes,
-                    intent, technique
+                    intent, technique, target_host
                 )""",
 )
 

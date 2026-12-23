@@ -20,7 +20,7 @@ When a prior run genuinely answers your current question, cite its id ("reused c
 vigil assess command-run list --q "nmap 10.0.0.1" --show-matches     # broad, cross-agent, cross-phase
 vigil assess command-run list --agent-name recon-specialist --phase recon
 vigil assess command-run list --tool-bin sqlmap --success           # argv[0] binary, even inside a generic exec wrapper
-vigil assess command-run list --target-host app.example.com         # parsed target for httpx / nuclei / ffuf / sqlmap rows
+vigil assess command-run list --target-host app.example.com         # parsed target for httpx / nuclei / katana / ffuf / sqlmap / wafw00f rows, list files included
 vigil assess command-run list --timed-out                           # coverage likely incomplete
 vigil assess command-run list --output-attention --json --limit 1000  # output that must not count as trustworthy evidence
 vigil assess command-run get 142                                    # previews and artifact refs
@@ -39,7 +39,7 @@ row-id sample left rows out. Page through with `--offset 1000, 2000, …` until 
 | Same tool, same target, **different technique / payload family / wordlist / flag** | Variant | **Run it.** This is new coverage, not a duplicate — no justification needed. |
 | Same tool, same target, `timed_out=true` | Same objective, full coverage | **Re-run with tuned timeout or narrower input.** Prior coverage is incomplete. |
 | Same tool, same target, `return_code != 0` | Same objective | **Investigate stderr first.** Re-run only once you know why it failed. |
-| Same tool, different target, success | New target | **Run it.** Prior runs against another target say nothing about this one. `target_host` is parsed only for httpx / nuclei / ffuf / sqlmap, so search other tools with `--q`. |
+| Same tool, different target, success | New target | **Run it.** Prior runs against another target say nothing about this one. `target_host` is parsed only for httpx / nuclei / katana / ffuf / sqlmap / wafw00f (a list file's seed hosts too; a list too long for the column records the hosts that fit, and the row's notes say how many it left out), so search other tools with `--q`, which also matches `target_host`. |
 | Same tool and target, success, but before an auth change | Now authenticated | **Run it.** Auth context changed; prior coverage doesn't map. |
 | Same tool, same target, inline output with `output_retention_status=suppressed` | Need raw bytes | **Re-run with a narrower/quieter configuration.** Inline raw bytes were discarded; only the byte count and SHA256 remain. |
 | Same tool, same target, host output with `output_retention_status=suppression_pending` or `suppression_deferred` | Need raw bytes | **Do not treat the run as cleanly retained or erased.** The bytes are excluded from artifact search, but the private `scans/host-exec` spill may still contain them. `--require-audit` fails until isolation-backed cleanup can prove erasure. |

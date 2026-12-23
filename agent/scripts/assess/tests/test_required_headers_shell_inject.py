@@ -69,7 +69,7 @@ def test_shell_header_already_present_no_double_inject() -> None:
     cmd = ["sh", "-c", script]
     status = kali_output._apply_required_headers(cmd, "curl", dict(HDR))
 
-    assert status == "noop"
+    assert status == "already_present"
     assert cmd[2] == script  # byte-for-byte unchanged
     assert cmd[2].count("X-Bug-Bounty") == 1
 
@@ -184,7 +184,7 @@ def test_shell_existing_header_different_value_not_redundantly_injected() -> Non
     cmd = ["sh", "-c", "curl -H 'X-Bug-Bounty: someoneelse' http://a.example.com"]
     status = kali_output._apply_required_headers(cmd, "curl", dict(HDR))
 
-    assert status == "noop"
+    assert status == "already_present"
     assert cmd[2].count("X-Bug-Bounty") == 1
 
 
@@ -213,9 +213,9 @@ def test_shell_passive_only_wrapper_is_silently_skipped() -> None:
     assert cmd == ["sh", "-c", "gau example.com"]
 
 
-def test_no_required_headers_is_noop() -> None:
+def test_no_required_headers_is_none_required() -> None:
     cmd = ["sh", "-c", "curl http://a.example.com"]
-    assert kali_output._apply_required_headers(cmd, "curl", {}) == "noop"
+    assert kali_output._apply_required_headers(cmd, "curl", {}) == "none_required"
     assert cmd == ["sh", "-c", "curl http://a.example.com"]
 
 
@@ -292,19 +292,19 @@ def test_direct_whatweb_two_headers_two_flags() -> None:
     assert "X-HackerOne: h1user" in cmd
 
 
-def test_direct_whatweb_existing_header_is_noop() -> None:
+def test_direct_whatweb_existing_header_is_already_present() -> None:
     # An operator-supplied --header (or -H alias) carrying the marker is honored —
     # no double-inject.
     cmd = ["whatweb", "--header", "X-Bug-Bounty: someoneelse", "https://example.com"]
     status = kali_output._apply_required_headers(cmd, "whatweb", dict(HDR))
-    assert status == "noop"
+    assert status == "already_present"
     assert cmd.count("--header") == 1
 
 
-def test_direct_whatweb_h_alias_existing_is_noop() -> None:
+def test_direct_whatweb_h_alias_existing_is_already_present() -> None:
     cmd = ["whatweb", "-H", "X-Bug-Bounty: x", "https://example.com"]
     status = kali_output._apply_required_headers(cmd, "whatweb", dict(HDR))
-    assert status == "noop"
+    assert status == "already_present"
     assert "--header" not in cmd
 
 
@@ -320,13 +320,13 @@ def test_direct_arjun_merges_into_existing_headers_block() -> None:
     assert cmd[flag_idx + 1] == "Authorization: Bearer t\nX-Bug-Bounty: researcher"
 
 
-def test_direct_arjun_existing_marker_in_block_is_noop() -> None:
+def test_direct_arjun_existing_marker_in_block_is_already_present() -> None:
     cmd = [
         "arjun", "-u", "https://example.com",
         "--headers", "Authorization: Bearer t\nX-Bug-Bounty: researcher",
     ]
     status = kali_output._apply_required_headers(cmd, "arjun", dict(HDR))
-    assert status == "noop"
+    assert status == "already_present"
     assert cmd.count("--headers") == 1
 
 

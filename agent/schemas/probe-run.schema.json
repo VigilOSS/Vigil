@@ -159,6 +159,14 @@
       "default": null,
       "title": "Finding Id"
     },
+    "command_run_id": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "default": null,
+      "title": "Command Run Id"
+    },
     "work_item_ids": {
       "items": {
         "type": "integer",

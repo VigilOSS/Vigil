@@ -19,7 +19,7 @@ def register(subparsers) -> None:
 
 
 def run(args) -> None:
-    cmd: list[str] = list(args.command)
-    tool_name = cmd[0] if cmd else "command"
-    result = kali_exec(cmd, tool_name=tool_name, **kali_args_to_kwargs(args))
+    # No tool_name: kali_exec derives it from the command (a shell wrapper's
+    # inner tool, a launcher's child), exactly as `kali job start` does.
+    result = kali_exec(list(args.command), **kali_args_to_kwargs(args))
     emit_result(result)

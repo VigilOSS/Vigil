@@ -84,10 +84,10 @@ def test_non_injectable_http_tools_warn_unchanged(tool):
     assert cmd == original
 
 
-def test_empty_headers_is_noop():
+def test_empty_headers_is_none_required():
     cmd = ["curl", "https://target.example"]
     original = list(cmd)
-    assert kali._apply_required_headers(cmd, "curl", {}) == "noop"
+    assert kali._apply_required_headers(cmd, "curl", {}) == "none_required"
     assert cmd == original
 
 
@@ -102,7 +102,7 @@ def test_idempotent_when_header_already_present():
     cmd = ["curl", "-H", "X-Bug-Bounty: handle", "https://target.example"]
     original = list(cmd)
     status = kali._apply_required_headers(cmd, "curl", _HEADERS)
-    assert status == "noop"
+    assert status == "already_present"
     assert cmd == original
 
 
@@ -111,7 +111,7 @@ def test_idempotent_case_insensitive_header_name():
     cmd = ["curl", "-H", "x-bug-bounty : handle", "https://target.example"]
     original = list(cmd)
     status = kali._apply_required_headers(cmd, "curl", _HEADERS)
-    assert status == "noop"
+    assert status == "already_present"
     assert cmd == original
 
 

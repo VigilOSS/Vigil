@@ -35,6 +35,7 @@ COMMAND_RUN_FTS_COLUMNS = (
     "notes",
     "intent",
     "technique",
+    "target_host",
 )
 ARTIFACT_FTS_COLUMNS = (
     "relative_path",
@@ -249,7 +250,7 @@ def _replace_with_legacy_fts(
 
 @pytest.mark.parametrize(
     "dropped_column",
-    ["tool_bin", "intent"],
+    ["tool_bin", "intent", "target_host"],
 )
 def test_command_runs_fts_rebuilds_on_column_drift(isolate_settings, dropped_column):
     db_module.init_db()

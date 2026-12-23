@@ -22,7 +22,7 @@ from .dependency_picture import (
 from .config import ENGAGEMENT_BINDING_CONTRACT
 from .intel_types import INTEL_TYPES
 from .kali_audit import ALLOWED_PHASES as ALLOWED_PHASES, _enum_reject_message
-from .kali_output import KALI_EXIT_CODES as KALI_EXIT_CODES
+from .kali_output import KALI_EXIT_CODES as KALI_EXIT_CODES, REQUIRED_HEADER_STATUSES
 from .phases import canonical_phase
 from .schema_validation import load_schema
 from .skip_reasons import CODE_SKIP_REASONS as CODE_SKIP_REASONS
@@ -1557,7 +1557,12 @@ _KALI_VERB_NOTES: dict[str, tuple[str, ...]] = {
         "Usage: `vigil assess kali gf <pattern> -i <urls-file> [-o <out>]`; `--list` enumerates the installed patterns. The corpus is read host-side and piped over `docker exec -i` to gf in the runtime (no container-path translation).",
     ),
     "exec": (
-        "Use only when no typed verb fits. Tool-name attribution falls back to argv[0] for audit recording.",
+        "Use only when no typed verb fits. The audit row's tool name is derived from the command: a shell wrapper's (`bash -c`, `bash -lc`) inner command — in a pipeline, the last stage that is not a text filter such as head/jq/tee — or a launcher's child. The WAF/challenge check reads the output of every run that executes an HTTP client (curl, wget, httpx, ...), wrapped or not.",
+        "`required_header_status` on the result and in the audit row's notes says what was checked for the program's attribution headers: "
+        + "; ".join(f"`{status}` = {meaning}" for status, meaning in REQUIRED_HEADER_STATUSES.items())
+        + ". A run whose requests cannot be shown to carry them is refused before it starts, so it has no status.",
+        "--identity never replaces a cookie the command sets itself (curl -b/--cookie, a written Cookie header). When one command makes several requests, stderr says how many it rewrote and the row's notes record identity_injected_requests; a step meant as an anonymous or other-identity control opts out with -H 'Cookie:' or takes its credentials from --identity-env.",
+        "A curl request whose URL has a literal `.`/`..` path segment runs with --path-as-is, so the path leaves as written instead of being collapsed by curl; resolved_argv shows the flag.",
         "THE RUNTIME IS A TOOL SANDBOX, NOT A COPY OF YOUR HOST — these gaps fail silently or mid-run, so plan around them rather than rediscovering them: "
         "(a) `/engagements/$ENGAGEMENT_KEY/...` is the bind mount and the only path whose contents survive back to the host (it is the same bytes as the host's engagement directory); "
         "(b) there is NO `vigil` executable in the container — `command -v vigil` finds nothing, so a helper script that shells out to `vigil assess ...` passes on the host and dies with exit 127 here. A script you run inside the runtime must be self-contained (stdlib, or the image's own installed libraries): pass what it needs in as argv, read manifests and scope.json off the bind mount directly, and make the `vigil assess` recording calls from the host once the run returns; "

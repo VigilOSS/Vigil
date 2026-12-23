@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import scope as scope_lib
-from .kali_tool_naming import _SHELL_BINARIES
+from .kali_tool_naming import _SHELL_BINARIES, _SHELL_C_FLAG_RE
 
 
 @dataclasses.dataclass
@@ -71,23 +71,40 @@ class KaliResult:
     # behave unexpectedly". Empty list only when a caller never populates it.
     resolved_argv: list[str] = dataclasses.field(default_factory=list)
     # ROE attribution-header compliance for THIS run, so the record STATES what
-    # was checked instead of leaving it assumed. One of:
-    #   ``none_required``      — the program declares no required_headers;
-    #   ``injected``/``noop``  — the headers are on the argv (or already were);
-    #   ``self_attributed``    — the tool applies them itself (the browser verb);
-    #   ``skipped``            — a passive/DNS/L3-L4 tool that sends no HTTP to
-    #                            the in-scope target, so none can ride;
-    #   ``not_applicable_offline`` — every executable is declared to make no
-    #                            target traffic (``which``, ``jsluice``, …);
-    #   ``referenced_in_script`` — a script FILE, whose non-comment text
-    #                              references every required header (a text scan,
-    #                              not proof that each request carries it);
-    #   ``not_applicable_no_in_scope_url`` — no literal admitted request found;
-    #   ``unknown_dynamic_target`` — target attribution is dynamic/unknown;
-    #   ``unknown_script_unreadable`` — the exact selected file was unavailable;
-    #   ``warned``             — an unclassifiable tool with no script to read;
-    #                            the run proceeded unattributed.
+    # was checked instead of leaving it assumed: one key of
+    # ``REQUIRED_HEADER_STATUSES`` (below), also written to the audit row's notes.
     required_header_status: str = "none_required"
+
+
+# ``required_header_status`` vocabulary and meaning, rendered verbatim into the
+# `kali exec` contract. A run whose requests cannot be shown to carry the
+# program-required headers (a tool Vigil cannot fill and no program text to read,
+# targets built at run time, an unreadable script, a literal request to a
+# declared target that omits them) is refused before it starts, so it never
+# records a status.
+REQUIRED_HEADER_STATUSES: dict[str, str] = {
+    "none_required": "the program declares no required headers",
+    "injected": "Vigil added the missing headers to the request(s)",
+    "already_present": (
+        "every required header was already on the command as written, so the "
+        "request(s) carried it and nothing was added"
+    ),
+    "self_attributed": "the tool applies them itself (the `kali browser` driver)",
+    "skipped": (
+        "a passive, archive, DNS or L3/L4 tool that sends no HTTP request to the target"
+    ),
+    "not_applicable_offline": "every executable the run starts is declared to make no target traffic",
+    "referenced_in_script": (
+        "the script or inline program names every required header (a text check, "
+        "not proof that each request carries it)"
+    ),
+    "not_applicable_no_in_scope_url": (
+        "every literal request in the program text names a host outside the declared hosts"
+    ),
+    "declared_no_target_requests": (
+        "the caller stated --no-target-requests '<why>', recorded as no_target_requests_reason"
+    ),
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -164,6 +181,29 @@ _TRANSPORT_FAIL_STDERR_NEEDLES = (
 def is_http_prober(tool_name: str) -> bool:
     """True when ``tool_name`` is an HTTP prober the http=000 guard applies to."""
     return (tool_name or "").strip().lower() in _HTTP_PROBER_TOOLS
+
+
+# HTTP clients whose stdout can carry the response body the W1 WAF guard reads:
+# the HTTP probers plus wget, which a shell step uses the way it uses curl.
+_WAF_INSPECTED_CLIENTS = _HTTP_PROBER_TOOLS | frozenset({"wget"})
+
+
+def http_response_clients(tool_name: str, cmd: list[str]) -> set[str]:
+    """The HTTP clients a run executes whose response its stdout may carry.
+
+    Reads what the command RUNS, not only its derived tool name: a ``bash -lc``
+    body, every pipeline stage (``curl … | head`` derives no ``head`` blind
+    spot), and launcher children all count. The declared ``tool_name`` counts
+    too, for a typed verb whose argv head is an interpreter. A run that executes
+    no HTTP client (``cat saved.html``, the ``browser`` verb's driver) yields an
+    empty set, so a stored body is never mistaken for a live response.
+    """
+    names = {(tool_name or "").strip()} | scope_lib.execution_tools(cmd)
+    return {
+        Path(name).name.lower()
+        for name in names
+        if Path(name).name.lower() in _WAF_INSPECTED_CLIENTS
+    }
 
 
 def detect_transport_error(
@@ -788,15 +828,26 @@ def extract_probe_response_headers(
         parse it (this also covers combined short flags like ``-sSi`` since we
         key off the leading ``HTTP/`` status line, not the argv).
 
+    Both apply to the tool named ``tool_name`` and to any simple command the
+    argv runs (a ``bash -c`` body, a launcher child), so a shell-wrapped probe
+    threads the same headers as a direct one.
+
     Returns ``None`` when no headers are recoverable — the documented fail-safe
     degraded mode where the body-only / status-shape heuristic stands alone.
     """
     if not stdout_preview:
         return None
     name = (tool_name or "").strip().lower()
-    if name == "httpx" and any(t in ("-json", "-j", "--json") for t in (cmd or [])):
+    commands, _ambiguous = _simple_commands(cmd or [])
+    if name:
+        commands = [[name, *(str(token) for token in (cmd or [])[1:])], *commands]
+    heads = [(Path(words[0]).name.lower(), words) for words in commands if words]
+    if any(
+        head == "httpx" and any(t in ("-json", "-j", "--json") for t in words)
+        for head, words in heads
+    ):
         return _headers_from_httpx_json(stdout_preview)
-    if name == "curl":
+    if any(head == "curl" for head, _words in heads):
         return _headers_from_curl_dump(stdout_preview)
     return None
 
@@ -886,7 +937,9 @@ def _required_headers(engagement_dir: Path) -> dict[str, str]:
 #                  or is meaningless, so silently skip (never warn).
 #   * else       — HTTP-to-target tools whose header flag can't carry an inline
 #                  value (wafw00f's ``-H``/``--headers`` reads a FILE, not a
-#                  string) or an unknown tool: WARN (never block).
+#                  string) or an unknown tool: ``warned``, which
+#                  ``kali.prepare_execution_command`` resolves by reading the
+#                  program text or refuses before the run starts.
 #
 # This classifier + injector lives here (rather than in kali.py) so BOTH the
 # container path (kali.kali_exec) AND the audited host path (the recon
@@ -1111,20 +1164,61 @@ def audited_execution_policy(
     }
 
 
-def _existing_header_names(cmd: list[str]) -> set[str]:
-    """Lower-cased header names already present as ``-H`` values in ``cmd``.
+# Options with which a tool sends a Cookie header the command author wrote
+# (a ``name=value`` string, or for curl a cookie file it reads). Per tool,
+# because the same short flag means something else elsewhere: sqlmap's ``-b`` is
+# ``--banner`` and dalfox's ``-b`` is its blind-XSS callback. curl's
+# ``-c``/``--cookie-jar`` only WRITES a jar, so it sends nothing and is absent.
+_AUTHOR_COOKIE_FLAGS: dict[str, tuple[str, ...]] = {
+    "curl": ("-b", "--cookie"),
+    "wget": ("--load-cookies",),
+    "ffuf": ("-b",),
+    "sqlmap": ("--cookie", "--load-cookies"),
+    "dalfox": ("-C", "--cookie"),
+}
+_HEADER_VALUE_FLAGS = ("-H", "--header", "-header")
 
-    Splits each ``-H`` argument on the first colon and tolerates a space before
-    it (``Name:`` and ``Name :``) so the idempotency check matches regardless of
-    spacing.
+
+def _option_values(tokens: list[str], flags: tuple[str, ...]) -> list[str]:
+    """Every value ``tokens`` passes to one of ``flags``, in any spelling.
+
+    Covers ``-H value``, ``--header=value`` and, for a single-letter short flag,
+    the attached ``-Hvalue`` form.
+    """
+    values: list[str] = []
+    for idx, token in enumerate(tokens):
+        for flag in flags:
+            if token == flag and idx + 1 < len(tokens):
+                values.append(tokens[idx + 1])
+            elif flag.startswith("--") and token.startswith(f"{flag}="):
+                values.append(token[len(flag) + 1:])
+            elif len(flag) == 2 and token.startswith(flag) and len(token) > 2:
+                values.append(token[2:])
+    return values
+
+
+def _sets_author_cookie(tokens: list[str], tool: str) -> bool:
+    """True when ``tokens`` (one invocation of ``tool``) sends a cookie of its own."""
+    flags = _AUTHOR_COOKIE_FLAGS.get(Path(tool).name.lower(), ())
+    return bool(flags and _option_values(tokens, flags))
+
+
+def _existing_header_names(cmd: list[str], tool: str = "") -> set[str]:
+    """Lower-cased header names ``cmd`` already sends.
+
+    Reads every header-option spelling (``-H v``, ``-Hv``, ``--header v``,
+    ``--header=v``, httpx/nuclei ``-header v``), splitting on the first colon and
+    tolerating a space before it (``Name:`` and ``Name :``). When ``tool`` is
+    given, its own cookie option (curl ``-b``/``--cookie``, …) counts as a
+    ``Cookie`` header: the request already carries the cookie the author chose.
     """
     names: set[str] = set()
-    for idx, token in enumerate(cmd):
-        if token == "-H" and idx + 1 < len(cmd):
-            value = cmd[idx + 1]
-            head = value.split(":", 1)[0].strip()
-            if head:
-                names.add(head.lower())
+    for value in _option_values(cmd, _HEADER_VALUE_FLAGS):
+        head = value.split(":", 1)[0].strip()
+        if head:
+            names.add(head.lower())
+    if tool and _sets_author_cookie(cmd, tool):
+        names.add("cookie")
     return names
 
 
@@ -1149,8 +1243,8 @@ def _inject_tool_flag_headers(
 ) -> str:
     """Inject required header(s) into ``cmd`` via a non-``-H`` tool's own flag.
 
-    Returns ``"injected"`` when a missing header was added, ``"noop"`` when every
-    required header is already present. Idempotent on the header NAME.
+    Returns ``"injected"`` when a missing header was added, ``"already_present"``
+    when every required header is already present. Idempotent on the header NAME.
     """
     inject_flag, single_block = _REQUIRED_HEADER_FLAG_SPECS[tool]
     if single_block:
@@ -1169,7 +1263,7 @@ def _inject_tool_flag_headers(
                     existing.add(head.lower())
         missing = [(n, v) for n, v in headers.items() if n.lower() not in existing]
         if not missing:
-            return "noop"
+            return "already_present"
         addition = "\n".join(f"{n}: {v}" for n, v in missing)
         if last_idx is not None:
             cmd[last_idx + 1] = f"{cmd[last_idx + 1]}\n{addition}"
@@ -1188,7 +1282,7 @@ def _inject_tool_flag_headers(
         cmd.extend([inject_flag, f"{name}: {value}"])
         existing.add(name.lower())
         injected = True
-    return "injected" if injected else "noop"
+    return "injected" if injected else "already_present"
 
 
 # --------------------------------------------------------------------------- #
@@ -1202,11 +1296,10 @@ def _inject_tool_flag_headers(
 # (``--header`` for wget) right after each recognized sub-command head that lacks
 # it.
 #
-# BEST-EFFORT, NEVER fail-closed: a missing attribution header is a REDUCED
-# REWARD, not a ban-risk, and a hard block would stall a legitimate multi-curl
-# probe mid-hunt and hurt performance. When the script can't be safely lexed, or
-# carries no -H-capable sub-command, we leave it untouched and let the caller
-# WARN (or silently skip a purely-passive wrapper). We never raise, never block.
+# BEST-EFFORT, never raising: when the script can't be safely lexed, or carries
+# no -H-capable sub-command, we leave it untouched and return ``none``; the
+# caller classifies the run (a purely-passive wrapper is skipped) and
+# ``kali.prepare_execution_command`` reads the program text or refuses it.
 
 # curl/wget plus the other -H-capable injectable tools that may appear as a
 # sub-command head inside a shell script. wget's header flag is ``--header``;
@@ -1229,12 +1322,6 @@ _SHELL_SUBCMD_HEAD_RE = re.compile(
     + r")(?=\s|\Z|[;&|)<>])",
     re.IGNORECASE,
 )
-
-# A shell command-string flag: a bare ``-c`` OR a combined short-option bundle
-# ending in ``c`` (``bash -lc`` / ``sh -ec`` / ``-xc``). ``c`` must be LAST so the
-# script is still the next argument; ``-cl`` etc. are not command-string forms.
-_SHELL_C_FLAG_RE = re.compile(r"-[A-Za-z]*c")
-
 
 def _shell_script_index(cmd: list[str]) -> Optional[int]:
     """Index of the ``-c`` script argument when ``cmd`` is a sh/bash command-string
@@ -1305,41 +1392,36 @@ def _shell_segment_end(script: str, start: int) -> int:
 
 
 def _segment_has_header(segment: str, name: str) -> bool:
-    """True when ``segment`` (one sub-command's text) already carries a ``-H`` /
-    ``--header`` naming ``name`` (case-insensitive). Tolerates ``-H Name: v``,
-    ``-HName: v``, ``--header Name: v`` and ``--header=Name: v``. An unparseable
-    segment is treated as already-present so we never risk a double-inject."""
+    """True when ``segment`` (one sub-command's text) already sends ``name``
+    (case-insensitive) — see :func:`_existing_header_names`, whose spellings it
+    shares, with the segment's own head naming the tool whose cookie option
+    counts. An unparseable segment is treated as already-present so we never
+    risk a double-inject."""
     try:
         tokens = shlex.split(segment)
     except ValueError:
         return True
-    name_l = name.strip().lower()
-    for i, tok in enumerate(tokens):
-        candidate = ""
-        if tok in ("-H", "--header") and i + 1 < len(tokens):
-            candidate = tokens[i + 1]
-        elif tok.startswith("-H") and len(tok) > 2:
-            candidate = tok[2:]
-        elif tok.startswith("--header="):
-            candidate = tok[len("--header="):]
-        if candidate and candidate.split(":", 1)[0].strip().lower() == name_l:
-            return True
-    return False
+    return name.strip().lower() in _existing_header_names(tokens, tokens[0] if tokens else "")
 
 
 def _inject_headers_into_script(
-    script: str, headers: dict[str, str]
+    script: str, headers: dict[str, str], *, counts: dict | None = None
 ) -> tuple[str, str]:
     """Best-effort inject required header(s) into a shell ``-c`` script's
     curl/wget/-H-capable sub-commands.
 
     Returns ``(status, new_script)`` where status is:
       * ``"injected"`` — at least one header was inserted into a sub-command;
-      * ``"noop"``     — injectable sub-command(s) found, every required header
-                         already present (idempotent);
+      * ``"already_present"`` — injectable sub-command(s) found, every required
+                         header already present (idempotent);
       * ``"none"``     — no -H-capable sub-command found, OR the script could not
                          be safely lexed (unbalanced quote). The caller decides
                          warn-vs-skip; we never edit the script in this case.
+
+    ``counts`` (optional out-dict) receives ``requests`` (injectable
+    sub-commands found), ``rewritten`` (how many got a header) and, when
+    ``headers`` includes a Cookie, ``author_cookie_kept`` (sub-commands that send
+    their own cookie, or opt out with an empty ``-H 'Cookie:'``, and were left so).
     """
     # Whole-script sanity lex: an unbalanced quote means we cannot reason about
     # token boundaries safely, so we decline to edit (best-effort, never block).
@@ -1353,6 +1435,7 @@ def _inject_headers_into_script(
         return "none", script
 
     insertions: list[tuple[int, str]] = []
+    cookie_kept = 0
     for m in matches:
         cmd_word = m.group("cmd").lower()
         seg_end = _shell_segment_end(script, m.end("cmd"))
@@ -1361,13 +1444,20 @@ def _inject_headers_into_script(
         addition = ""
         for name, value in headers.items():
             if _segment_has_header(segment, name):
+                if name.strip().lower() == "cookie":
+                    cookie_kept += 1
                 continue
             addition += f" {flag} {shlex.quote(f'{name}: {value}')}"
         if addition:
             insertions.append((m.end("cmd"), addition))
+    if counts is not None:
+        counts["requests"] = len(matches)
+        counts["rewritten"] = len(insertions)
+        if any(name.strip().lower() == "cookie" for name in headers):
+            counts["author_cookie_kept"] = cookie_kept
 
     if not insertions:
-        return "noop", script
+        return "already_present", script
 
     new_script = script
     for pos, text in sorted(insertions, key=lambda pair: pair[0], reverse=True):
@@ -1377,15 +1467,17 @@ def _inject_headers_into_script(
 
 def _apply_required_headers(
     cmd: list[str], tool_name: str, headers: dict[str, str],
-    *, classify_passive: bool = True, write_back_on_noop: bool = False,
+    *, classify_passive: bool = True, write_back_when_present: bool = False,
+    counts: dict | None = None,
 ) -> str:
     """Inject program-mandated attribution header(s) into an HTTP command argv.
 
     Returns one of ``"injected"``, ``"self_attributed"``, ``"skipped"``,
-    ``"warned"``, ``"noop"``:
-      * ``"noop"``    — no required headers to apply, or every header was
-                        already present (idempotent — an identity may have
-                        injected the same header on an injectable tool).
+    ``"warned"``, ``"already_present"``, ``"none_required"``:
+      * ``"none_required"`` — no headers to apply.
+      * ``"already_present"`` — every header is already on the argv
+                        (idempotent — an identity may have injected the same
+                        header on an injectable tool), so the request carries it.
       * ``"self_attributed"`` — the tool applies the headers itself, off the
                         argv (``browser``, via the Playwright driver). Nothing
                         to inject here and nothing to warn about.
@@ -1402,9 +1494,11 @@ def _apply_required_headers(
                         header (wafw00f) or an unknown tool; cmd is left untouched
                         and the caller warns without blocking execution.
 
-    Idempotency: a header is skipped when an existing ``-H`` value already names
-    it (case-insensitive on the header name, tolerating ``Name:`` and
-    ``Name :``), so an identity-injected header is never duplicated.
+    Idempotency: a header is skipped when the argv already sends it (any
+    header-option spelling, case-insensitive on the name; the tool's own cookie
+    option counts as a Cookie — see :func:`_existing_header_names`), so an
+    identity-injected header is never duplicated and an author-set cookie is
+    never overwritten.
 
     Shell-wrapper best-effort (W5): when ``cmd`` is a ``sh -c``/``bash -c``
     wrapper, the header is injected into the recognized curl/wget sub-commands
@@ -1413,27 +1507,34 @@ def _apply_required_headers(
     we fall back to classifying by ``tool_name`` (silent ``skipped`` for a
     passive wrapper, else ``warned``) and NEVER append ``-H`` to the shell argv.
 
-    ``classify_passive`` / ``write_back_on_noop`` are the only two divergences
-    the identity door (:func:`_apply_identity_headers`) needs.
+    ``classify_passive`` / ``write_back_when_present`` are the only two divergences
+    the identity door (:func:`_apply_identity_headers`) needs. ``counts`` is the
+    optional out-dict :func:`_inject_headers_into_script` fills; a single
+    invocation reports one request.
     """
     if not headers:
-        return "noop"
+        return "none_required"
     if classify_passive and argv_makes_no_target_traffic(cmd):
         return "not_applicable_offline"
 
     script_idx = _wrapped_shell_script_index(cmd)
     if script_idx is not None:
-        status, new_script = _inject_headers_into_script(cmd[script_idx], headers)
-        if status == "injected" or (write_back_on_noop and status == "noop"):
+        status, new_script = _inject_headers_into_script(
+            cmd[script_idx], headers, counts=counts
+        )
+        if status == "injected" or (write_back_when_present and status == "already_present"):
             cmd[script_idx] = new_script
             return status
-        if status == "noop":
-            return "noop"
+        if status == "already_present":
+            return status
         # No -H-capable sub-command was edited (none present, or unsafe to lex).
-        # Classify by the derived tool name so a passive/archive wrapper stays
-        # silent and any other wrapper WARNs — but never append -H to the shell
-        # argv, where it would become a positional param and miss the tool.
-        if classify_passive and tool_name.lower() in _REQUIRED_HEADER_SKIP:
+        # A body whose every command is passive/archive/DNS/L3-L4 (or offline)
+        # stays silent; any other body WARNs, so the caller reads its program
+        # text. Classified by what the body RUNS, not the derived tool name:
+        # `subfinder -d x; python3 probe.py` derives subfinder, but probe.py
+        # still sends requests. Never append -H to the shell argv, where it
+        # would become a positional param and miss the tool.
+        if classify_passive and _body_is_passive(cmd):
             return "skipped"
         return "warned"
 
@@ -1444,23 +1545,43 @@ def _apply_required_headers(
         if name_lower in _REQUIRED_HEADER_SKIP:
             return "skipped"
     if name_lower in _REQUIRED_HEADER_FLAG_SPECS:
-        return _inject_tool_flag_headers(cmd, name_lower, headers)
-    if name_lower not in _REQUIRED_HEADER_INJECTABLE:
+        status = _inject_tool_flag_headers(cmd, name_lower, headers)
+    elif name_lower not in _REQUIRED_HEADER_INJECTABLE:
         return "warned"
+    else:
+        existing = _existing_header_names(cmd, name_lower)
+        cookie_kept = "cookie" in existing and any(
+            name.lower() == "cookie" for name in headers
+        )
+        injected = False
+        for name, value in headers.items():
+            if name.lower() in existing:
+                continue
+            cmd.extend(["-H", f"{name}: {value}"])
+            existing.add(name.lower())
+            injected = True
+        status = "injected" if injected else "already_present"
+        if counts is not None and cookie_kept:
+            counts["author_cookie_kept"] = 1
+    if counts is not None:
+        counts["requests"] = 1
+        counts["rewritten"] = 1 if status == "injected" else 0
+    return status
 
-    existing = _existing_header_names(cmd)
-    injected = False
-    for name, value in headers.items():
-        if name.lower() in existing:
-            continue
-        cmd.extend(["-H", f"{name}: {value}"])
-        existing.add(name.lower())
-        injected = True
-    return "injected" if injected else "noop"
+
+def _body_is_passive(cmd: list[str]) -> bool:
+    """True when every command a shell-wrapped ``cmd`` runs sends no HTTP to the target."""
+    commands, ambiguous = _simple_commands(cmd)
+    return bool(commands) and not ambiguous and all(
+        Path(words[0]).name.lower() in _REQUIRED_HEADER_SKIP
+        or _command_makes_no_target_traffic(words)
+        for words in commands
+    )
 
 
 def _apply_identity_headers(
-    cmd: list[str], tool_name: str, headers: dict[str, str]
+    cmd: list[str], tool_name: str, headers: dict[str, str],
+    *, counts: dict | None = None,
 ) -> str:
     """Inject identity headers through the required-header transformer.
 
@@ -1473,7 +1594,8 @@ def _apply_identity_headers(
     silent ``skipped``.
     """
     return _apply_required_headers(
-        cmd, tool_name, headers, classify_passive=False, write_back_on_noop=True
+        cmd, tool_name, headers, classify_passive=False, write_back_when_present=True,
+        counts=counts,
     )
 
 
@@ -1582,6 +1704,67 @@ def handwritten_auth_headers(cmd: list[str]) -> list[str]:
         for name in _AUTH_HEADER_NAMES
         if any(_segment_has_header(hay, name) for hay in haystacks)
     ]
+
+
+# --------------------------------------------------------------------------- #
+# curl literal dot segments (--path-as-is)
+# --------------------------------------------------------------------------- #
+#
+# curl removes literal ``.`` and ``..`` path segments client-side (RFC 3986
+# dot-segment removal) unless it is given ``--path-as-is``, so
+# ``curl https://host/static/../../etc/passwd`` requests ``/etc/passwd`` and a
+# traversal probe never leaves the machine as written. Encoded forms (``%2e``)
+# and ``//`` are sent untouched, so only a literal segment needs the flag.
+
+_PATH_AS_IS_FLAG = "--path-as-is"
+
+
+def _has_literal_dot_segment(token: str) -> bool:
+    """True when ``token`` is an http(s) URL whose path has a ``.``/``..`` segment."""
+    match = re.match(r"(?i)^https?://[^/?#]*(/[^?#]*)", token)
+    if not match:
+        return False
+    return any(segment in {".", ".."} for segment in match.group(1).split("/"))
+
+
+def _curl_needs_path_as_is(tokens: list[str]) -> bool:
+    return _PATH_AS_IS_FLAG not in tokens and any(
+        _has_literal_dot_segment(token) for token in tokens[1:]
+    )
+
+
+def apply_curl_path_as_is(cmd: list[str]) -> int:
+    """Add ``--path-as-is`` to each curl invocation whose URL has a literal dot segment.
+
+    Covers a direct curl (behind any transparent launcher) and every curl
+    sub-command of a ``sh -c`` / ``bash -c`` body. Mutates ``cmd`` in place and
+    returns how many curl invocations it changed; an unlexable body is left alone.
+    """
+    effective = scope_lib._unwrap_launcher_argv([str(token) for token in cmd])
+    if effective and Path(effective[0]).name.lower() == "curl":
+        if _curl_needs_path_as_is(effective):
+            cmd.append(_PATH_AS_IS_FLAG)
+            return 1
+        return 0
+    script_idx = _wrapped_shell_script_index(cmd)
+    if script_idx is None:
+        return 0
+    script = cmd[script_idx]
+    insertions: list[int] = []
+    for match in _SHELL_SUBCMD_HEAD_RE.finditer(script):
+        if match.group("cmd").lower() != "curl":
+            continue
+        segment = script[match.start("cmd") : _shell_segment_end(script, match.end("cmd"))]
+        try:
+            tokens = shlex.split(segment)
+        except ValueError:
+            continue
+        if _curl_needs_path_as_is(tokens):
+            insertions.append(match.end("cmd"))
+    for position in reversed(insertions):
+        script = f"{script[:position]} {_PATH_AS_IS_FLAG}{script[position:]}"
+    cmd[script_idx] = script
+    return len(insertions)
 
 
 # --------------------------------------------------------------------------- #

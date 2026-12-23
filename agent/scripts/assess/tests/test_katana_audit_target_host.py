@@ -9,8 +9,9 @@ crawl instead of an empty column:
 * one distinct seed host -> that host, exactly what the exact-match filter wants;
 * several -> the sorted distinct hosts joined by ``,`` (a hostname never holds a
   comma), bounded by the 512-character request field;
-* a list that cannot be read beneath the engagement, or whose hosts do not fit,
-  stays empty rather than naming some of its seeds as if they were all of them.
+* a list whose hosts do not all fit records the sorted hosts that do, and the
+  row's notes say how many it left out, so the column is never read as all of them;
+* a list that cannot be read beneath the engagement stays empty.
 """
 from __future__ import annotations
 
@@ -89,7 +90,7 @@ def test_katana_list_outside_the_engagement_or_unreadable_stays_empty(tmp_path):
     assert _extract_target_host("katana", ["katana", "-list", foreign]) == ""
 
 
-def test_katana_list_whose_hosts_do_not_fit_stays_empty(tmp_path):
+def test_katana_list_whose_hosts_do_not_fit_records_the_hosts_that_do(tmp_path):
     engagement = _engagement(tmp_path)
     hosts = [f"https://host-{n:03d}.example.com/" for n in range(40)]
     seeds = _seed_file(engagement, hosts)
@@ -97,7 +98,10 @@ def test_katana_list_whose_hosts_do_not_fit_stays_empty(tmp_path):
     host = _extract_target_host("katana", ["katana", "-list", seeds], engagement_dir=engagement)
 
     assert len(",".join(f"host-{n:03d}.example.com" for n in range(40))) > MAX_COMMAND_RUN_TARGET_HOST_LEN
-    assert host == ""
+    recorded = host.split(",")
+    assert 0 < len(recorded) < 40
+    assert len(host) <= MAX_COMMAND_RUN_TARGET_HOST_LEN
+    assert recorded == [f"host-{n:03d}.example.com" for n in range(len(recorded))]
 
 
 def _pre_exec(cmd: list[str], engagement: Path) -> dict:

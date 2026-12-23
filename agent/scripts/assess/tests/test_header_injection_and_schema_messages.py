@@ -225,10 +225,10 @@ def test_identity_headers_do_not_classify_passive_tools() -> None:
     assert cmd == ["gau", "acme.example"]
 
 
-def test_no_headers_is_noop_on_both_doors() -> None:
+def test_no_headers_is_none_required_on_both_doors() -> None:
     cmd = ["curl", "https://acme.example"]
-    assert kali_output._apply_required_headers(cmd, "curl", {}) == "noop"
-    assert kali_output._apply_identity_headers(cmd, "curl", {}) == "noop"
+    assert kali_output._apply_required_headers(cmd, "curl", {}) == "none_required"
+    assert kali_output._apply_identity_headers(cmd, "curl", {}) == "none_required"
     assert cmd == ["curl", "https://acme.example"]
 
 
@@ -250,11 +250,11 @@ def test_wrapped_shell_script_already_carrying_the_header() -> None:
     required = ["bash", "-lc", script]
     assert kali_output._apply_required_headers(
         required, "curl", {"Cookie": "sid=abc"}
-    ) == "noop"
+    ) == "already_present"
     identity = ["bash", "-lc", script]
     assert kali_output._apply_identity_headers(
         identity, "curl", {"Cookie": "sid=abc"}
-    ) == "noop"
+    ) == "already_present"
     # Pinned exactly as they stand: the no-op rewrite is a byte-identical
     # script here, so neither door's write-back decision is observable.
     assert required[2] == script

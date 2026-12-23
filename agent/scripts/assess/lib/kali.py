@@ -114,9 +114,11 @@ from .kali_output import (
     _simple_commands,
     _utcnow_iso,
     _wrapped_shell_script_index,
+    apply_curl_path_as_is,
     curl_multi_arm_warning,
     detect_transport_error,
     detect_waf_challenge,
+    http_response_clients,
     extract_http_status,
     extract_probe_response_headers,
     handwritten_auth_headers,
@@ -235,6 +237,7 @@ def _emit_probe_run(
     cmd: list[str],
     evidence_ref: str,
     stdout_preview: str = "",
+    command_run_id: int | None = None,
 ) -> None:
     """Best-effort auto-emit one probe_run from a finished Kali run.
 
@@ -264,6 +267,12 @@ def _emit_probe_run(
         crediting coverage for it is how a blind spot gets closed on paper. For
         access-control and auth an explicit 401/403 IS the measurement, so it
         stands; other 4xx/5xx responses remain errors.
+      * The row is bound to its run (``command_run_id``), and the backend keys it
+        per run: a later run's row never re-attributes, re-points or downgrades
+        this one, and no auto row ever overwrites a deliberate ``record-probe``.
+      * A run that names no single target host (list mode, a dynamic URL) emits
+        NO row and says so: an unanchored row can never map to an application
+        unit or a per-input cell, so it would only be noise.
 
     BEST-EFFORT: any failure warns to stderr and returns; it must NEVER block or
     fail the tool run, and must not raise.
@@ -302,10 +311,18 @@ def _emit_probe_run(
         if not target_host:
             target_host = _extract_target_host(tool_name, cmd)
         if not _is_plausible_host(target_host):
-            # An honest UNKNOWN anchor beats a guaranteed 422. The backend caps
-            # target_host at 256 chars, and a refused POST costs the WHOLE probe
-            # row — i.e. this run's depth credit — not just the bad field.
+            # The backend caps target_host at 256 chars, and a value that is not
+            # a host maps to no application unit anyway.
             target_host = ""
+        if not target_host:
+            print(
+                f"note: no probe row recorded for this {attack_family} run: its argv "
+                "names no single target host (a list file or a run-time URL), so the "
+                "row could not map to any host. Record each target's outcome with "
+                "`vigil assess record-probe --target-host <host> ...`.",
+                file=sys.stderr,
+            )
+            return
         payload = {
             "target_host": target_host,
             "target_path": target_path,
@@ -320,6 +337,7 @@ def _emit_probe_run(
             "result_status": result_status,
             "observed_http_status": observed_http_status,
             "evidence_ref": evidence_ref,
+            "command_run_id": command_run_id,
         }
         client.post("probe-runs", payload)
     except Exception as exc:  # noqa: BLE001 — best-effort, must never break a run
@@ -824,7 +842,8 @@ def prepare_browser_identity_material(
 
 
 def _apply_identity_material(
-    cmd: list[str], tool_name: str, material: dict, *, probe: bool = False
+    cmd: list[str], tool_name: str, material: dict, *, probe: bool = False,
+    report: dict | None = None,
 ) -> str:
     """Inject a named identity's auth headers/cookies into an HTTP command argv so
     the request actually runs AS that identity.
@@ -836,11 +855,14 @@ def _apply_identity_material(
       * ``"no_head"``     — the material is fine, but this argv has no
                             header-capable command head to attach it to
                             (``bash /path/poc.sh``, nmap, an unknown binary).
+      * ``"already_present"`` — every header the material carries is already
+                            sent by the argv as written (a hand-set ``-H``, or the
+                            tool's own cookie option such as curl ``-b``); its
+                            value may not be this identity's, so we must not
+                            claim it, and the author's value is never replaced.
       * ``"unavailable"`` — nothing usable to apply: the store forbids replaying
                             this material, or it carries no header, no cookie for
-                            the request host and no bearer token, or a header of
-                            that name is already written on the argv (its value
-                            may not be this identity's, so we must not claim it).
+                            the request host and no bearer token.
 
     Anything other than ``"injected"`` MUST prevent relabeling, so a run that did
     not actually carry the identity's credentials is never counted as a distinct
@@ -851,6 +873,11 @@ def _apply_identity_material(
 
     ``probe=True`` marks the AUTH liveness-probe path, which may also replay a
     ``dead`` identity (that is how a dead verdict gets re-tested).
+
+    An injection that rewrites several requests (a multi-step ``-c`` body) says
+    so on stderr, since a step meant as an anonymous or other-identity control
+    now carries this identity too, and ``report["identity_injected_requests"]``
+    records the count for the audit row.
     """
     if not isinstance(material, dict):
         return "unavailable"
@@ -882,10 +909,49 @@ def _apply_identity_material(
         )
     if not pairs:
         return "unavailable"
-    status = _apply_identity_headers(cmd, tool_name, dict(pairs))
+    counts: dict = {}
+    status = _apply_identity_headers(cmd, tool_name, dict(pairs), counts=counts)
     if status == "injected":
+        _announce_identity_rewrites(counts, report)
         return "injected"
+    if status == "already_present":
+        return "already_present"
     return "no_head" if status == "warned" else "unavailable"
+
+
+def _identity_header_names(material: dict, cmd: list[str], tool_name: str) -> list[str]:
+    """The header names an identity would send on this argv."""
+    pairs = _identity_header_pairs(
+        material,
+        request_host=kali_resolve.target_host_port(tool_name, cmd)[0],
+        state_changing=_request_is_state_changing(cmd),
+    )
+    return [name for name, _value in pairs]
+
+
+def _announce_identity_rewrites(counts: dict, report: dict | None) -> None:
+    """Say how many requests ``--identity`` rewrote, and which it left alone."""
+    rewritten = int(counts.get("rewritten") or 0)
+    requests = int(counts.get("requests") or 0)
+    kept = int(counts.get("author_cookie_kept") or 0)
+    if report is not None:
+        report["identity_injected_requests"] = rewritten
+    if kept:
+        print(
+            f"note: --identity left the Cookie the command sets itself on {kept} "
+            "request(s) (-b/--cookie or a written Cookie header) and did not add "
+            "the identity's cookie there.",
+            file=sys.stderr,
+        )
+    if requests > 1:
+        print(
+            f"warning: --identity added this identity's credentials to {rewritten} "
+            f"of {requests} requests in this command. A step meant as an anonymous "
+            "or other-identity control must opt out with -H 'Cookie:' (and "
+            "-H 'Authorization:'), or take each step's credentials from "
+            "--identity-env instead of --identity.",
+            file=sys.stderr,
+        )
 
 
 def _nuclei_stages_disable_callbacks(cmd: list[str], *, depth: int = 0) -> bool:
@@ -1643,7 +1709,7 @@ def _attribute_wafw00f(
 
     An operator headers file is kept: its headers stay first and the required
     ones are added (required values win a name collision). Returns
-    ``"injected"`` or ``"noop"``; refuses a header wafw00f's file format would
+    ``"injected"`` or ``"already_present"``; refuses a header wafw00f's file format would
     silently drop, and an operator file Vigil cannot read beneath the engagement.
     """
     uncarriable = sorted(name for name, value in headers.items() if ":" in value)
@@ -1678,7 +1744,7 @@ def _attribute_wafw00f(
             )
         base = _wafw00f_header_lines(text)
         if all(base.get(name) == value for name, value in headers.items()):
-            return "noop"
+            return "already_present"
     merged = {**base, **headers}
     body = "".join(f"{name}: {value}\n" for name, value in merged.items())
     digest = hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
@@ -1702,7 +1768,7 @@ def _attributed_script_copy(
     The copy is written beside the original (content-addressed, so a re-run
     reuses it) and keeps its directory, so ``$0``-relative paths still resolve;
     the original is never edited. Returns the injector status: ``"injected"``
-    when ``cmd`` now runs the copy, ``"noop"`` when every request already carries
+    when ``cmd`` now runs the copy, ``"already_present"`` when every request already carries
     the headers, ``"none"`` when the script has no request the injector can reach.
     """
     status, attributed = _inject_headers_into_script(text, headers)
@@ -1877,7 +1943,7 @@ def _verify_required_headers_in_script(
         # whose literal requests all leave the declaration is not rewritten, so
         # the program handle never reaches a third party.
         copied = _attributed_script_copy(cmd, script, path, text, headers)
-        if copied in {"injected", "noop"}:
+        if copied in {"injected", "already_present"}:
             return copied
     if status == "in_scope":
         _refuse_unattributed_program(f"the script '{script}'", missing)
@@ -1990,16 +2056,22 @@ def prepare_execution_command(
     probe is how a dead verdict gets re-tested.
 
     ``report`` is an optional out-dict for facts the caller needs but that do not
-    belong in the return value: currently ``required_header_status``, one of
-    ``none_required`` / the ``_apply_required_headers`` vocabulary (which
-    includes ``not_applicable_offline`` for a run whose every executable is
-    declared to make no target traffic) /
-    ``referenced_in_script`` / ``not_applicable_no_in_scope_url`` /
-    ``unknown_dynamic_target`` / ``unknown_script_unreadable``. It is an
-    out-parameter rather than a widened return type because the string return is
-    a contract several callers monkeypatch.
+    belong in the return value: ``required_header_status`` (a key of
+    ``kali_output.REQUIRED_HEADER_STATUSES``), ``no_target_requests_reason`` when
+    the caller declared one, and ``identity_injected_requests`` (how many
+    requests ``--identity`` rewrote). It is an out-parameter rather than a
+    widened return type because the string return is a contract several callers
+    monkeypatch.
     """
     _apply_nuclei_oob_safety(cmd, explicit_oob=nuclei_oob_explicit)
+    path_as_is = apply_curl_path_as_is(cmd)
+    if path_as_is:
+        print(
+            f"note: added --path-as-is to {path_as_is} curl request(s) whose URL has a "
+            "literal ./.. path segment, so the path is sent as written instead of "
+            "being collapsed by curl (see resolved_argv).",
+            file=sys.stderr,
+        )
     multi_arm = curl_multi_arm_warning(cmd)
     if multi_arm:
         print(multi_arm, file=sys.stderr)
@@ -2051,9 +2123,22 @@ def prepare_execution_command(
                 ),
                 material,
                 probe=identity_probe,
+                report=report,
             )
             if status == "injected":
                 auth_context = identity_name or auth_context
+            elif status == "already_present":
+                # Every credential this identity carries is already written on
+                # the command, so none of the identity's own would reach the wire.
+                raise scope_lib.ScopePolicyError(
+                    f"requested identity '{identity}' could not be applied to tool "
+                    f"'{tool_name}': the command already sets every header it carries "
+                    f"({', '.join(_identity_header_names(material, cmd, tool_name))}), "
+                    "for example with -b/--cookie or -H, so the run would not send "
+                    "the identity's credentials. Drop the hand-set value to run as "
+                    "the identity, or drop --identity to send yours (it is then "
+                    "recorded as auth_context=anonymous)."
+                )
             elif status == "no_head":
                 # The credential is FINE; the argv has nowhere to put it. That
                 # needs the opposite remedy from a stale session, so say so.
@@ -2700,12 +2785,13 @@ def kali_exec(
                         # "resolution failed" when the tool simply takes no --resolve
                         # pin (e.g. wafw00f/nikto are http probers but NOT in
                         # RESOLVE_PIN_TOOLS). Message-only — control flow unchanged.
-                        if (
-                            kali_resolve._exe_name(cmd)
-                            not in kali_resolve.RESOLVE_PIN_TOOLS
-                        ):
+                        exe_name = kali_resolve._exe_name(cmd)
+                        if exe_name not in kali_resolve.RESOLVE_PIN_TOOLS:
+                            # Name the argv head: for a shell-wrapped curl the
+                            # derived tool is curl, but the pin would land on
+                            # the shell's argv, which takes none.
                             print(
-                                f"RUNTIME ERROR: {derived_tool_name} takes no --resolve "
+                                f"RUNTIME ERROR: {exe_name} takes no --resolve "
                                 "pin (not in the pinnable tool set), so the http=000 result "
                                 "cannot be retried with a host-resolved IP — leaving run "
                                 "flagged as a transport error (NOT a target verdict). Re-run "
@@ -2740,14 +2826,16 @@ def kali_exec(
         # marker whose SHAPE is a JS-only shell behind a CDN/edge). That body is
         # NOT a target verdict (404/patched/gated). Surfaced exactly like the
         # http=000 guard: out-of-band on the KaliResult + a loud stderr line +
-        # an agent-facing status='waf_challenge'. Runs for every HTTP prober
-        # regardless of runtime (a WAF challenge is not Docker-Desktop-specific),
-        # but never on a transport error (no real body to inspect) and never on
-        # non-HTTP-prober tools — in particular NOT on the ``browser`` recovery
-        # verb, so re-rendering a flagged surface can never self-flag into a loop.
+        # an agent-facing status='waf_challenge'. Runs whenever the command
+        # executes an HTTP client (directly, in a shell body or pipeline, or
+        # behind a launcher) regardless of runtime (a WAF challenge is not
+        # Docker-Desktop-specific), but never on a transport error (no real body
+        # to inspect) and never on a run that executes no HTTP client — in
+        # particular NOT on the ``browser`` recovery verb, so re-rendering a
+        # flagged surface can never self-flag into a loop.
         waf_challenge = False
         waf_challenge_detail = ""
-        if is_http_prober(derived_tool_name) and not transport_error:
+        if http_response_clients(derived_tool_name, cmd) and not transport_error:
             # Thread the REAL response headers when the probe surfaced them
             # (httpx -json carries them in its stdout JSON; curl -i/-D prepends a
             # header block) so header-only vendor markers (Akamai _abck /
@@ -2764,7 +2852,7 @@ def kali_exec(
                 waf_challenge = True
                 waf_challenge_detail = waf_detail
                 print(
-                    "RUNTIME ERROR: WAF/challenge/edge-block response detected "
+                    "warning: WAF/challenge/edge-block response detected "
                     f"({waf_detail}) — this is NOT a target verdict. Inspect the "
                     "recorded response shape: use `vigil assess kali browser <url>` "
                     "only for a JS/bot interstitial; a hard signature or edge block "
@@ -2875,6 +2963,7 @@ def kali_exec(
                     cmd=cmd,
                     evidence_ref=evidence_ref,
                     stdout_preview=stdout_preview,
+                    command_run_id=int(run_id),
                 )
                 if waf_challenge:
                     _record_waf_observation(

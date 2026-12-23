@@ -148,22 +148,25 @@ def _engagement_list_file(value: str, engagement_dir: Path) -> Path | None:
     return path
 
 
-def _list_file_seed_hosts(value: str, engagement_dir: Path | None, host_of) -> str:
+def _list_file_seed_hosts(
+    value: str, engagement_dir: Path | None, host_of
+) -> tuple[str, dict[str, Any] | None]:
     """The seed hosts a list file names, as one ``target_host`` value.
 
     One distinct host is that host. Several are the sorted distinct hosts joined
     by ``,`` — a hostname never holds a comma — so the column names every seed,
-    not one of them. A file that cannot be read beneath the engagement, or whose
-    hosts do not fit :data:`MAX_COMMAND_RUN_TARGET_HOST_LEN`, yields ``""``: an
-    empty column is honest, a column naming some seeds as if they were all is not.
+    not one of them. A list whose hosts do not all fit
+    :data:`MAX_COMMAND_RUN_TARGET_HOST_LEN` records the sorted hosts that do, and
+    the second value says so (``list_file``, ``hosts_total``, ``hosts_recorded``)
+    for the audit row's notes, so the column is never read as naming every seed.
+    A file that cannot be read beneath the engagement yields ``("", None)``.
     """
     if engagement_dir is None or not value:
-        return ""
+        return "", None
     path = _engagement_list_file(value, engagement_dir)
     if path is None:
-        return ""
+        return "", None
     hosts: set[str] = set()
-    budget = 0
     try:
         with path.open("r", encoding="utf-8", errors="replace") as handle:
             for line in handle:
@@ -171,20 +174,37 @@ def _list_file_seed_hosts(value: str, engagement_dir: Path | None, host_of) -> s
                 if not text or text.startswith("#"):
                     continue
                 host = host_of(text)
-                if not _is_plausible_host(host) or host in hosts:
-                    continue
-                hosts.add(host)
-                budget += len(host) + (1 if len(hosts) > 1 else 0)
-                if budget > MAX_COMMAND_RUN_TARGET_HOST_LEN:
-                    return ""
+                if _is_plausible_host(host):
+                    hosts.add(host)
     except OSError:
-        return ""
-    return ",".join(sorted(hosts))
+        return "", None
+    recorded: list[str] = []
+    budget = 0
+    for host in sorted(hosts):
+        budget += len(host) + (1 if recorded else 0)
+        if budget > MAX_COMMAND_RUN_TARGET_HOST_LEN:
+            break
+        recorded.append(host)
+    truncated = None
+    if len(recorded) < len(hosts):
+        truncated = {
+            "list_file": value,
+            "hosts_total": len(hosts),
+            "hosts_recorded": len(recorded),
+        }
+    return ",".join(recorded), truncated
 
 
 def _extract_target_host(
     tool_name: str, cmd: list[str], *, engagement_dir: Path | None = None
 ) -> str:
+    """The parsed ``target_host`` for a run (see :func:`_target_host_record`)."""
+    return _target_host_record(tool_name, cmd, engagement_dir=engagement_dir)[0]
+
+
+def _target_host_record(
+    tool_name: str, cmd: list[str], *, engagement_dir: Path | None = None
+) -> tuple[str, dict[str, Any] | None]:
     """C30: extract a parsed target host from argv for high-traffic verbs.
 
     Operators query coverage with ``vigil assess command-run list
@@ -194,16 +214,17 @@ def _extract_target_host(
     parser is a switch on tool_name rather than a generic URL/host
     regex over the whole command string.
 
-    ``engagement_dir`` lets a list-mode crawl (``katana -list <file>``) name
-    the seed hosts its file holds (see :func:`_list_file_seed_hosts`); without
-    it list mode stays empty.
+    ``engagement_dir`` lets a list-mode run (``httpx -l``, ``nuclei -l``,
+    ``katana -list``, ``wafw00f -i``) name the seed hosts its file holds (see
+    :func:`_list_file_seed_hosts`); without it list mode stays empty. The
+    second value is that helper's truncation record, or ``None``.
 
-    Unhandled tools return ''. The existing FTS ``--q`` search still
-    matches those rows, so no row is hidden from coverage queries —
+    Unhandled tools return ''. The FTS ``--q`` search matches the command text
+    and the stored ``target_host``, so no row is hidden from coverage queries —
     only the exact-match filter is empty.
     """
     if not cmd:
-        return ""
+        return "", None
     tool = (tool_name or "").lower()
 
     def _host_from_url(value: str) -> str:
@@ -241,29 +262,22 @@ def _extract_target_host(
                 return cmd[idx + 1]
         return ""
 
-    if tool == "httpx":
-        # httpx supports -u <url> (single) or -l <file> (list); for list mode
-        # we cannot pin a single target, leave empty.
-        return _host_from_url(_next_value(("-u", "--url", "-target")))
-    if tool == "nuclei":
-        # nuclei -u <target> or -l <list>; list mode leaves target_host empty.
-        return _host_from_url(_next_value(("-u", "--target", "-target")))
+    if tool in _LIST_FILE_FLAGS:
+        # httpx/nuclei/katana take one target with -u or a list file; list mode
+        # names the seed hosts its file holds.
+        seed = _host_from_url(_next_value(("-u", "--url", "-target", "--target")))
+        if seed:
+            return seed, None
+        return _list_file_seed_hosts(
+            _next_value(_LIST_FILE_FLAGS[tool]), engagement_dir, _host_from_url
+        )
     if tool == "ffuf":
         # ffuf -u <url-with-fuzz-marker>; strip the FUZZ marker before host parse.
         raw = _next_value(("-u", "--url"))
-        return _host_from_url(raw.split("FUZZ", 1)[0] if raw else "")
+        return _host_from_url(raw.split("FUZZ", 1)[0] if raw else ""), None
     if tool == "sqlmap":
         # sqlmap -u <url>; the URL is the canonical target.
-        return _host_from_url(_next_value(("-u", "--url")))
-    if tool == "katana":
-        # katana -u <seed url> or -list <file>; list mode names the seed hosts
-        # its file holds.
-        seed = _host_from_url(_next_value(("-u", "--url", "-target", "--target")))
-        if seed:
-            return seed
-        return _list_file_seed_hosts(
-            _next_value(("-list", "--list")), engagement_dir, _host_from_url
-        )
+        return _host_from_url(_next_value(("-u", "--url"))), None
     if tool == "wafw00f":
         # wafw00f <url> or -i <file>. List mode names the hosts its file holds,
         # so a WAF measurement citing the sweep can name each of them. The typed
@@ -274,9 +288,17 @@ def _extract_target_host(
             return _list_file_seed_hosts(listed, engagement_dir, _host_from_url)
         last = cmd[-1] if len(cmd) > 1 else ""
         if last and not last.startswith("-") and cmd[-2] not in _WAFW00F_VALUE_FLAGS:
-            return _host_from_url(last)
-        return ""
-    return ""
+            return _host_from_url(last), None
+        return "", None
+    return "", None
+
+
+# The list-file option of each tool whose run may name its targets in a file.
+_LIST_FILE_FLAGS: dict[str, tuple[str, ...]] = {
+    "httpx": ("-l", "-list", "--list"),
+    "nuclei": ("-l", "-list", "--list"),
+    "katana": ("-list", "--list"),
+}
 
 
 # wafw00f options that take a separate value.
@@ -700,6 +722,9 @@ def _post_pre_exec_row(
     run_uuid: str,
     execution_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    target_host, target_host_truncated = _target_host_record(
+        tool_name, cmd, engagement_dir=engagement_dir
+    )
     payload: dict[str, Any] = {
         "command": " ".join(cmd),
         "argv": list(cmd),
@@ -707,7 +732,7 @@ def _post_pre_exec_row(
         "route": f"vigil assess kali/{tool_name}",
         "agent_name": agent_name,
         "phase": phase,
-        "target_host": _extract_target_host(tool_name, cmd, engagement_dir=engagement_dir),
+        "target_host": target_host,
         "started_at": started_at_iso,
         # Empty until the post-exec PATCH-finalize writes the real terminal
         # timestamp. Previously we wrote started_at here to satisfy the
@@ -739,13 +764,25 @@ def _post_pre_exec_row(
         # stdout_path, which breaks the moment the artifact dir is reconfigured.
         "run_uuid": run_uuid,
     }
-    if execution_policy is not None:
+    notes = (
         # The row records ``target_facing`` as true / false / "unknown"
         # (``recorded_target_facing``): a script's destinations are invisible
         # to the policy's positive-only boolean.
-        payload["notes"] = execution_policy_notes(
-            audited_execution_policy(cmd, execution_policy)
+        audited_execution_policy(cmd, execution_policy)
+        if execution_policy is not None
+        else None
+    )
+    if target_host_truncated is not None:
+        notes = {**(notes or {}), "target_host_truncated": target_host_truncated}
+        print(
+            f"note: {target_host_truncated['list_file']} names "
+            f"{target_host_truncated['hosts_total']} hosts; the audit row's target_host "
+            f"records the first {target_host_truncated['hosts_recorded']} (sorted) and its "
+            "notes say so (target_host_truncated). The list file itself names the rest.",
+            file=sys.stderr,
         )
+    if notes is not None:
+        payload["notes"] = execution_policy_notes(notes)
     return client.post("command-runs", payload)
 
 
