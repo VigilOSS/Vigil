@@ -102,7 +102,7 @@ done > /tmp/race_config.txt
 curl --parallel --parallel-max 20 -K /tmp/race_config.txt -o /dev/null -w "%{http_code}\n"'
 ```
 
-Alternative: Python asyncio for precise timing (the runtime ships `python3-aiohttp`; run it as a
+Alternative: Python asyncio for precise timing (the runtime's `python3` has `aiohttp`; run it as a
 probe script through `vigil assess kali exec … -- python3 <script>`,
 `agent/skills/write-probe-script/SKILL.md`):
 

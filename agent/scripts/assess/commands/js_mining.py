@@ -16,13 +16,18 @@ Pipeline (runs AFTER the crawl stage, default-on):
          URLs resolved against the script they came from, with the
          LinkFinder-style regex (gau_pipeline.extract_js_endpoints) as a second
          source over the same bodies
-      -> trufflehog filesystem secret scan over the decoded bodies
+      -> trufflehog filesystem and jsluice secrets scans over the decoded
+         bodies, each digested on its own (their blind spots differ, so one
+         scanner's silence is not the other's)
       -> ingest extracted endpoints into the work buffer (source='js-extract')
 
 The stage is **best-effort**: a failed step is logged and mining continues
 with what it has, and the command exits 0. The summary (printed and returned)
-counts ``undecodable_bodies`` and lists in ``errors`` any step whose loss means
-the mined endpoints never reached the work buffer, which the recon pipeline
+gives each extractor (``extractors``) and secret scanner (``secrets``) its own
+``status`` and counts, lists in ``step_failures`` every step that failed while
+mining went on (the recon pipeline then reads the stage partial), counts
+``undecodable_bodies``, and lists in ``errors`` any step whose loss means the
+mined endpoints never reached the work buffer, which the recon pipeline
 records as a failed stage. The asset count is bounded by ``--max-js`` so a huge
 crawl cannot blow up the fetch.
 
@@ -52,7 +57,7 @@ def register(subparsers) -> None:
     p = subparsers.add_parser(
         "js-mining",
         help="Bounded JS asset mining: fetch crawled .js -> jsluice/regex endpoint "
-             "extraction -> trufflehog secret scan -> ingest endpoints. Best-effort.",
+             "extraction -> trufflehog + jsluice secret scans -> ingest endpoints. Best-effort.",
     )
     p.add_argument(
         "urls_file",
@@ -74,7 +79,7 @@ def register(subparsers) -> None:
     p.add_argument("--verify", dest="verify", action="store_true",
                    help="Enable trufflehog verification (off by default).")
     p.add_argument("--no-secrets", dest="no_secrets", action="store_true",
-                   help="Skip the trufflehog secret scan (endpoint extraction still runs).")
+                   help="Skip the trufflehog and jsluice secret scans (endpoint extraction still runs).")
     p.add_argument("--no-ingest", dest="no_ingest", action="store_true",
                    help="Extract + scan but do NOT ingest endpoints into the backend "
                         "work buffer (ingest is on by default).")
@@ -105,6 +110,36 @@ def _apply_arg_defaults(args) -> None:
 
 def _warn(message: str) -> None:
     print(f"WARN: js-mining: {message}", file=sys.stderr)
+
+
+#: Per-step ``status`` vocabulary in the summary: ``ok`` ran to completion,
+#: ``failed`` exited non-zero, ``timed_out`` hit --stage-timeout, ``errored``
+#: raised before a result, ``skipped`` never ran (``detail`` says why).
+_FAILED_STEP_STATUSES = ("failed", "timed_out", "errored")
+
+
+def _step_result(res, *, ok_codes: tuple[int, ...] = (0,)) -> dict:
+    """``status``/``exit_code``/``stderr_path`` of one in-container step."""
+    rc = getattr(res, "return_code", None)
+    if getattr(res, "timed_out", False):
+        status = "timed_out"
+    elif rc is None or int(rc) in ok_codes:
+        status = "ok"
+    else:
+        status = "failed"
+    return {
+        "status": status,
+        "exit_code": None if rc is None else int(rc),
+        "stderr_path": str(getattr(res, "stderr_path", "") or ""),
+    }
+
+
+def _step_failure(step: str, result: dict, consequence: str) -> str:
+    """One ``step_failures`` line: what failed, why it matters, where to read it."""
+    status = result.get("status")
+    how = f"exit {result.get('exit_code')}" if status == "failed" else (result.get("detail") or status)
+    where = f"; stderr: {result['stderr_path']}" if result.get("stderr_path") else ""
+    return f"{step} {status} ({how}): {consequence}{where}; re-run `vigil assess js-mining` once it is fixed"
 
 
 def _paths(cfg, name: str) -> tuple[Path, str]:
@@ -264,33 +299,46 @@ def _resolve_jsluice_url(cfg, url: str, filename: str, sources: dict[str, str]) 
         return url
 
 
-def _jsluice_endpoints(args, cfg, *, bodies_host: Path) -> tuple[list[str], bool]:
-    """Run jsluice (AST) over the decoded bodies dir. Returns (urls, ran_ok).
+def _run_jsluice(args, cfg, *, mode: str, bodies_host: Path, out_name: str, intent: str):
+    """Run ``jsluice <mode>`` over every decoded body; its exit status is kept.
+
+    ``set -o pipefail`` keeps a ``find`` failure visible, and xargs exits non-zero
+    when any jsluice invocation does, so a missing or crashing jsluice reads as
+    failed rather than as an empty result. Its stderr goes to the run's own
+    stderr capture (``stderr_path``)."""
+    bodies_container = f"/engagements/{cfg.engagement_key}/scans/web-discovery/js-mining/{bodies_host.name}"
+    out_container = f"/engagements/{cfg.engagement_key}/scans/web-discovery/js-mining/{out_name}"
+    cmd = [
+        "bash", "-o", "pipefail", "-lc",
+        (
+            f"find {quote(bodies_container)} -type f -print0 | "
+            f"xargs -0 -r jsluice {mode} > {quote(out_container)}"
+        ),
+    ]
+    return kali_exec(
+        cmd, technique="RECON", intent=intent,
+        probe_kind="fingerprint", phase="recon", timeout=int(args.stage_timeout),
+        engagement_dir=args.engagement_dir, tool_name="jsluice",
+    )
+
+
+def _jsluice_endpoints(args, cfg, *, bodies_host: Path) -> tuple[list[str], dict]:
+    """Run jsluice (AST) over the decoded bodies dir. Returns (urls, step result).
 
     jsluice `urls` mode parses each JS file with a real AST and recovers endpoints
     the LinkFinder regex misses on concatenated/templated strings. Output is JSON
     lines with a `url` field and the `filename` it came from; relative URLs are
     resolved against that file's source URL. Runs in-container (jsluice is
-    installed). On any failure the caller falls back to the regex extractor, so
-    this is best-effort."""
-    bodies_container = f"/engagements/{cfg.engagement_key}/scans/web-discovery/js-mining/{bodies_host.name}"
+    installed). Whatever it wrote is read even when it failed part-way; the
+    regex extractor runs regardless, so this is best-effort."""
     out_host, _ = _paths(cfg, "jsluice.jsonl")
-    out_container = f"/engagements/{cfg.engagement_key}/scans/web-discovery/js-mining/jsluice.jsonl"
-    cmd = [
-        "bash", "-lc",
-        (
-            f"find {quote(bodies_container)} -type f -print0 | "
-            f"xargs -0 -r jsluice urls > {quote(out_container)} 2>/dev/null || true"
-        ),
-    ]
-    res = kali_exec(
-        cmd, technique="RECON", intent="js-mining: jsluice AST endpoint extraction",
-        probe_kind="fingerprint", phase="recon", timeout=int(args.stage_timeout),
-        engagement_dir=args.engagement_dir, tool_name="jsluice",
-    )
-    if int(getattr(res, "return_code", 0) or 0) != 0:
-        _warn(f"jsluice exited {res.return_code}; using the regex fallback.")
-        return [], False
+    res = _run_jsluice(args, cfg, mode="urls", bodies_host=bodies_host, out_name="jsluice.jsonl",
+                       intent="js-mining: jsluice AST endpoint extraction")
+    result = {**_step_result(res), "output_path": str(out_host)}
+    if result["status"] != "ok":
+        _warn(f"jsluice urls {result['status']} (exit {result['exit_code']}); its endpoints are "
+              f"missing beyond what it wrote, the regex extractor still runs. "
+              f"stderr: {result['stderr_path'] or 'not captured'}")
     urls: list[str] = []
     sources: dict[str, str] = {}
     if out_host.is_file():
@@ -309,7 +357,7 @@ def _jsluice_endpoints(args, cfg, *, bodies_host: Path) -> tuple[list[str], bool
                         urls.append(_resolve_jsluice_url(
                             cfg, str(u), str(obj.get("filename") or ""), sources
                         ))
-    return urls, True
+    return urls, result
 
 
 def _host_matches_target(host: str, target: str) -> bool:
@@ -334,7 +382,7 @@ def _run_trufflehog(args, cfg, *, bodies_host: Path) -> dict:
         "bash", "-lc",
         (
             f"trufflehog filesystem {quote(bodies_container)} --no-update "
-            f"{verify_flag} --concurrency 8 --json > {quote(out_container)} || true"
+            f"{verify_flag} --concurrency 8 --json > {quote(out_container)}"
         ),
     ]
     res = kali_exec(
@@ -342,9 +390,10 @@ def _run_trufflehog(args, cfg, *, bodies_host: Path) -> dict:
         probe_kind="fingerprint", phase="recon", timeout=int(args.stage_timeout),
         engagement_dir=args.engagement_dir, tool_name="trufflehog",
     )
-    rc = int(getattr(res, "return_code", 0) or 0)
-    if rc not in (0, 183):  # 183 = trufflehog "found secrets"
-        _warn(f"trufflehog exited {rc}; secret digest may be empty.")
+    result = _step_result(res, ok_codes=(0, 183))  # 183 = trufflehog "found secrets"
+    if result["status"] != "ok":
+        _warn(f"trufflehog {result['status']} (exit {result['exit_code']}); its secret digest "
+              f"covers only what it wrote. stderr: {result['stderr_path'] or 'not captured'}")
     detector_counts: dict[str, int] = {}
     findings: list[dict] = []
     if out_host.is_file():
@@ -367,12 +416,71 @@ def _run_trufflehog(args, cfg, *, bodies_host: Path) -> dict:
                     "raw_preview": str(row.get("Raw") or "")[:120],
                 })
     return {
+        **result,
         "trufflehog_path": str(out_host),
         "verify_enabled": bool(args.verify),
-        "detector_counts": dict(sorted(detector_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "detector_counts": _ranked_counts(detector_counts),
         "findings_count": len(findings),
-        "findings_preview": findings[:25],
+        "findings_preview": findings[:_SECRETS_PREVIEW],
+        "findings_preview_omitted": max(0, len(findings) - _SECRETS_PREVIEW),
     }
+
+
+def _run_jsluice_secrets(args, cfg, *, bodies_host: Path) -> dict:
+    """jsluice secrets scan over the stored bodies, digested apart from trufflehog.
+
+    jsluice reads secrets out of the JS syntax tree (keys in object literals,
+    assigned tokens) where trufflehog matches detector patterns, so each finds
+    what the other misses."""
+    out_host, _ = _paths(cfg, "jsluice-secrets.jsonl")
+    res = _run_jsluice(args, cfg, mode="secrets", bodies_host=bodies_host,
+                       out_name="jsluice-secrets.jsonl",
+                       intent="js-mining: jsluice secret scan over JS bodies")
+    result = _step_result(res)
+    if result["status"] != "ok":
+        _warn(f"jsluice secrets {result['status']} (exit {result['exit_code']}); its secret digest "
+              f"covers only what it wrote. stderr: {result['stderr_path'] or 'not captured'}")
+    kind_counts: dict[str, int] = {}
+    severity_counts: dict[str, int] = {}
+    findings: list[dict] = []
+    if out_host.is_file():
+        with out_host.open("r", encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    row = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                kind = str(row.get("kind") or "unknown")
+                severity = str(row.get("severity") or "unknown")
+                kind_counts[kind] = kind_counts.get(kind, 0) + 1
+                severity_counts[severity] = severity_counts.get(severity, 0) + 1
+                findings.append({
+                    "kind": kind,
+                    "severity": severity,
+                    "file": row.get("filename"),
+                    "data_preview": json.dumps(row.get("data"), ensure_ascii=False)[:160],
+                })
+    return {
+        **result,
+        "jsluice_secrets_path": str(out_host),
+        "kind_counts": _ranked_counts(kind_counts),
+        "severity_counts": _ranked_counts(severity_counts),
+        "findings_count": len(findings),
+        "findings_preview": findings[:_SECRETS_PREVIEW],
+        "findings_preview_omitted": max(0, len(findings) - _SECRETS_PREVIEW),
+    }
+
+
+_SECRETS_PREVIEW = 25
+
+
+def _ranked_counts(counts: dict[str, int]) -> dict[str, int]:
+    return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
 
 
 _UNDECODABLE_NAMED = 10
@@ -468,24 +576,36 @@ def run(args) -> dict | None:
     decoded_host, body_decoding = _decode_bodies(cfg, bodies_host)
     body_files = _list_body_files(decoded_host)
 
-    # Endpoint extraction: jsluice (AST) first, regex fallback over the same bodies.
-    raw_endpoints: list[str] = []
-    jsluice_ran = False
-    try:
-        jsluice_urls, jsluice_ran = _jsluice_endpoints(args, cfg, bodies_host=decoded_host)
-        raw_endpoints.extend(jsluice_urls)
-    except Exception as exc:  # noqa: BLE001
-        _warn(f"jsluice errored ({type(exc).__name__}: {exc}); regex fallback only.")
+    step_failures: list[str] = []
 
-    # The regex fallback always runs as a second source (it catches different
-    # shapes than jsluice and is free over already-loaded bodies); resolution +
-    # de-dupe below merges both. jsluice emits absolute URLs already; the regex
-    # extractor emits raw endpoints resolved against the body's source URL.
+    # Endpoint extraction: jsluice (AST) and the regex over the same bodies.
+    raw_endpoints: list[str] = []
+    jsluice_step: dict = {"status": "skipped", "detail": "no decoded bodies to parse"}
+    if body_files:
+        try:
+            jsluice_urls, jsluice_step = _jsluice_endpoints(args, cfg, bodies_host=decoded_host)
+            raw_endpoints.extend(jsluice_urls)
+        except Exception as exc:  # noqa: BLE001
+            jsluice_step = {"status": "errored", "detail": f"{type(exc).__name__}: {exc}"}
+            _warn(f"jsluice errored ({jsluice_step['detail']}); regex extractor only.")
+        if jsluice_step["status"] in _FAILED_STEP_STATUSES:
+            step_failures.append(_step_failure(
+                "jsluice urls", jsluice_step,
+                "endpoints only jsluice recovers are missing from js_endpoints.txt and the work buffer",
+            ))
+
+    # The regex always runs as a second source (it catches different shapes
+    # than jsluice and is free over already-loaded bodies); resolution + de-dupe
+    # below merges both while each extractor keeps its own counts. jsluice
+    # emits absolute URLs already; the regex extractor emits raw endpoints
+    # resolved against the body's source URL.
     resolved: list[str] = []
     seen: set[str] = set()
     malformed: list[str] = []
+    kept_by: dict[str, set[str]] = {"jsluice": set(), "regex": set()}
+    emitted = {"jsluice": len(raw_endpoints), "regex": 0}
 
-    def _accept(url: str) -> None:
+    def _accept(url: str, extractor: str) -> None:
         if not url:
             return
         try:
@@ -503,13 +623,14 @@ def run(args) -> dict | None:
         # allowlist is authored and the host is known; never drops hostless URLs.
         if _allow and host and not scope.host_admitted(host, _allow, _deny):
             return
+        kept_by[extractor].add(url)
         if url in seen:
             return
         seen.add(url)
         resolved.append(url)
 
     for u in raw_endpoints:
-        _accept(u)
+        _accept(u, "jsluice")
 
     for body in body_files:
         try:
@@ -519,6 +640,7 @@ def run(args) -> dict | None:
         eps = extract_js_endpoints(payload)
         if not eps:
             continue
+        emitted["regex"] += len(eps)
         source_url = _source_url_from_body(body) or (
             f"https://{args.target}/" if args.target else ""
         )
@@ -533,7 +655,21 @@ def run(args) -> dict | None:
                 malformed.append(ep)
                 continue
             if absolute:
-                _accept(absolute)
+                _accept(absolute, "regex")
+
+    def _extractor_counts(name: str, other: str) -> dict:
+        return {
+            "emitted": emitted[name],
+            "kept": len(kept_by[name]),
+            "exclusive": len(kept_by[name] - kept_by[other]),
+        }
+
+    extractors = {
+        "jsluice": {**jsluice_step, **_extractor_counts("jsluice", "regex")},
+        "regex": {"status": "ok" if body_files else "skipped",
+                  **({} if body_files else {"detail": "no decoded bodies to parse"}),
+                  **_extractor_counts("regex", "jsluice")},
+    }
 
     endpoints_host, _ = _paths(cfg, "js_endpoints.txt")
     endpoints_host.write_text("\n".join(resolved) + "\n", encoding="utf-8")
@@ -571,13 +707,27 @@ def run(args) -> dict | None:
             )
             _warn(f"{errors[-1]}.")
 
-    secrets: dict = {"skipped": True}
-    if not args.no_secrets and body_files:
+    secrets: dict[str, dict] = {}
+    for scanner, step, scan in (
+        ("trufflehog", "trufflehog", _run_trufflehog),
+        ("jsluice", "jsluice secrets", _run_jsluice_secrets),
+    ):
+        if args.no_secrets:
+            secrets[scanner] = {"status": "skipped", "detail": "--no-secrets"}
+            continue
+        if not body_files:
+            secrets[scanner] = {"status": "skipped", "detail": "no decoded bodies to scan"}
+            continue
         try:
-            secrets = _run_trufflehog(args, cfg, bodies_host=decoded_host)
+            secrets[scanner] = scan(args, cfg, bodies_host=decoded_host)
         except Exception as exc:  # noqa: BLE001
-            _warn(f"trufflehog errored ({type(exc).__name__}: {exc}).")
-            secrets = {"error": str(exc)}
+            secrets[scanner] = {"status": "errored", "detail": f"{type(exc).__name__}: {exc}"}
+            _warn(f"{step} errored ({secrets[scanner]['detail']}).")
+        if secrets[scanner]["status"] in _FAILED_STEP_STATUSES:
+            step_failures.append(_step_failure(
+                step, secrets[scanner],
+                "its secret digest is incomplete, so finding no secret from it is not a clean result",
+            ))
 
     summary = {
         "verb": "js-mining",
@@ -588,13 +738,14 @@ def run(args) -> dict | None:
         "bodies_decoded_dir": str(decoded_host),
         "body_decoding": body_decoding,
         "undecodable_bodies": len(body_decoding["undecodable"]),
-        "jsluice_ran": jsluice_ran,
+        "extractors": extractors,
         "endpoints_extracted": len(resolved),
         "endpoints_ingested": ingested,
         "backend_refused": backend_refused,
         "write_uncertain": write_uncertain,
         "endpoints_path": str(endpoints_host),
         "secrets": secrets,
+        "step_failures": step_failures,
         "errors": errors,
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2))

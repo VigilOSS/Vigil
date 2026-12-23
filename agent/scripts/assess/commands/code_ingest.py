@@ -39,6 +39,8 @@ from assess.lib.code_snapshot import (
 )
 from assess.lib.config import input_path, load_config
 from assess.lib.contracts import CODE_REPO_ROLES
+from assess.lib.phases import CODE_CLASSIFY_PHASE, CODE_PHASES, code_phase_doc
+from assess.lib.tracks import track_phases
 from assess.lib.security_history import SECURITY_HISTORY_GIT_GREP
 from assess.lib.trusted_exec import (
     git_layout,
@@ -2305,7 +2307,12 @@ def run(args) -> None:
         print(f"Included skipped artifacts: {included_skipped}")
     if skipped_manifest:
         print(f"Skipped artifact manifest: {skipped_manifest}")
-    print(f"Total LOC: {total_loc:,}")
+    print(f"Total LOC: {total_loc:,} ({captured_bytes:,} bytes captured)")
+    long_line_hint = _long_line_files_hint(
+        files, source_bindings, captured_bytes, snapshot.manifest_path
+    )
+    if long_line_hint:
+        print(long_line_hint)
 
     if analyzed_churn_scores:
         sorted_churn = sorted(
@@ -2336,6 +2343,80 @@ def run(args) -> None:
         f"{shlex.quote(str(snapshot.source_path))}"
     )
     print(f"  vigil assess code-index sync --repo-id {repo_id}")
+    if committed_role == "analysis":
+        for line in _classify_map_next_steps(cfg):
+            print(f"  {line}")
 
     if not lsp_ctags.get('available'):
         print("\nSymbol index: ctags not available", file=sys.stderr)
+
+
+_LONG_LINE_FILES_NAMED = 5
+
+
+def _long_line_files_hint(
+    files: list[dict[str, object]],
+    source_bindings: dict[str, tuple[str, int, bool]],
+    captured_bytes: int,
+    manifest_path: Path,
+) -> str:
+    """Name admitted files whose lines are long enough that LOC understates them.
+
+    Minified, generated or data-bearing files carry most of their bytes on a
+    few lines; the same average line length the minified-content rule uses
+    marks them. Empty when no admitted file of at least MINIFIED_MIN_BYTES does.
+    """
+    long_files: list[tuple[int, int, str]] = []
+    for record in files:
+        path = str(record["file_path"])
+        size = source_bindings.get(path, ("", 0, False))[1]
+        loc = int(record.get("loc") or 0)
+        if size >= MINIFIED_MIN_BYTES and size / max(loc, 1) > MINIFIED_AVERAGE_LINE_BYTES:
+            long_files.append((size, loc, path))
+    if not long_files:
+        return ""
+    long_files.sort(key=lambda item: (-item[0], item[2]))
+    long_bytes = sum(size for size, _, _ in long_files)
+    share = f", {long_bytes * 100 // captured_bytes}% of captured bytes" if captured_bytes else ""
+    count = len(long_files)
+    named = "; ".join(
+        f"{path} ({size:,} bytes, {loc:,} line{'' if loc == 1 else 's'})"
+        for size, loc, path in long_files[:_LONG_LINE_FILES_NAMED]
+    )
+    more = count - _LONG_LINE_FILES_NAMED
+    tail = f"; {more} more" if more > 0 else ""
+    return (
+        f"Long-line files: {count} admitted file{' averages' if count == 1 else 's average'} over "
+        f"{MINIFIED_AVERAGE_LINE_BYTES} bytes per line ({long_bytes:,} bytes{share}), so LOC "
+        f"understates their review volume; size their review by bytes: {named}{tail}. "
+        f"Every file's size and loc: `files` in {manifest_path}"
+    )
+
+
+def _current_code_phase(cfg) -> str | None:
+    """The engagement's code-track phase from scope.json, or None when unreadable."""
+    try:
+        scope = json.loads((Path(cfg.engagement_dir) / "scope.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    return track_phases(scope).get("code") if isinstance(scope, dict) else None
+
+
+def _classify_map_next_steps(cfg) -> list[str]:
+    """The code workflow's next step after ingest: Code Phase 1 (classify-map)."""
+    phase = CODE_CLASSIFY_PHASE
+    after = CODE_PHASES[CODE_PHASES.index(phase) + 1]
+    step = (
+        f"Code Phase {CODE_PHASES.index(phase)} ({phase}): dispatch code-architect to classify "
+        f"every admitted file and record the module map and threat model ({code_phase_doc(phase)})"
+    )
+    lines = [f"vigil assess code-coverage --require-transition-ready {phase}"]
+    current = _current_code_phase(cfg)
+    if current in (None, CODE_PHASES[0]):
+        return [*lines, f"vigil assess transition-phase {phase}", step]
+    return [
+        *lines,
+        f"The engagement is already in {current}: `vigil assess code-coverage "
+        f"--require-transition-ready {after}` names the classification and threat model this "
+        f"generation still owes. {step}",
+    ]

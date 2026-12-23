@@ -7,7 +7,7 @@ LABEL vigil.install-versions="${INSTALL_VERSION_STAMP}"
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-ARG APT_BASE_PACKAGES="ca-certificates curl jq sqlite3 git ripgrep bind9-dnsutils iputils-ping whois openssl netcat-openbsd procps lsof python3 python3-dev python3-pip python3-aiohttp python3.13 python3.13-venv sudo tini wget rlwrap unzip dtach libxml2-utils pipx strace build-essential"
+ARG APT_BASE_PACKAGES="ca-certificates curl jq sqlite3 git ripgrep bind9-dnsutils iputils-ping whois openssl netcat-openbsd procps lsof python3 python3-dev python3-pip python3.13 python3.13-venv sudo tini wget rlwrap unzip dtach libxml2-utils pipx strace build-essential"
 ARG APT_TOOL_PACKAGES="subfinder sublist3r testssl.sh golang-go chromium whatweb ffuf gobuster wfuzz dirb sqlmap hydra john hashcat ruby-full proxychains4 openssh-client socat tcpdump tmux nikto massdns nmap amass wafw00f"
 ARG APT_ANDROID_PACKAGES="apktool jadx adb aapt apksigner default-jre-headless"
 ARG CURL_RETRY_FLAGS="--retry 5 --retry-delay 2 --retry-all-errors"
@@ -22,6 +22,10 @@ ARG AIOQUIC_VERSION=1.2.0
 ARG FLASK_VERSION=3.1.2
 ARG URO_VERSION=1.0.2
 ARG BOTO3_VERSION=1.43.39
+# Probe-script libraries for the runtime `python3` (the offsec venv, first on
+# PATH): HTTP, async HTTP/WebSocket, and a synchronous WebSocket client.
+ARG AIOHTTP_VERSION=3.14.5
+ARG WEBSOCKET_CLIENT_VERSION=1.9.2
 ARG CHISEL_VERSION=1.11.4
 ARG LIGOLO_VERSION=0.8.2
 ARG NUCLEI_VERSION=v3.7.1
@@ -149,7 +153,11 @@ RUN set -eux; \
         "aioquic==${AIOQUIC_VERSION}" \
         "flask==${FLASK_VERSION}" \
         "uro==${URO_VERSION}" \
-        "boto3==${BOTO3_VERSION}"; \
+        "boto3==${BOTO3_VERSION}" \
+        "requests==${REQUESTS_VERSION}" \
+        "aiohttp==${AIOHTTP_VERSION}" \
+        "websocket-client==${WEBSOCKET_CLIENT_VERSION}" && \
+      /opt/offsec-venv/bin/python -c "import requests, aiohttp, websocket"; \
     fi
 
 RUN set -eux; \

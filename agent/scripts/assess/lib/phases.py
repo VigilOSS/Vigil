@@ -38,6 +38,8 @@ never reaches stored state or branching logic.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 
 #: The one state every track terminates in. Not a working phase: no readiness
 #: gate, no audit tag, no per-phase operator doc.
@@ -62,6 +64,24 @@ CODE_PHASES: tuple[str, ...] = (
     "verify-variant",
     "fuzz",
 )
+
+#: The code phase that classifies every admitted file and records the module
+#: map and threat model the later code roles read (dispatched to code-architect).
+CODE_CLASSIFY_PHASE: str = CODE_PHASES[1]
+
+
+def code_phase_doc(phase: str) -> str:
+    """The repository-relative operator doc of a code phase.
+
+    Docs are ``agent/phases/code-phase-<index>-<slug>.md``, one per phase in
+    roster order, the slug naming the phase with an optional qualifier (phase 0
+    is ``ingest-index``); ``orchestrator/backend/tests/test_phase_roster.py``
+    pins them. Raises ``ValueError`` for a phase outside ``CODE_PHASES``.
+    """
+    index = CODE_PHASES.index(phase)
+    docs = sorted((Path(__file__).resolve().parents[3] / "phases").glob(f"code-phase-{index}-{phase}*.md"))
+    return f"agent/phases/{docs[0].name if docs else f'code-phase-{index}-{phase}.md'}"
+
 
 #: Ordered blue incident-response working phases (``scope.json.current_phase``).
 BLUE_PHASES: tuple[str, ...] = (

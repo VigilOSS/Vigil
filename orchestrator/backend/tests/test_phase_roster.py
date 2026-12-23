@@ -269,3 +269,11 @@ def test_web_phase_docs_exist_one_per_roster_phase():
         assert slug == phase or slug.startswith(f"{phase}-"), (
             f"code phase doc slug {slug!r} does not name phase {phase!r}"
         )
+
+
+def test_code_phase_doc_names_each_code_phase_doc():
+    """Commands that point an operator at a code phase's doc resolve it from the roster."""
+    for phase in phases.CODE_PHASES:
+        doc = phases.code_phase_doc(phase)
+        assert (_REPO_ROOT / doc).is_file(), (phase, doc)
+    assert phases.CODE_CLASSIFY_PHASE in phases.CODE_PHASES

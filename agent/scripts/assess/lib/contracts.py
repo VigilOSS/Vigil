@@ -1446,6 +1446,7 @@ _KALI_VERB_NOTES: dict[str, tuple[str, ...]] = {
         "shows the exact command that ran after injection.",
         "Blind callbacks are disabled by default (`--oob-mode none` injects `-ni`). `public` is an explicit data-egress choice; `vigil` uses the OOB domain resolved and exported by the top-level `vigil assess` launcher.",
         "A sweep runs as blocking calls of --timeout 600 or less: split the host list or template set so each call fits. A sweep that cannot be split to fit is an operator-owned `kali job`; a specialist names it in next_steps and never starts a job itself.",
+        "Before a `-l` sweep of more than one host the wrapper counts the templates its selection loads with an offline, audited `nuclei -tl` run, then prints the floor it computes: the larger of hosts × templates ÷ `-rate-limit` (default 150) and hosts × `-timeout` ÷ min(`-c`, `-rate-limit`). Over --timeout, a WARN gives the basis and the split that fits (how many lists, hosts per list). It never changes --timeout. With `-as` and no `-t`/`-tags`/`-id`/`-w` nothing is counted and the line says so; a selection that lists no template gets its own WARN.",
     ),
     "httpx": (
         "Alt-port liveness: pass -ports/-p <comma-list> (e.g. 80,443,8080,8443) whenever "

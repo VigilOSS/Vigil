@@ -4567,7 +4567,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
     "js-mining": _contract(
         goals=("recon", "discovery"),
         phase=("recon", "collect"),
-        summary="Bounded JS asset mining: fetch crawled .js -> jsluice/regex endpoint extraction -> trufflehog secret scan -> ingest the endpoints. Best-effort.",
+        summary="Bounded JS asset mining: fetch crawled .js -> jsluice/regex endpoint extraction -> trufflehog + jsluice secret scans -> ingest the endpoints. Best-effort.",
         schema_name="argparse + work-buffer request observations (source='js-extract')",
         preferred_invocations=(
             "vigil assess js-mining",
@@ -4579,16 +4579,17 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "--target <host> (fallback host for relative endpoints)",
             "--max-js <n> / --cap-body-bytes <n>",
             "--httpx-rate-limit / --httpx-threads / --stage-timeout",
-            "--verify (trufflehog verification) / --no-secrets / --no-ingest",
+            "--verify (trufflehog verification) / --no-secrets (skips both secret scans) / --no-ingest",
         ),
         helper_defaults=(
             ("urls_file", "scans/web-discovery/katana.jsonl (the web-discovery crawl output)"),
-            ("secret scan + endpoint ingest", "both ON"),
+            ("secret scans + endpoint ingest", "all ON"),
         ),
         notes=(
-            "BEST-EFFORT by design: a failed step is logged, mining continues with what it has, and the command exits 0. The summary's `errors` lists any step whose loss kept the endpoints out of the work buffer (a refused ingest); inside `recon` that stage then reads `failed` while later stages still run.",
+            "BEST-EFFORT by design: a failed step is logged, mining continues with what it has, and the command exits 0. Every step reports a `status` (`ok`, `failed` with `exit_code` and `stderr_path`, `timed_out`, `errored`, `skipped` with `detail`); `step_failures` names each step that failed while mining went on, and inside `recon` the stage then reads `partial`. The summary's `errors` lists any step whose loss kept the endpoints out of the work buffer (a refused ingest); inside `recon` that stage then reads `failed` while later stages still run.",
             "All target HTTP goes through the audited, header-injecting, rate-capped kali path — never hand-roll a curl loop over .js assets.",
-            "Extraction is jsluice (AST) first with the LinkFinder-style regex as the offline fallback, so a missing/quiet jsluice still yields endpoints.",
+            "Endpoints come from two extractors over the same bodies, jsluice (AST) and the LinkFinder-style regex, merged and de-duplicated into `endpoints_extracted`. `extractors.<name>` gives each one's `status`, `emitted` (raw rows), `kept` (unique in-scope endpoints) and `exclusive` (kept by it alone), so a failed or quiet jsluice is visible rather than masked by the regex's yield.",
+            "Secrets come from two scanners digested apart: `secrets.trufflehog` (detector patterns; `detector_counts`) and `secrets.jsluice` (secrets read out of the JS syntax tree; `kind_counts`, `severity_counts`). Each lists up to 25 findings with `findings_preview_omitted` and the path of its full output. Their blind spots differ, so one scanner's silence is not a clean result for the other.",
             "Stored bodies are decoded by Content-Encoding (br, gzip, deflate, zstd) and chunk framing into js-mining/bodies-decoded/ before jsluice, the regex and trufflehog read them; the raw capture stays in bodies/. `undecodable_bodies` counts bodies mined as captured, a WARN names each, and js-mining/body-decoding.json lists them with partial (truncated) ones.",
             "jsluice URLs relative to their script (`app.css`, `/api/x`) are resolved against that script's URL; one with no recoverable source reaches ingest unchanged and is counted relative-path, not an out-of-scope host.",
         ),

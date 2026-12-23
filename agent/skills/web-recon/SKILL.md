@@ -112,8 +112,9 @@ defaults: `agent/references/payloads/csp-default-grep.md`.
 `.well-known/openid-configuration`.
 
 **Step 10 — JS surface.** List bundles and hand them to source-analyzer. The recon job's
-`vigil assess js-mining` stage (jsluice + route patterns + trufflehog, ingested as `js-extract`)
-complements the deep pass; include its endpoint and secret counts in the completeness verdict.
+`vigil assess js-mining` stage (jsluice + route patterns for endpoints, trufflehog + jsluice for
+secrets, ingested as `js-extract`) complements the deep pass; include its per-extractor and
+per-scanner counts in the completeness verdict, and treat a step it reports failed as unscanned.
 Queue only endpoints that are directly requestable and evidenced by a real response or real
 HTML/form/link extraction; directory stems, SPA routes and guessed names stay notes or surface
 candidates.

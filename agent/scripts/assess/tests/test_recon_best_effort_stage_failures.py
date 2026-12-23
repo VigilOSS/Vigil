@@ -165,6 +165,18 @@ def test_js_mining_ingest_failure_and_undecodable_bodies_reach_the_stage(monkeyp
     )
 
 
+
+def test_a_failed_js_mining_step_makes_the_stage_partial(monkeypatch, tmp_path):
+    def summary_with_a_failed_extractor(ns):
+        return {"undecodable_bodies": 0, "errors": [],
+                "step_failures": ["jsluice urls failed (exit 127); see x.err"]}
+
+    monkeypatch.setattr(js_mining, "run", summary_with_a_failed_extractor)
+    outcome = recon._run_js(_args(tmp_path), _cfg(tmp_path))
+    assert outcome.rc == 0
+    assert outcome.partial is True
+    assert outcome.errors == ("js-mining: jsluice urls failed (exit 127); see x.err",)
+
 def _gau_with_refused_rows(ns):
     refused = 3 if ns.target == "acme-two.example" else 0
     return {"verb": "gau-endpoints", "target": ns.target, "backend_refused": refused,

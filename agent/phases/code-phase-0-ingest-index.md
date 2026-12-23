@@ -46,7 +46,8 @@ each excluded directory a PHP include reaches. Inspect the exclusion manifest wh
 expected is absent.
 
 Ingest prints the authoritative `repo_id: <id>`, active generation, source-manifest digest, sealed
-snapshot path, and the exact follow-up `code-index` commands. The backend assigns each file an
+snapshot path, total LOC with the captured bytes (naming long-line files whose LOC understates their
+size), and the exact follow-up commands through the Classify + Map step. The backend assigns each file an
 integer `file_id`; read the mapping with `vigil assess fetch "code/files?repo_id=<repo-id>"
 --paginate`, since without `--paginate` the route serves one bounded page and later ids read as
 missing. An exact reingest reuses the snapshot and generation; an analysis-relevant change creates a

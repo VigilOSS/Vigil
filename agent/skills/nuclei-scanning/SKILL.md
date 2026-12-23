@@ -108,7 +108,8 @@ Scope every dimension:
   sweep a subset of dedicated/origin/non-CDN hosts (asnmap→cero origin IPs; Cloud-fronted vs
   Origin rows in `agent/references/recon/rate-calibration.md`), sized as templates × hosts ≈
   requests. At host scale, OSINT version→CVE matching (`intel record cve` via osint-analyst) plus
-  targeted VA validation often gives most of the CVE value for a fraction of the traffic.
+  targeted VA validation often gives most of the CVE value for a fraction of the traffic. The
+  wrapper prints the templates × hosts floor before each `-l` sweep and the split that fits.
 - **One pass per directory**, each with its own `--timeout` and `-o`.
 - **No collision with VA lanes**: either run the bounded sweep to completion before any VA lane
   touches those hosts, or hand the per-subset call to the VA lane that owns them. Never run a

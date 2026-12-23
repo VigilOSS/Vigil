@@ -14,12 +14,14 @@ vuln_class: websocket
   (`agent/skills/source-analysis/SKILL.md`).
 
 `--technique WEBSOCKET` for protocol, auth and CSWSH probing; the specific class (`SQLI`, `XSS`,
-`CMDI`, `IDOR`, `AUTH`) when a frame carries that payload. The runtime image ships no websocat;
-script the client in Python with the system `aiohttp` (`ClientSession().ws_connect(url,
-headers={…}, origin=…)`) and run it via `vigil assess kali exec --technique WEBSOCKET --intent
-"<purpose>" --probe-kind payload --phase consume-test --timeout 60 --identity-env A=user_a --
-python3 <script>` so the identity's `$VIGIL_COOKIE_A` is available to it
-(`agent/skills/write-probe-script/SKILL.md`). Browser-side behaviour: `vigil assess kali browser`.
+`CMDI`, `IDOR`, `AUTH`) when a frame carries that payload. The runtime's `python3` carries
+`websocket-client` (`websocket.create_connection(url, header=[…], origin=…)`) and `aiohttp`
+(`ClientSession().ws_connect(url, headers={…}, origin=…)`); script the client and run it via
+`vigil assess kali exec --technique WEBSOCKET --intent "<purpose>" --probe-kind payload --phase
+consume-test --timeout 60 --identity-env A=user_a -- python3 <script>` so the identity's
+`$VIGIL_COOKIE_A` is available to it (`agent/skills/write-probe-script/SKILL.md`), whose scope
+guard and attribution-header rules apply to the handshake URL too. Browser-side behaviour:
+`vigil assess kali browser`.
 
 ## Checks
 

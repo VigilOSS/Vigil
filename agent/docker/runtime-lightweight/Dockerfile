@@ -4,7 +4,7 @@ LABEL vigil.install-versions="${INSTALL_VERSION_STAMP}"
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-ARG APT_PACKAGES="nmap whatweb bind9-dnsutils iputils-ping whois ffuf gobuster wfuzz dirb sqlmap hydra john hashcat nuclei subfinder curl wget jq ripgrep unzip python3 python3-dev python3-pip python3-venv python3-aiohttp netcat-openbsd openssl chromium chromium-driver sublist3r testssl.sh proxychains4 openssh-client socat tcpdump tmux ruby-full golang-go dtach libxml2-utils sudo tini rlwrap wordlists seclists nikto strace build-essential git"
+ARG APT_PACKAGES="nmap whatweb bind9-dnsutils iputils-ping whois ffuf gobuster wfuzz dirb sqlmap hydra john hashcat nuclei subfinder curl wget jq ripgrep unzip python3 python3-dev python3-pip python3-venv netcat-openbsd openssl chromium chromium-driver sublist3r testssl.sh proxychains4 openssh-client socat tcpdump tmux ruby-full golang-go dtach libxml2-utils sudo tini rlwrap wordlists seclists nikto strace build-essential git"
 ARG CURL_RETRY_FLAGS="--retry 5 --retry-delay 2 --retry-all-errors"
 ARG PIP_VERSION=26.0.1
 ARG EVIL_WINRM_VERSION=3.9
@@ -15,6 +15,11 @@ ARG DPAPICK3_VERSION=0.7.1
 ARG AIOQUIC_VERSION=1.2.0
 ARG FLASK_VERSION=3.1.2
 ARG BOTO3_VERSION=1.43.39
+# Probe-script libraries for the runtime `python3` (the offsec venv, first on
+# PATH): HTTP, async HTTP/WebSocket, and a synchronous WebSocket client.
+ARG REQUESTS_VERSION=2.34.2
+ARG AIOHTTP_VERSION=3.14.5
+ARG WEBSOCKET_CLIENT_VERSION=1.9.2
 ARG CHISEL_VERSION=1.11.4
 ARG LIGOLO_VERSION=0.8.2
 ARG PWNCAT_VL_VERSION=0.6.2
@@ -50,7 +55,11 @@ RUN python3 -m venv /opt/offsec-venv && \
       "dpapick3==${DPAPICK3_VERSION}" \
       "aioquic==${AIOQUIC_VERSION}" \
       "flask==${FLASK_VERSION}" \
-      "boto3==${BOTO3_VERSION}"
+      "boto3==${BOTO3_VERSION}" \
+      "requests==${REQUESTS_VERSION}" \
+      "aiohttp==${AIOHTTP_VERSION}" \
+      "websocket-client==${WEBSOCKET_CLIENT_VERSION}" && \
+    /opt/offsec-venv/bin/python -c "import requests, aiohttp, websocket"
 RUN arch="$(dpkg --print-architecture)" && \
     case "$arch" in \
       amd64) release_arch=amd64 ;; \

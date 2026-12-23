@@ -34,8 +34,9 @@ If a probe grows a write, change `--probe-kind` and add `--destructive` on the `
 
 ## Runtime facts
 
-- The script runs under the container's Python 3. The stdlib is always present and `requests` is
-  installed. Prefer the stdlib so the probe replays on any runtime tier.
+- The script runs under the container's Python 3. The stdlib is always present, and `requests`,
+  `aiohttp` and `websocket-client` (WebSocket) are installed. Prefer the stdlib so the probe
+  replays on any runtime tier.
 - It has the container's network position, the same as any typed verb.
 - Author it on the host at `$ENGAGEMENT_DIR/scripts/<name>.py`; it runs as
   `/engagements/$ENGAGEMENT_KEY/scripts/<name>.py` (`agent/shared-constraints.md` §11a).

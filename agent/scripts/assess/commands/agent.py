@@ -2620,6 +2620,28 @@ def _code_source_identity_lines(
         ):
             ctags_path = str(ctags["tags_path"])
 
+    # Every code role but the architect needs the current generation's threat
+    # model and stops before reading source without it; Classify + Map records it.
+    threat_generation = repo.get("threat_model_generation")
+    threat_generation = int(threat_generation) if str(threat_generation or "").isdigit() else None
+    if agent_role in _CODE_SOURCE_IDENTITY_ROLES - {"code-architect"} and threat_generation != generation:
+        from assess.lib.phases import CODE_CLASSIFY_PHASE, CODE_PHASES, code_phase_doc
+
+        recorded = (
+            "has no threat model" if threat_generation is None
+            else f"has a threat model recorded for generation {threat_generation}, not its active generation {generation}"
+        )
+        after = CODE_PHASES[CODE_PHASES.index(CODE_CLASSIFY_PHASE) + 1]
+        print(
+            f"WARN agent start: repo {repo_id} ({required['repo_key']}) {recorded}, so this "
+            f"{agent_role} lane will stop before reading source. Run Code Phase "
+            f"{CODE_PHASES.index(CODE_CLASSIFY_PHASE)} ({CODE_CLASSIFY_PHASE}) first: dispatch "
+            f"code-architect per {code_phase_doc(CODE_CLASSIFY_PHASE)}, which records it with "
+            f"`vigil assess code-record threat-model`; `vigil assess code-coverage "
+            f"--require-transition-ready {after}` names what else is unclassified.",
+            file=sys.stderr,
+        )
+
     lines = [
         "## Code Source Identity",
         f"repo_id: {repo_id}",

@@ -513,7 +513,9 @@ def _run_js(args, cfg) -> _StageOutcome:
     a failure never stops the pipeline, but it is recorded — an exception, a
     non-zero exit, or a step js-mining itself reports in its summary ``errors``
     (an endpoint ingest the backend refused) marks the stage failed with the
-    error. ``undecodable_bodies`` rides into the stage counts. The sentinel is
+    error; a step it reports in ``step_failures`` (an extractor or secret scanner
+    that failed while mining went on) leaves the stage partial, naming the step.
+    ``undecodable_bodies`` rides into the stage counts. The sentinel is
     always written. Carries the engagement's attribution header + rate cap via
     js_mining's kali_exec body fetch."""
     katana = Path(cfg.engagement_dir) / "scans" / "web-discovery" / "katana.jsonl"
@@ -545,6 +547,9 @@ def _run_js(args, cfg) -> _StageOutcome:
         errors.extend(str(error) for error in summary.get("errors") or [])
         unlanded_counts, unlanded = _unlanded_rows(summary, unit="js-mining")
         counts.update(unlanded_counts)
+        # A step that failed while mining went on (an extractor or secret
+        # scanner) leaves the stage partial, naming the step.
+        unlanded.extend(f"js-mining: {failure}" for failure in summary.get("step_failures") or [])
     if call.error:
         errors.append(call.error)
     else:

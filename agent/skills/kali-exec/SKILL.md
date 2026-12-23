@@ -25,7 +25,8 @@ one, and finalizes the row on exit.
   example. It is generated from the same source as argparse, so it is always current.
 
 `kali exec` runs tools the typed surface does not model (dirb, gobuster, hydra, john, hashcat,
-custom scripts) and takes the same audit flags.
+custom scripts) and takes the same audit flags. Probe scripts run under the runtime's `python3`;
+`agent/skills/write-probe-script/SKILL.md` lists its libraries, a WebSocket client among them.
 
 ## Reading a result
 

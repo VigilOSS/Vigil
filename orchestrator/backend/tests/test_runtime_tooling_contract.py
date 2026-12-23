@@ -293,8 +293,40 @@ def test_runtime_full_pins_cloned_tool_python_dependencies():
     }.items():
         assert f'"{package}==${{{version_arg}}}"' in text
 
-    assert text.count('"requests==${REQUESTS_VERSION}"') == 2
+    # cloud_enum, jwt_tool and the offsec venv each pin it.
+    assert text.count('"requests==${REQUESTS_VERSION}"') == 3
 
+
+
+# Libraries a probe script may import under the runtime's `python3`, which is the
+# offsec venv (first on PATH): write-probe-script, websocket-testing and the
+# race-condition reference rely on them. A venv does not see system packages, so
+# each must be installed into the venv itself, pinned, and import-checked at build.
+PROBE_SCRIPT_LIBRARIES = {
+    "requests": ("REQUESTS_VERSION", "requests"),
+    "aiohttp": ("AIOHTTP_VERSION", "aiohttp"),
+    "websocket-client": ("WEBSOCKET_CLIENT_VERSION", "websocket"),
+}
+
+
+@pytest.mark.parametrize("dockerfile", [RUNTIME_FULL_DOCKERFILE, RUNTIME_LIGHTWEIGHT_DOCKERFILE])
+def test_runtime_offsec_venv_ships_pinned_probe_script_libraries(dockerfile):
+    text = dockerfile.read_text(encoding="utf-8")
+    venv = re.search(
+        r"python3 -m venv /opt/offsec-venv.*?(?=\nRUN |\nCOPY |\Z)", text, re.DOTALL
+    )
+    assert venv is not None, dockerfile
+    block = venv.group(0)
+    declared_args = set(re.findall(r"^ARG ([A-Z0-9_]+)=\S+$", text, re.MULTILINE))
+    imports = re.search(r'/opt/offsec-venv/bin/python -c "import ([^"]+)"', block)
+    assert imports is not None, f"{dockerfile}: offsec venv has no build-time import check"
+    imported = {name.strip() for name in imports.group(1).split(",")}
+    for package, (version_arg, module) in PROBE_SCRIPT_LIBRARIES.items():
+        assert version_arg in declared_args, (dockerfile, version_arg)
+        assert f'"{package}==${{{version_arg}}}"' in block, (dockerfile, package)
+        assert module in imported, (dockerfile, module)
+    # The venv's bin dir is first on PATH, so its python is the runtime `python3`.
+    assert "/opt/offsec-venv/bin" in re.search(r'^ENV PATH="([^"]+)"', text, re.MULTILINE).group(1)
 
 def test_runtime_full_pins_n0kovo_wordlist_to_an_immutable_revision():
     text = RUNTIME_FULL_DOCKERFILE.read_text(encoding="utf-8")

@@ -665,6 +665,96 @@ def test_nuclei_preflight_warns_on_undersized_list_sweep(monkeypatch, capsys, tm
     assert captured["kwargs"]["timeout"] == 120     # estimate -> warn-only
 
 
+
+def _capture_nuclei_runs(monkeypatch, tmp_path, *, template_lines, tl_return_code=0):
+    """Capture every nuclei kali_exec call; a `-tl` call lists ``template_lines``."""
+    kali = _import("assess.lib.kali")
+    runs: list[dict] = []
+
+    def fake_kali_exec(cmd, **kwargs):
+        listing = "-tl" in cmd
+        out = tmp_path / f"run{len(runs)}.out"
+        out.write_text("".join(f"{line}\n" for line in template_lines) if listing else "",
+                       encoding="utf-8")
+        runs.append({"cmd": list(cmd), "kwargs": kwargs})
+        return kali.KaliResult(
+            run_id=len(runs), status="completed",
+            return_code=tl_return_code if listing else 0,
+            stdout_path=str(out), stderr_path=str(tmp_path / "x.err"),
+            duration_ms=1, peak_rss_bytes=None, stdout_preview="",
+            stderr_preview="", timed_out=False, partial_results=False,
+        )
+
+    monkeypatch.setattr(_import("assess.commands.kali_nuclei"), "kali_exec", fake_kali_exec)
+    return runs
+
+
+def _host_list(tmp_path, count):
+    listfile = tmp_path / "hosts.txt"
+    listfile.write_text("\n".join(f"https://h{i}.example.com" for i in range(count)) + "\n")
+    return listfile
+
+
+def test_nuclei_preflight_counts_selected_templates_against_the_rate_limit(
+    monkeypatch, capsys, tmp_path
+):
+    listfile = _host_list(tmp_path, 40)
+    runs = _capture_nuclei_runs(
+        monkeypatch, tmp_path,
+        template_lines=[f"http/cves/2024/CVE-2024-{i:04d}.yaml" for i in range(500)],
+    )
+    _import("assess.cli").main([
+        "kali", "nuclei", "-l", str(listfile), "-t", "http/cves/", "-severity", "high,critical",
+        "-rate-limit", "10", *_audit(600),
+    ])
+    err = capsys.readouterr().err
+    listing, scan = runs
+    # The count runs offline with the sweep's own template selection, no targets.
+    assert listing["cmd"][:2] == ["nuclei", "-tl"]
+    assert _val_after(listing["cmd"], "-t") == "http/cves/"
+    assert _val_after(listing["cmd"], "-severity") == "high,critical"
+    assert "-exclude-tags" in listing["cmd"]
+    assert "-l" not in listing["cmd"] and "-u" not in listing["cmd"]
+    assert listing["kwargs"]["no_target_requests"]
+    assert "-l" in scan["cmd"]
+    # 40 hosts × 500 templates ÷ 10 req/s = 2000s > 600s; the per-request floor
+    # alone (40 × 10s ÷ 10) is 40s and would not warn.
+    assert "WARN" in err and "500 selected templates" in err
+    assert "20,000 requests" in err
+    assert "4 lists of at most 10 hosts" in err
+    assert scan["kwargs"]["timeout"] == 600     # estimate -> warn-only
+
+
+def test_nuclei_preflight_says_when_the_sweep_fits(monkeypatch, capsys, tmp_path):
+    listfile = _host_list(tmp_path, 5)
+    _capture_nuclei_runs(monkeypatch, tmp_path, template_lines=["http/a.yaml", "http/b.yaml"])
+    _import("assess.cli").main(
+        ["kali", "nuclei", "-l", str(listfile), "-t", "http/", *_audit(600)]
+    )
+    err = capsys.readouterr().err
+    assert "WARN" not in err
+    assert "2 selected templates" in err
+
+
+def test_nuclei_preflight_without_a_template_count_says_so(monkeypatch, capsys, tmp_path):
+    listfile = _host_list(tmp_path, 5)
+    runs = _capture_nuclei_runs(monkeypatch, tmp_path, template_lines=[], tl_return_code=1)
+    _import("assess.cli").main(
+        ["kali", "nuclei", "-l", str(listfile), "-t", "http/", *_audit(600)]
+    )
+    err = capsys.readouterr().err
+    assert len(runs) == 2
+    assert "template count unavailable" in err and "exited 1" in err
+
+
+def test_nuclei_preflight_skips_the_count_for_automatic_scan_alone(monkeypatch, capsys, tmp_path):
+    listfile = _host_list(tmp_path, 5)
+    runs = _capture_nuclei_runs(monkeypatch, tmp_path, template_lines=["http/a.yaml"])
+    _import("assess.cli").main(["kali", "nuclei", "-l", str(listfile), "-as", *_audit(600)])
+    err = capsys.readouterr().err
+    assert len(runs) == 1 and "-tl" not in runs[0]["cmd"]
+    assert "template count unavailable" in err and "-as" in err
+
 def test_sqlmap_preflight_warns_on_heavy_config_under_short_timeout(monkeypatch, capsys):
     captured = _capture_kali_exec(monkeypatch, "assess.commands.kali_sqlmap")
     _import("assess.cli").main([

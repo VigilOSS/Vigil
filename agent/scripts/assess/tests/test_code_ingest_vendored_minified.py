@@ -534,6 +534,61 @@ def test_the_ingest_summary_prints_repo_id_and_the_follow_up_commands(
     assert "vigil assess code-index sync --repo-id 7" in out
 
 
+
+def test_the_ingest_summary_prints_bytes_beside_loc(monkeypatch, tmp_path, capsys):
+    repo, engagement = _offline_ingest(monkeypatch, tmp_path)
+
+    code_ingest.run(_args(repo, name="acme-reports", dry_run=False, engagement_dir=str(engagement)))
+
+    out = capsys.readouterr().out
+    assert re.search(r"^Total LOC: 1 \(12 bytes captured\)$", out, re.M)
+    assert "Long-line files" not in out
+
+
+def test_the_ingest_summary_names_long_line_files(monkeypatch, tmp_path, capsys):
+    repo, engagement = _offline_ingest(monkeypatch, tmp_path)
+    _write(repo, "acme_data.py", "BLOB = '" + "a" * 20_000 + "'\n")
+
+    code_ingest.run(_args(repo, name="acme-reports", dry_run=False, engagement_dir=str(engagement)))
+
+    out = capsys.readouterr().out
+    hint = re.search(r"^Long-line files: (.+)$", out, re.M)
+    assert hint is not None
+    assert hint.group(1).startswith("1 admitted file averages over 200 bytes per line")
+    assert "acme_data.py (20,010 bytes, 1 line)" in hint.group(1)
+    assert "manifest.json" in hint.group(1)
+
+
+def test_the_next_steps_name_the_classify_map_step(monkeypatch, tmp_path, capsys):
+    repo, engagement = _offline_ingest(monkeypatch, tmp_path)
+    (engagement / "scope.json").write_text(
+        json.dumps({"engagement_type": "code", "current_phase": "ingest"}), encoding="utf-8"
+    )
+
+    code_ingest.run(_args(repo, name="acme-reports", dry_run=False, engagement_dir=str(engagement)))
+
+    next_block = capsys.readouterr().out.split("\nNext:\n", 1)[1]
+    commands = [line.strip() for line in next_block.splitlines() if line.strip()]
+    assert commands[2] == "vigil assess code-coverage --require-transition-ready classify-map"
+    assert commands[3] == "vigil assess transition-phase classify-map"
+    assert "code-architect" in commands[4]
+    doc = re.search(r"agent/phases/\S+\.md", commands[4]).group(0)
+    assert (Path(code_ingest.__file__).resolve().parents[3].parent / doc).is_file()
+
+
+def test_the_next_steps_skip_the_transition_once_past_ingest(monkeypatch, tmp_path, capsys):
+    repo, engagement = _offline_ingest(monkeypatch, tmp_path)
+    (engagement / "scope.json").write_text(
+        json.dumps({"engagement_type": "code", "current_phase": "hunt"}), encoding="utf-8"
+    )
+
+    code_ingest.run(_args(repo, name="acme-reports", dry_run=False, engagement_dir=str(engagement)))
+
+    next_block = capsys.readouterr().out.split("\nNext:\n", 1)[1]
+    assert "transition-phase" not in next_block
+    assert "already in hunt" in next_block
+    assert "vigil assess code-coverage --require-transition-ready hunt" in next_block
+
 def test_a_dry_run_previews_without_follow_up_commands(monkeypatch, tmp_path, capsys):
     """A preview seals nothing, so there is no repo_id or sealed path to index."""
     repo, engagement = _offline_ingest(monkeypatch, tmp_path)

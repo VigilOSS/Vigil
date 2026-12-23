@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import math
 import os
+import re
 import shlex
 import sys
 import time
@@ -36,12 +38,37 @@ from assess.lib.kali_cli import (
 _NUCLEI_LOCK_TIMEOUT_S = 1800.0
 
 # nuclei CLI defaults used by the pre-flight runtime floor when a knob is unset:
-# -timeout 10s/request, -c 25 workers, -rl 150 req/s. The floor assumes ≥1
-# request-round per host (nuclei fires many templates per host, so this UNDER-
-# counts — a conservative floor that only fires when even it exceeds --timeout).
+# -timeout 10s/request, -c 25 workers, -rl 150 req/s. The floor is the larger of
+# two lower bounds: every selected template sends at least one request to every
+# host, so hosts × templates requests cannot finish faster than -rate-limit
+# allows; and a host that stalls burns the full -timeout per request round.
 _NUCLEI_DEFAULT_HTTP_TIMEOUT = 10.0
 _NUCLEI_DEFAULT_CONCURRENCY = 25
 _NUCLEI_DEFAULT_RATE_LIMIT = 150.0
+
+# Template-selection flags the pre-flight count (`nuclei -tl`) copies from the
+# sweep's resolved argv, so it lists exactly the templates the sweep would load.
+_TEMPLATE_SELECTION_VALUE_FLAGS = frozenset({
+    "-t", "-templates", "-tags", "-exclude-tags", "-etags", "-severity", "-s",
+    "-es", "-exclude-severity", "-id", "-template-id", "-eid", "-exclude-id",
+    "-a", "-author", "-et", "-exclude-templates", "-it", "-include-templates",
+    "-pt", "-type", "-ept", "-exclude-type", "-tc", "-template-condition",
+    "-w", "-workflows", "-ntv", "-new-templates-version",
+})
+_TEMPLATE_SELECTION_SWITCHES = frozenset({
+    "-nt", "-new-templates", "-code", "-file", "-headless", "-dut",
+    "-disable-unsigned-templates", "-esc", "-enable-self-contained",
+})
+# Flags that name templates (rather than only filter the default set); with
+# `-as` alone nuclei picks templates per host at run time, so nothing to count.
+_TEMPLATE_NAMING_FLAGS = frozenset({
+    "-t", "-templates", "-tags", "-id", "-template-id", "-w", "-workflows",
+    "-nt", "-new-templates", "-ntv", "-new-templates-version",
+})
+_AUTOMATIC_SCAN_FLAGS = frozenset({"-as", "-automatic-scan"})
+_TEMPLATE_COUNT_TIMEOUT_S = 120
+_TEMPLATE_PATH_RE = re.compile(r"\.(?:ya?ml|json)$", re.IGNORECASE)
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 # Politeness/safety exclude-tags injected by default when the operator does not
 # supply their own. Keeps broad sweeps from firing DoS/fuzz/intrusive/brute-force
@@ -267,6 +294,124 @@ def _zero_byte_post_check(args, result, engagement_dir: Path | None) -> None:
         )
 
 
+def _template_selection(cmd: list[str]) -> list[str]:
+    """The template-selection tokens of a resolved nuclei argv, in order."""
+    selected: list[str] = []
+    index = 1
+    while index < len(cmd):
+        token = str(cmd[index])
+        flag = token.split("=", 1)[0]
+        if flag in _TEMPLATE_SELECTION_VALUE_FLAGS:
+            if "=" in token:
+                selected.append(token)
+            elif index + 1 < len(cmd):
+                selected.extend([token, str(cmd[index + 1])])
+                index += 1
+        elif flag in _TEMPLATE_SELECTION_SWITCHES:
+            selected.append(token)
+        index += 1
+    return selected
+
+
+def _count_selected_templates(cmd: list[str], exec_kwargs: dict) -> tuple[int | None, str]:
+    """``(count, "")`` of the templates the sweep selects, or ``(None, reason)``.
+
+    Runs ``nuclei -tl`` with the sweep's own template selection and no target:
+    it parses the installed templates and lists the matching paths, sending no
+    request. Audited like any kali run."""
+    selection = _template_selection(cmd)
+    flags = {token.split("=", 1)[0] for token in selection}
+    if _AUTOMATIC_SCAN_FLAGS & set(cmd) and not (flags & _TEMPLATE_NAMING_FLAGS):
+        return None, "-as picks templates per host at run time"
+    kwargs = dict(exec_kwargs)
+    kwargs.update(
+        intent="nuclei pre-flight: count the templates this sweep selects",
+        timeout=min(int(kwargs["timeout"]), _TEMPLATE_COUNT_TIMEOUT_S),
+        identity=None,
+        identity_scope="",
+        identity_target="",
+        identity_env=None,
+        no_target_requests="nuclei -tl lists the selected templates and sends no request",
+    )
+    try:
+        result = kali_exec(["nuclei", "-tl", "-duc", "-nc", *selection], tool_name="nuclei", **kwargs)
+    except (AssessError, SystemExit) as exc:
+        return None, f"`nuclei -tl` could not run ({exc})"
+    stderr = getattr(result, "stderr_path", "") or "its stderr capture"
+    if getattr(result, "timed_out", False):
+        return None, f"`nuclei -tl` timed out after {kwargs['timeout']}s; see {stderr}"
+    if getattr(result, "return_code", None) not in (0, None):
+        return None, f"`nuclei -tl` exited {result.return_code}; see {stderr}"
+    try:
+        listing = Path(result.stdout_path).read_text(encoding="utf-8", errors="replace")
+    except (OSError, TypeError, ValueError):
+        listing = getattr(result, "stdout_preview", "") or ""
+    return sum(
+        1 for line in listing.splitlines() if _TEMPLATE_PATH_RE.search(_ANSI_RE.sub("", line).strip())
+    ), ""
+
+
+def _preflight_list_sweep(args, cmd: list[str], total: int, exec_kwargs: dict) -> None:
+    """Warn before a list sweep that cannot finish inside --timeout.
+
+    The floor is the larger of the template-volume bound (hosts × selected
+    templates ÷ -rate-limit) and the stalled-host bound; both under-count, so
+    the warning is a heads-up and --timeout is never changed."""
+    http_timeout = coerce_float(getattr(args, "timeout_http", ""), _NUCLEI_DEFAULT_HTTP_TIMEOUT)
+    rate_limit = coerce_float(getattr(args, "rate_limit", ""), _NUCLEI_DEFAULT_RATE_LIMIT)
+    stalled = estimate_list_sweep_seconds(
+        targets=total,
+        passes=1,
+        per_request_seconds=http_timeout,
+        workers=int(coerce_float(getattr(args, "concurrency", ""), _NUCLEI_DEFAULT_CONCURRENCY)),
+        rate_limit=rate_limit,
+    )
+    templates, unavailable = _count_selected_templates(cmd, exec_kwargs)
+    if templates is None:
+        basis = (
+            f"template count unavailable ({unavailable}), so the floor counts one request "
+            f"round per host: {total} hosts ≈ {math.ceil(stalled)}s if hosts stall to "
+            f"-timeout {http_timeout:g}s"
+        )
+        estimate = stalled
+    else:
+        requests = total * templates
+        volume = requests / rate_limit if rate_limit > 0 else 0.0
+        estimate = max(stalled, volume)
+        basis = (
+            f"{total} hosts × {templates} selected templates ≈ {requests:,} requests at "
+            f"-rate-limit {rate_limit:g} req/s ≈ {math.ceil(volume)}s"
+        )
+        if templates == 0:
+            print(
+                "WARN nuclei: `nuclei -tl` lists no template for this selection, so the sweep "
+                "would run nothing; check -t/-tags/-severity against `vigil assess kali exec … "
+                "-- nuclei -tl` and that the templates are installed (`kali nuclei --update-templates`).",
+                file=sys.stderr,
+            )
+    try:
+        wall = int(getattr(args, "timeout", 0) or 0)
+    except (TypeError, ValueError):
+        wall = 0
+    if wall <= 0 or estimate <= wall:
+        print(f"nuclei: pre-flight floor: {basis}; fits --timeout {wall}s.", file=sys.stderr)
+        return
+    lists = math.ceil(estimate / wall)
+    per_list = math.ceil(total / lists)
+    preflight_timeout_guard(
+        verb="nuclei",
+        internal_budget_s=estimate,
+        timeout=wall,
+        warn=lambda m: print(f"WARN {m}", file=sys.stderr),
+        sizing_hint=(
+            f"Floor basis: {basis}. Split the host list into at least {lists} lists of at "
+            f"most {per_list} hosts, each its own run with its own -o; or narrow the "
+            f"templates (-t/-tags/-severity); or raise --timeout to at least "
+            f"{math.ceil(estimate)}s; raise -rate-limit/-c only within the program's rules."
+        ),
+    )
+
+
 def register(subparsers) -> None:
     p = subparsers.add_parser(
         "nuclei",
@@ -469,31 +614,14 @@ def run(args) -> None:
         args.target_list, engagement_dir=safe_engagement_dir(args)
     ) if args.target_list else 0
 
-    # Pre-flight sizing floor (I-9b#1). A nuclei sweep over a large host LIST under
-    # a low -rl / per-request -timeout cannot finish before the wrapper --timeout —
-    # it is SIGTERM-killed part-way and the unscanned remainder reads as a clean
-    # negative. Warn BEFORE the run (the floor under-counts the per-host template
-    # volume, so warn-only). The post-run incompleteness guard catches the rest.
+    # Pre-flight sizing floor (I-9b#1). A nuclei sweep over a large host LIST that
+    # cannot finish before the wrapper --timeout is SIGTERM-killed part-way, and
+    # the unscanned remainder reads as a clean negative. Warn BEFORE the run with
+    # the split that fits (warn-only: the floor is a lower bound). The post-run
+    # incompleteness guard catches the rest.
+    exec_kwargs = kali_args_to_kwargs(args)
     if total > 1:
-        est = estimate_list_sweep_seconds(
-            targets=total,
-            passes=1,
-            per_request_seconds=coerce_float(
-                getattr(args, "timeout_http", ""), _NUCLEI_DEFAULT_HTTP_TIMEOUT
-            ),
-            workers=int(coerce_float(getattr(args, "concurrency", ""), _NUCLEI_DEFAULT_CONCURRENCY)),
-            rate_limit=coerce_float(getattr(args, "rate_limit", ""), _NUCLEI_DEFAULT_RATE_LIMIT),
-        )
-        preflight_timeout_guard(
-            verb="nuclei",
-            internal_budget_s=est,
-            timeout=getattr(args, "timeout", None),
-            warn=lambda m: print(f"WARN {m}", file=sys.stderr),
-            sizing_hint=(
-                "Split the host list, raise --timeout to fit, or raise -rl/-c so the "
-                "sweep finishes before the wall."
-            ),
-        )
+        _preflight_list_sweep(args, cmd, total, exec_kwargs)
 
     lock_path = _nuclei_lock_path_for(getattr(args, "output", ""), engagement_dir)
     if lock_path is not None:
@@ -502,14 +630,14 @@ def run(args) -> None:
                 cmd,
                 tool_name="nuclei",
                 nuclei_oob_explicit=oob_mode in {"public", "vigil"},
-                **kali_args_to_kwargs(args),
+                **exec_kwargs,
             )
     else:
         result = kali_exec(
             cmd,
             tool_name="nuclei",
             nuclei_oob_explicit=oob_mode in {"public", "vigil"},
-            **kali_args_to_kwargs(args),
+            **exec_kwargs,
         )
     _zero_byte_post_check(args, result, engagement_dir)
 
