@@ -43,7 +43,13 @@ from assess.lib.contracts import (
 )
 from assess.lib.code_snapshot import engagement_sealed_source
 from assess.lib.code_snapshot_binding import is_analysis_repository
-from assess.lib.contract_registry import DISPATCH_MODES_BY_ROLE, GATED_DECISION_KINDS
+from assess.lib.contract_registry import (
+    DISPATCH_MODES_BY_ROLE,
+    GATED_DECISION_KINDS,
+    HUNT_SCOPE_REQUIRED_ROLES,
+    HUNT_SCOPE_ROLES,
+    HUNT_SCOPES,
+)
 from assess.lib.phases import (
     AUDIT_PHASE_TAGS,
     BLUE_PHASES,
@@ -1235,6 +1241,7 @@ def _start(args) -> None:
         _establish_authorized_phase(
             context, engagement_dir=cfg.engagement_dir, payload=payload, verb="agent start"
         )
+        _check_dispatch_mindset(payload, context, verb="agent start")
         context["source_identity"] = source_identity
         context["traffic_declaration"] = {"rate_budget": getattr(args, "rate_budget", None), "no_target_traffic": bool(getattr(args, "no_target_traffic", False))}
         context_brief_source = context.pop("standing_brief_file", None)
@@ -1379,6 +1386,55 @@ def _warn_undeclared_dispatch_mode(payload: dict, cfg) -> None:
         f"({', '.join(declared)}; see the Iteration mode line in {prompt}), so its "
         "prompt gives no guidance for that traversal. Pass one of those with "
         "--dispatch-mode unless this lane deliberately needs another.",
+        file=sys.stderr,
+    )
+
+
+_MINDSET_LENS_NAME = re.compile(r"^(?:\S*/)?([^/\s(]+?)(?:\.md)?(?=$|[\s(])")
+
+
+def _check_dispatch_mindset(payload: dict, context: dict, *, verb: str) -> None:
+    """Refuse a hunt_scope the role cannot read; name a lens the library lacks.
+
+    ``hunt_scope`` is a closed vocabulary the breadth-carrying role prompts
+    branch on, so a missing value on a role that blocks without it, or a value
+    outside it, is refused before the dispatch is recorded. On those roles
+    ``mindset_lens`` leads with the packet path (``agent/rules/mindsets/<name>.md``,
+    optionally followed by a qualifier and the reason); a name with no packet is
+    a WARN, because the lens text after the path is free.
+    """
+    role = str(payload.get("agent_role") or "")
+    hunt_scope = context.get("hunt_scope")
+    supplied = _packet_value_supplied(hunt_scope)
+    if not supplied and role in HUNT_SCOPE_REQUIRED_ROLES:
+        fail(
+            verb,
+            f"a {role} dispatch needs prompt_context.hunt_scope ({', '.join(HUNT_SCOPES)}); "
+            "its role prompt returns a blocked handoff without one. Pass it in "
+            "--prompt-context-json, e.g. '{\"hunt_scope\": \"wide\"}' for a Pass-1 sweep "
+            "or 'deep' with a mindset_lens for a Pass-2 lane.",
+        )
+    if supplied and role in HUNT_SCOPE_ROLES and str(hunt_scope).strip().lower() not in HUNT_SCOPES:
+        fail(
+            verb,
+            f"prompt_context.hunt_scope {hunt_scope!r} is not a breadth the role prompts "
+            f"read; use one of {', '.join(HUNT_SCOPES)}.",
+        )
+    lens = context.get("mindset_lens")
+    if role not in HUNT_SCOPE_ROLES or not _packet_value_supplied(lens):
+        return
+    from assess.commands.list_mindsets import mindset_names
+
+    known = mindset_names()
+    match = _MINDSET_LENS_NAME.match(str(lens).strip())
+    name = match.group(1) if match else str(lens).strip()
+    if not known or name in known:
+        return
+    print(
+        f"WARN {verb}: mindset_lens names {name!r}, which has no packet under "
+        f"agent/rules/mindsets/ ({', '.join(known)}; `vigil assess list-mindsets` "
+        "describes each), so the specialist is told to load a lens that does not "
+        "exist. Lead the value with one of those packet paths.",
         file=sys.stderr,
     )
 
@@ -1592,7 +1648,14 @@ def _emit_launch_receipt(row: dict, cfg, **options) -> dict:
     if required:
         print("\n## Launch message\n" + message)
     else:
-        print("Existing dispatch capture recovered; this receipt does not authorize another native launch. Inspect its client binding and execution state.")
+        agent_id = receipt["agent_id"]
+        print(
+            f"Existing dispatch capture recovered at {receipt['packet_path']}; this receipt does not "
+            "authorize another native launch. Inspect its client binding and execution state with "
+            f"`vigil assess agent get {agent_id}`. If no worker was ever launched for it, close it with "
+            f"`vigil assess agent close {agent_id} --status failed --reason \"<observed state>\"` and "
+            "register the assignment under a fresh --agent-id."
+        )
     return receipt
 
 
@@ -2836,6 +2899,7 @@ def _start_swarm(args) -> None:
                     context, engagement_dir=cfg.engagement_dir, payload=payload,
                     verb="agent start-swarm",
                 )
+                _check_dispatch_mindset(payload, context, verb="agent start-swarm")
                 context["source_identity"] = source_identity
                 context["traffic_declaration"] = {"rate_budget": getattr(args, "rate_budget", None), "no_target_traffic": bool(getattr(args, "no_target_traffic", False))}
                 context["target"] = f"{items_path} lines {start_offset}-{end_offset}"

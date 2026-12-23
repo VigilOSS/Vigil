@@ -104,7 +104,7 @@ vigil assess agent start --agent-id acme-orders-a --role vulnerability-analyst \
 ```
 
 ```json
-{"authorized_phase":"consume-test","target":"https://app.example.com/orders","auth_context":"two owned member accounts","prior_state":"surface 17; recon handoff acme-recon-a","coverage":"creation observed; ownership enforcement untested"}
+{"authorized_phase":"consume-test","hunt_scope":"wide","target":"https://app.example.com/orders","auth_context":"two owned member accounts","prior_state":"surface 17; recon handoff acme-recon-a","coverage":"creation observed; ownership enforcement untested"}
 ```
 
 **Verification.** Verification is an execution assignment, so explicit reproduction steps and

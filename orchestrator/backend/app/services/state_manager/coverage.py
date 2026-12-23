@@ -5,6 +5,7 @@ import fnmatch
 import hashlib
 import json
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Literal, get_args
 from urllib.parse import urlparse
 from fastapi import HTTPException, status
@@ -672,12 +673,27 @@ def _upsert_surface(
     ).fetchone()
     assert row is not None
     if status_value is not None and status_value != row["status"]:
+        # The conditional upsert above skipped the whole update, so the same
+        # call's enrichment (rationale, evidence_ref, framework_registration)
+        # was not applied either; the refusal says so.
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
-                f"Surface {row['id']} already has status {row['status']!r}. "
-                "Omit status to record an observation, or change the disposition "
-                f"with PATCH /surfaces/{row['id']} and a rationale."
+                f"Surface {row['id']} already has status {row['status']!r}, so nothing "
+                "from this call was recorded: not the status, and not its source_name, "
+                "rationale, evidence_ref or framework_registration. Re-run "
+                "`vigil assess record-surface` without --status to record the "
+                "observation"
+                + (
+                    "; `discovered` is the seed state, so a dispositioned surface "
+                    "does not return to it."
+                    if status_value == SurfaceStatus.DISCOVERED.value
+                    else (
+                        ", then change the disposition with `vigil assess resolve "
+                        f"surface {row['id']} --status {status_value} --rationale "
+                        f"\"...\"` (PATCH /surfaces/{row['id']})."
+                    )
+                )
             ),
         )
     return dict(row)
@@ -1263,9 +1279,17 @@ def list_coverage_items(
     target_host: str = "",
     request_variant_id: int | None = None,
     service_id: int | None = None,
+    updated_since: str = "",
     limit: int = DEFAULT_COVERAGE_ITEM_LIMIT,
     offset: int = 0,
 ) -> list[dict[str, Any]]:
+    """The bare coverage-item list ``vigil assess fetch coverage-items`` pages.
+
+    ``host`` is the host the ledger groups the item under (a service-bound item's
+    target host, a request-variant item's host), and ``target_host`` matches it.
+    ``updated_since`` keeps items updated at or after that ISO-8601 time, so a
+    disposition pass over a moving ledger reads only what changed.
+    """
     engagement = _engagement_or_404(engagement_id)
     limit, offset = _bounded_window(limit, offset, maximum=MAX_ASSESSMENT_LIST_LIMIT)
     # Optional exact-match filters, mirroring ``list_probe_runs``. Column names
@@ -1280,11 +1304,16 @@ def list_coverage_items(
         ("coverage.attack_family", attack_family),
         ("coverage.input_slot", input_slot),
         ("coverage.auth_context", auth_context),
-        ("request_variants.host", target_host),
     ):
         if value:
             clauses.append(f"{column} = ?")
             params.append(value)
+    if target_host:
+        clauses.append(f"{_COVERAGE_ITEM_HOST_SQL} = ?")
+        params.append(target_host.strip().lower())
+    if updated_since:
+        clauses.append("datetime(coverage.updated_at) >= ?")
+        params.append(_coverage_updated_since_bound(updated_since))
     for column, numeric in (
         ("coverage.request_variant_id", request_variant_id),
         ("coverage.service_id", service_id),
@@ -1301,12 +1330,10 @@ def list_coverage_items(
                 request_variants.method,
                 request_variants.canonical_url,
                 request_variants.normalized_path,
-                request_variants.host,
+                {_COVERAGE_ITEM_HOST_SQL} AS host,
                 services.endpoint AS service_endpoint,
                 services.service AS service_name
-            FROM assessment_coverage_items AS coverage
-            LEFT JOIN assessment_request_variants AS request_variants ON request_variants.id = coverage.request_variant_id
-            LEFT JOIN assessment_services AS services ON services.id = coverage.service_id
+            FROM assessment_coverage_items AS coverage {_COVERAGE_LEDGER_JOINS}
             WHERE {" AND ".join(clauses)}
             ORDER BY coverage.updated_at DESC, coverage.id DESC
             LIMIT ? OFFSET ?
@@ -1314,6 +1341,27 @@ def list_coverage_items(
             tuple(params),
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+def _coverage_updated_since_bound(value: str) -> str:
+    """``updated_since`` as the UTC ``YYYY-MM-DD HH:MM:SS`` the column stores.
+
+    An unreadable value is refused: matching it against nothing would read as
+    "nothing changed".
+    """
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"updated_since={value!r} is not an ISO-8601 time; pass one such as "
+                "2026-12-23T10:00:00Z (a time without an offset is read as UTC)"
+            ),
+        ) from None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed.strftime("%Y-%m-%d %H:%M:%S")
 
 
 # ── Operator coverage ledger (paged list, facets, reason rollup, detail) ──

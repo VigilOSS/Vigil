@@ -141,6 +141,35 @@ def test_finding_get_names_the_lanes_that_re_derived_it(
     )
 
 
+def test_finding_get_names_report_field_gaps_on_stderr(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    engagement = _engagement(tmp_path)
+    monkeypatch.setattr(config, "_verify_backend", lambda _cfg: None)
+    detail = (
+        "finding VA-048 lacks the report fields cvss_vector, which report readiness "
+        "requires once it is confirmed or downgraded."
+    )
+    row = {
+        "slug": "VA-048",
+        "verification_status": "unreviewed",
+        "verification_audit": {
+            "report_field_gaps": {
+                "missing": ["cvss_vector"],
+                "effect_if_added_after_verdict": {"cvss_vector": "invalidate"},
+                "detail": detail,
+            }
+        },
+    }
+    monkeypatch.setattr(AssessmentClient, "get", lambda *_args: row)
+
+    cli.main(["--engagement-dir", str(engagement), "finding", "get", "VA-048"])
+
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == row
+    assert f"finding get: {detail}" in captured.err
+
+
 class _ChainClient(StubClient):
     """Serves the chain, chain-link and finding reads `chain list` composes."""
 

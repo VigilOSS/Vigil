@@ -43,7 +43,18 @@ def run(args) -> None:
     corroboration = _corroboration_line(requested_slug, row.get("corroboration"))
     if corroboration:
         print(corroboration, file=sys.stderr)
+    gaps = _report_field_gap_line(row.get("verification_audit"))
+    if gaps:
+        print(gaps, file=sys.stderr)
     print(json.dumps(row, indent=2, ensure_ascii=False))
+
+
+def _report_field_gap_line(audit: object) -> str | None:
+    """The report fields the finding still lacks, said before a verdict makes them a blocker."""
+    gaps = audit.get("report_field_gaps") if isinstance(audit, dict) else None
+    if not isinstance(gaps, dict) or not gaps.get("missing") or not gaps.get("detail"):
+        return None
+    return f"finding get: {gaps['detail']}"
 
 
 def _corroboration_line(slug: str, corroboration: object) -> str | None:

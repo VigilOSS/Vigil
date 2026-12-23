@@ -250,7 +250,14 @@ def record_dispatch(
             "vuln_classes_value": vuln_classes_value,
             "identity_value": identity_value,
             "continued_from_dispatch_id": continued_from_dispatch_id,
-            "prompt_packet": prompt_packet,
+            # The inputs the packet was rendered from, not its rendered text: the
+            # prompt quotes live ledger state (the finding total, the queue and
+            # lane manifests) that moves between two attempts at one
+            # registration, and a retry replays the packet captured first.
+            "prompt_packet": {
+                "schema_version": prompt_packet["schema_version"],
+                "context": packet_context,
+            },
         }
         registration_sha256 = hashlib.sha256(json.dumps(registration_input, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
         packet_context["_registration_sha256"] = registration_sha256
@@ -269,7 +276,10 @@ def record_dispatch(
                         "idempotent_replay": True, "launch_required": False}
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"dispatch with agent_id={agent_id!r} already exists with different or uncaptured inputs; inspect it before choosing a fresh identity",
+                detail=_registration_conflict_detail(
+                    connection, int(existing["id"]), saved,
+                    registration_input if registration_sha256 is not None else None,
+                ),
             )
         _ensure_finding_slugs_exist(connection, engagement.id, finding_slugs)
         if variant_parent_slugs is not None:
@@ -437,8 +447,11 @@ def get_dispatch_prompt_packet(engagement_id: int, agent_id: str) -> dict[str, A
             """,
             (engagement_id, agent_id),
         ).fetchone()
-    if row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="dispatch prompt packet not found")
+        if row is None:
+            detail = "dispatch prompt packet not found"
+            if agent_id.isdigit():
+                detail += "; " + _dispatch_not_found_detail(connection, engagement_id, agent_id)
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=detail)
     return _serialize_prompt_packet(row)
 
 def update_dispatch(
@@ -529,6 +542,146 @@ def update_dispatch(
     assert row is not None
     return _serialize_dispatch(row)
 
+# Registration input -> the stored dispatch column it lands in.
+_REGISTRATION_COLUMNS = {
+    "agent_role": "agent_role",
+    "task": "task",
+    "application_unit_id": "application_unit_id",
+    "dispatched_at": "dispatched_at",
+    "status_value": "status",
+    "requested_model": "requested_model",
+    "requested_reasoning": "requested_reasoning",
+    "client_name": "client_name",
+    "requested_client": "requested_client",
+    "launcher_effective_client": "launcher_effective_client",
+    "provider_observed_client": "provider_observed_client",
+    "source_revision": "source_revision",
+    "operator_instruction_path": "operator_instruction_path",
+    "operator_instruction_sha256": "operator_instruction_sha256",
+    "specialist_instruction_path": "specialist_instruction_path",
+    "specialist_instruction_sha256": "specialist_instruction_sha256",
+    "instruction_identity_status": "instruction_identity_status",
+    "instructions_stale": "instructions_stale",
+    "dispatch_mode": "dispatch_mode",
+    "assessment_mode": "assessment_mode",
+    "finding_slugs": "finding_slugs_json",
+    "skills_value": "skills",
+    "tier_value": "tier",
+    "vuln_classes_value": "vuln_classes",
+    "identity_value": "identity",
+    "continued_from_dispatch_id": "continued_from_dispatch_id",
+}
+
+
+def _registration_differences(
+    stored: Any, saved_packet: Any, registration_input: dict[str, Any]
+) -> list[str]:
+    """The registration inputs a retry carries that the stored row does not.
+
+    Compared against what the row holds now, so a column moved since the first
+    registration (a closed dispatch's status) is named as well.
+    """
+    names: list[str] = []
+    for key, column in _REGISTRATION_COLUMNS.items():
+        requested = registration_input.get(key)
+        if key == "dispatched_at" and requested is None:
+            continue  # defaulted at registration, never an input
+        current = stored[column]
+        if key == "finding_slugs":
+            current = json.loads(current) if current else None
+        elif key == "instructions_stale" and current is not None:
+            current = bool(current)
+        if requested != current:
+            names.append(key.removesuffix("_value"))
+    saved_context = json.loads(saved_packet["context_json"]) if saved_packet is not None else {}
+    saved_context.pop("_registration_sha256", None)
+    packet = registration_input.get("prompt_packet") or {}
+    if saved_packet is not None and packet.get("schema_version") != saved_packet["schema_version"]:
+        names.append("prompt_packet.schema")
+    requested_context = packet.get("context") or {}
+    for key in sorted(set(saved_context) | set(requested_context)):
+        if key == "_registration_sha256":
+            continue
+        if saved_context.get(key) != requested_context.get(key):
+            names.append(f"prompt_packet.context.{key}")
+    return names
+
+
+def _registration_conflict_detail(
+    connection, dispatch_id: int, saved_packet: Any, registration_input: dict[str, Any] | None
+) -> str:
+    """Why a registration retry was refused, and what the existing row allows."""
+    stored = connection.execute(
+        "SELECT * FROM assessment_dispatches WHERE id = ?", (dispatch_id,)
+    ).fetchone()
+    agent_id = str(stored["agent_id"])
+    binding = connection.execute(
+        "SELECT asserted_client FROM assessment_dispatch_client_bindings "
+        "WHERE dispatch_id = ? AND superseded_by_id IS NULL ORDER BY id DESC LIMIT 1",
+        (dispatch_id,),
+    ).fetchone()
+    lead = (
+        f"dispatch with agent_id={agent_id!r} already exists (dispatch id {dispatch_id}, "
+        f"status {stored['status']}, "
+        + (f"bound to client {binding['asserted_client']}" if binding else "no client binding")
+        + ")"
+    )
+    if registration_input is None:
+        cause = "; this request carries no prompt packet, so it cannot be matched to the existing registration"
+    else:
+        differences = _registration_differences(stored, saved_packet, registration_input)
+        cause = (
+            f" and this request differs from it in: {', '.join(differences)}"
+            if differences
+            else (
+                " and its recorded registration digest does not match this request, "
+                "although every stored field and packet-context key does: it was "
+                "registered under an earlier digest that also covered the rendered prompt"
+            )
+        )
+    if saved_packet is None:
+        remedy = (
+            ". It has no captured packet, so no retry can recover one. Inspect it with "
+            f"`vigil assess agent get {agent_id}`; if it never launched, close it with "
+            f"`vigil assess agent close {agent_id} --status failed --reason "
+            "\"<observed state>\"` and register the assignment under a fresh --agent-id."
+        )
+    else:
+        remedy = (
+            f". It has a captured packet (sha256 {saved_packet['sha256']}): read it with "
+            f"`vigil assess fetch dispatches/{agent_id}/prompt-packet`, and rerun the "
+            "original registration inputs to recover its local packet file (a replay "
+            "never authorizes another launch). Register a different assignment under a "
+            "fresh --agent-id."
+        )
+    return lead + cause + remedy
+
+
+def _dispatch_not_found_detail(connection, engagement_id: int, agent_id: str) -> str:
+    """The 404 for a dispatch read, naming the agent_id an all-digit id belongs to.
+
+    Receipts print the numeric ``dispatch_id`` while dispatch reads key on
+    ``agent_id``, so a bare number is most often the other identifier.
+    """
+    if not agent_id.isdigit():
+        return "dispatch not found"
+    numbered = connection.execute(
+        "SELECT agent_id FROM assessment_dispatches WHERE engagement_id = ? AND id = ?",
+        (engagement_id, int(agent_id)),
+    ).fetchone()
+    if numbered is None:
+        return (
+            f"dispatch not found: dispatches are read by agent_id, and no dispatch has "
+            f"agent_id {agent_id!r} or dispatch id {agent_id}; list them with "
+            "`vigil assess agent list`"
+        )
+    return (
+        f"dispatch not found by agent_id {agent_id!r}: dispatches are read by agent_id, "
+        f"and dispatch id {agent_id} is agent_id {numbered['agent_id']!r}; read it with "
+        f"`vigil assess fetch dispatches/{numbered['agent_id']}`"
+    )
+
+
 def get_dispatch(engagement_id: int, agent_id: str) -> dict[str, Any]:
     engagement = _engagement_or_404(engagement_id)
     with _common.get_connection() as connection:
@@ -536,8 +689,11 @@ def get_dispatch(engagement_id: int, agent_id: str) -> dict[str, Any]:
             f"{_DISPATCH_SELECT} WHERE d.engagement_id = ? AND d.agent_id = ?",
             (engagement.id, agent_id),
         ).fetchone()
-    if row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="dispatch not found")
+        if row is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=_dispatch_not_found_detail(connection, engagement.id, agent_id),
+            )
     return _serialize_dispatch(row)
 
 def dispatch_mode_sql(mode: str | None, *, role_sql: str = 'd.agent_role') -> str:

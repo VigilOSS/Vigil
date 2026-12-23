@@ -2282,6 +2282,7 @@ def get_coverage_items(
     target_host: str = "",
     request_variant_id: int | None = Query(default=None, ge=1),
     service_id: int | None = Query(default=None, ge=1),
+    updated_since: str = Query(default="", max_length=64),
     limit: int = Query(default=DEFAULT_COVERAGE_ITEM_LIMIT, ge=1, le=MAX_ASSESSMENT_LIST_LIMIT),
     offset: int = Query(default=0, ge=0),
 ) -> list[dict[str, Any]]:
@@ -2295,6 +2296,7 @@ def get_coverage_items(
         target_host=target_host,
         request_variant_id=request_variant_id,
         service_id=service_id,
+        updated_since=updated_since,
         limit=limit,
         offset=offset,
     )

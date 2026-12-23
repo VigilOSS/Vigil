@@ -898,3 +898,33 @@ def test_surface_status_conflict_is_atomic_and_retryable(client, isolate_setting
     assert same_status.status_code == 201
     assert same_status.json()["id"] == initial.json()["id"]
     assert same_status.json()["rationale"] == "First observation\nNew context"
+
+
+def test_re_recording_with_a_different_status_says_nothing_was_applied(client, isolate_settings):
+    """A re-record whose --status differs is refused whole: the 409 says the
+    same call's framework registration and rationale were not recorded either,
+    and names the two calls that do what it attempted."""
+    _seed_engagement(client, isolate_settings)
+    created = _create_surface(client)
+
+    response = client.post(
+        f"{ASSESSMENT_BASE}/surfaces",
+        json={
+            "surface_type": created["surface_type"],
+            "target_descriptor": created["target_descriptor"],
+            "source_name": "surface-collector",
+            "rationale": "plugin registration observed",
+            "status": "covered",
+            "framework_registration": "service_provider",
+        },
+    )
+
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"]
+    assert "nothing from this call was recorded" in detail
+    assert "framework_registration" in detail
+    assert f"vigil assess resolve surface {created['id']} --status covered" in detail
+    stored = client.get(f"{ASSESSMENT_BASE}/surfaces").json()
+    rows = stored if isinstance(stored, list) else stored.get("items", [])
+    [row] = [item for item in rows if item["id"] == created["id"]]
+    assert not row.get("framework_registration")

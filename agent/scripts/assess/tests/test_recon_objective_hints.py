@@ -37,13 +37,13 @@ def _row(host: str, waf_cell: dict) -> dict:
 
 def test_every_unmet_objective_names_the_record_that_closes_it():
     section = cc.annotate_by_host_payload({
-        "objectives": list(cc._PER_HOST_OBJECTIVES),
+        "objectives": list(cc.PER_HOST_OBJECTIVES),
         "hosts": [_row("api.example.com", {"met": False, "evidence": [], "deferred": False})],
     })
     lines = cc.per_host_warning_lines(section)
     by_objective = {
         objective: next(line for line in lines if f"objective {objective} " in line)
-        for objective in cc._PER_HOST_OBJECTIVES
+        for objective in cc.PER_HOST_OBJECTIVES
     }
     for objective, line in by_objective.items():
         assert "closed by" in line, line
@@ -57,7 +57,7 @@ def test_every_unmet_objective_names_the_record_that_closes_it():
 
 def test_by_host_section_keeps_the_waf_presence_flag():
     section = cc.annotate_by_host_payload({
-        "objectives": list(cc._PER_HOST_OBJECTIVES),
+        "objectives": list(cc.PER_HOST_OBJECTIVES),
         "hosts": [_row(
             "api.example.com",
             {"met": True, "evidence": ["none_detected"], "deferred": False, "waf_detected": False},
@@ -88,7 +88,7 @@ def test_tech_fingerprint_hint_lists_the_sources_the_backend_counts():
     for source in cc._TECH_FINGERPRINT_SOURCES:
         assert backend._row_is_tech_scan_evidence({"source_name": source})
     section = cc.annotate_by_host_payload({
-        "objectives": list(cc._PER_HOST_OBJECTIVES),
+        "objectives": list(cc.PER_HOST_OBJECTIVES),
         "hosts": [_row("api.example.com", {"met": False, "evidence": [], "deferred": False})],
     })
     line = next(
@@ -112,7 +112,7 @@ def test_by_host_section_reports_excluded_host_values_and_how_to_list_them():
         {"source": "service", "id": 4, "value": "get", "host": "get", "reason": "not a hostname"},
     ]
     payload = {
-        "objectives": list(cc._PER_HOST_OBJECTIVES),
+        "objectives": list(cc.PER_HOST_OBJECTIVES),
         "hosts": [_row("api.example.com", {"met": True, "evidence": [], "deferred": False})],
         "excluded_host_values": excluded,
     }
@@ -140,3 +140,14 @@ def test_cli_endpoint_host_mirrors_the_backend_on_descriptor_shapes():
     ):
         assert cc._endpoint_host(descriptor) == host, descriptor
         assert backend._coverage_endpoint_host(descriptor) == host, descriptor
+
+
+def test_the_decision_contract_names_every_deferrable_objective():
+    """`agent decision --kind coverage_deferral` refuses any other objective, so
+    its contract lists the vocabulary the refusal checks against."""
+    from assess.lib import contracts
+
+    notes = " ".join(contracts.get_contract("agent decision").notes)
+    note = next(text for text in notes.split("For ") if text.startswith("coverage_deferral"))
+    for objective in cc.PER_HOST_OBJECTIVES:
+        assert objective in note

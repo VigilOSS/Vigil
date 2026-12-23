@@ -78,6 +78,7 @@ def _empty_verdict() -> dict:
     return {
         "has_finding": False,
         "finding_count": 0,
+        "negative_count": 0,
         "verified_count": 0,
         "strongest_status": None,
         "max_severity": None,
@@ -361,6 +362,63 @@ def test_out_of_scope_host_excluded_from_ledger():
                                     "graphql_like": False}},
     )
     assert host not in {r["host"] for r in ledger["hosts"]}
+
+
+def test_a_completeness_deferred_host_reads_deferred_not_uncovered():
+    """The report gate honours a coverage_completeness_deferral; the ledger
+    renders the backend's deferral state instead of calling the host a gap."""
+    host = "app.target.example"
+    payload = _per_host_payload(hosts=[_host_row(host)])
+    payload["completeness_deferrals"] = {
+        "engagement_wide_decision_ids": [],
+        "hosts": {host: [17]},
+    }
+    ledger = _ledger(
+        route_stats_by_host={host: {"live_routes": 8, "total_routes": 8,
+                                    "api_like": False, "auth_like": False,
+                                    "graphql_like": False}},
+        per_host_payload=payload,
+    )
+    row = _row_for(ledger, host)
+    assert row["coverage_state"] == "deferred"
+    assert row["completeness_deferral_ids"] == [17]
+    assert ledger["summary"]["deferred"] == 1
+    assert ledger["summary"]["uncovered"] == 0
+    text = "\n".join(cc.render_coverage_ledger_text(ledger))
+    assert "DEFERRED" in text and "decision 17" in text
+
+
+def test_an_engagement_wide_completeness_deferral_defers_every_gap():
+    host = "app.target.example"
+    payload = _per_host_payload(hosts=[_host_row(host)])
+    payload["completeness_deferrals"] = {
+        "engagement_wide_decision_ids": [5],
+        "hosts": {},
+    }
+    ledger = _ledger(
+        route_stats_by_host={host: {"live_routes": 8, "total_routes": 8,
+                                    "api_like": False, "auth_like": False,
+                                    "graphql_like": False}},
+        per_host_payload=payload,
+    )
+    assert _row_for(ledger, host)["completeness_deferral_ids"] == [5]
+    assert _row_for(ledger, host)["coverage_state"] == "deferred"
+
+
+def test_a_negative_only_verdict_renders_as_a_negative():
+    host = "app.target.example"
+    ledger = _ledger(
+        route_stats_by_host={host: {"live_routes": 8, "total_routes": 8,
+                                    "api_like": False, "auth_like": False,
+                                    "graphql_like": False}},
+        per_host_payload=_per_host_payload(
+            hosts=[_host_row(host)],
+            finding_verdicts={host: _verdict(finding_count=2, negative_count=2)},
+        ),
+    )
+    assert _row_for(ledger, host)["coverage_state"] == "covered"
+    text = "\n".join(cc.render_coverage_ledger_text(ledger))
+    assert "verdict=negative(2)" in text
 
 
 def test_summary_counts_each_state():

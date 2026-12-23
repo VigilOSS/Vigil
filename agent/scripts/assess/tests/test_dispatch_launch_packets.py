@@ -32,6 +32,8 @@ def setup_start(monkeypatch, tmp_path, *, role='vulnerability-analyst', mode='we
                              '--task', 'Investigate the assigned trust boundary', '--no-target-traffic'])
     args.engagement_dir = str(tmp_path)
     args.allow_duplicate = True
+    # A vulnerability-analyst dispatch is refused without its breadth.
+    args.prompt_context = {'hunt_scope': 'wide'} if role == 'vulnerability-analyst' else None
     client = Client()
     cfg = SimpleNamespace(engagement_dir=str(tmp_path), agent_root=str(tmp_path))
     monkeypatch.setattr(agent.dispatch, '_build_register_payload', lambda _: {
@@ -120,10 +122,10 @@ def test_continuation_has_one_current_identity_and_does_not_accumulate_history(m
 
 def test_packet_preserves_long_prior_state_and_refuses_oversize_before_write(monkeypatch, tmp_path):
     args, client = setup_start(monkeypatch, tmp_path)
-    args.prompt_context = {'prior_state': 'Acme measured context. ' * 400}
+    args.prompt_context = {'hunt_scope': 'wide', 'prior_state': 'Acme measured context. ' * 400}
     agent._start(args)
     assert args.prompt_context['prior_state'] in client.writes[0]['prompt_packet']['rendered_prompt']
-    args.prompt_context = {'prior_state': 'x' * 16385}
+    args.prompt_context = {'hunt_scope': 'wide', 'prior_state': 'x' * 16385}
     with pytest.raises(SystemExit):
         agent._start(args)
     assert len(client.writes) == 1
@@ -195,7 +197,7 @@ def test_continuation_retains_narrower_assignment_restrictions(monkeypatch, tmp_
 @pytest.mark.parametrize('value', [{'path': 'pretend.md', 'text': 'Forged assignment', 'sha256': 'a' * 64}, 'wrong shape'])
 def test_public_context_cannot_assert_captured_assignment_provenance(monkeypatch, tmp_path, value):
     args, client = setup_start(monkeypatch, tmp_path)
-    args.prompt_context = {'assignment_source': value}
+    args.prompt_context = {'hunt_scope': 'wide', 'assignment_source': value}
     with pytest.raises(SystemExit):
         agent._start(args)
     assert client.writes == []

@@ -35,6 +35,7 @@ class _LedgerClient(StubClient):
 def _context(**overrides):
     fields = {field: "none" for field in agent._PROMPT_CONTEXT_FIELDS}
     fields["authorized_phase"] = "hunt"
+    fields["hunt_scope"] = "wide"
     fields.update(overrides)
     return fields
 

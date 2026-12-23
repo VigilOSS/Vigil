@@ -86,7 +86,10 @@ def render_surface_coverage(readiness: Any) -> tuple[bool, list[str], list[str]]
             continue
         blockers.append(header)
         for item in items:
-            line = f"  - {item.get('surface_type')} | {item.get('target_descriptor')}"
+            # The id is what `resolve surface <id>` takes.
+            surface_id = item.get("id")
+            label = f"surface {surface_id} | " if surface_id is not None else ""
+            line = f"  - {label}{item.get('surface_type')} | {item.get('target_descriptor')}"
             if with_followup:
                 line += f" | {item.get('followup_condition')}"
             blockers.append(line)
@@ -143,6 +146,13 @@ def render_report_readiness(readiness: Any) -> tuple[bool, list[str], list[str],
         rendered = _report_line(blocker)
         if rendered:
             blocker_lines.append(rendered)
+        if isinstance(blocker, dict) and blocker.get("kind") == "coverage":
+            # The payload carries the coverage readiness the blocker counted, so
+            # the surfaces it names print here rather than behind another read.
+            _cov_ready, _cov_ok, surface_lines = render_surface_coverage(
+                readiness.get("coverage")
+            )
+            blocker_lines.extend(f"    {line}" for line in surface_lines)
     return False, [], blocker_lines, advisory_lines
 
 
@@ -281,7 +291,7 @@ _NON_LIVE_SERVICE_STATES: frozenset[str] = frozenset({"down", "filtered", "unrea
 
 # Mirror of `state_manager.PER_HOST_OBJECTIVES`. Kept duplicated here to avoid
 # importing backend modules into the CLI; the test asserts the lists agree.
-_PER_HOST_OBJECTIVES: tuple[str, ...] = (
+PER_HOST_OBJECTIVES: tuple[str, ...] = (
     "waf_tier",
     "service_inventory",
     "directory_fuzz",
@@ -1512,7 +1522,7 @@ def annotate_by_host_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Normalize the backend per-host payload into a stable rendering shape."""
     objectives_from_payload = payload.get("objectives") if isinstance(payload, dict) else None
     if not isinstance(objectives_from_payload, list) or not objectives_from_payload:
-        objectives = list(_PER_HOST_OBJECTIVES)
+        objectives = list(PER_HOST_OBJECTIVES)
     else:
         objectives = [str(name) for name in objectives_from_payload if isinstance(name, str)]
 
@@ -1596,7 +1606,7 @@ def filter_to_scope_literals(
     if not discovered_hosts:
         return section
 
-    objectives = section.get("objectives", list(_PER_HOST_OBJECTIVES))
+    objectives = section.get("objectives", list(PER_HOST_OBJECTIVES))
     unmet_counter: dict[str, int] = {obj: 0 for obj in objectives}
     hosts_with_unmet = 0
     hosts_with_deferral = 0
@@ -1657,7 +1667,7 @@ def render_per_host_section(section: dict[str, Any], warnings: list[str]) -> lis
     """Emit the human-readable per-host outcome table as lines."""
     lines: list[str] = []
     hosts = section.get("hosts", [])
-    objectives = section.get("objectives", list(_PER_HOST_OBJECTIVES))
+    objectives = section.get("objectives", list(PER_HOST_OBJECTIVES))
     discovered_summary = section.get("discovered_summary")
     excluded = section.get("excluded_host_values") or []
     lines.append("")
@@ -1770,13 +1780,15 @@ def render_redispatch_section(block: dict[str, Any]) -> list[str]:
 # was a dedicated lane run, is there a RECORDED VERDICT, and therefore — at a
 # glance — is it COVERED or an UNCOVERED gap. A host is "covered" ONLY with a
 # recorded verdict (a finding); a mere completed dispatch (a shallow lane) does
-# NOT clear it. Parking / pure-redirect / all-dead hosts are excluded; a
+# NOT clear it. A real-app host the backend's ``completeness_deferrals`` names
+# (the report gate's coverage_completeness_deferral escape) is DEFERRED. Parking / pure-redirect / all-dead hosts are excluded; a
 # WAF-fronted host with a low curl route count is surfaced for browser reprobe
 # rather than silently dropped.
 
 # Ledger coverage-state vocabulary (string constants, stable for consumers).
 COVERAGE_STATE_COVERED = "covered"
 COVERAGE_STATE_UNCOVERED = "uncovered"
+COVERAGE_STATE_DEFERRED = "deferred"
 COVERAGE_STATE_NEEDS_BROWSER_REPROBE = "needs_browser_reprobe"
 COVERAGE_STATE_EXCLUDED = "excluded"
 
@@ -1821,13 +1833,17 @@ def compute_coverage_state(
     threshold: int,
     real_app: bool,
     has_recorded_verdict: bool,
+    completeness_deferred: bool = False,
 ) -> str:
     """The ledger state machine. ``covered`` wins (a verdict closes the host);
-    a WAF host whose curl route count is below the threshold is surfaced for a
-    browser reprobe (curl undercounts behind a WAF); a non-real_app host is
-    excluded; everything else is an UNCOVERED gap."""
+    a real-app host a completeness deferral names is ``deferred``, as the report
+    gate reads it; a WAF host whose curl route count is below the threshold is
+    surfaced for a browser reprobe (curl undercounts behind a WAF); a
+    non-real_app host is excluded; everything else is an UNCOVERED gap."""
     if real_app and has_recorded_verdict:
         return COVERAGE_STATE_COVERED
+    if real_app and completeness_deferred:
+        return COVERAGE_STATE_DEFERRED
     if waf and route_count < threshold:
         return COVERAGE_STATE_NEEDS_BROWSER_REPROBE
     if not real_app:
@@ -1901,6 +1917,13 @@ def build_coverage_ledger(
     finding_verdicts = per_host_payload.get("finding_verdicts")
     if not isinstance(finding_verdicts, dict):
         finding_verdicts = {}
+    deferrals = per_host_payload.get("completeness_deferrals")
+    if not isinstance(deferrals, dict):
+        deferrals = {}
+    deferred_host_ids = deferrals.get("hosts") if isinstance(deferrals.get("hosts"), dict) else {}
+    engagement_wide_ids = [
+        int(value) for value in deferrals.get("engagement_wide_decision_ids") or []
+    ]
 
     signal_hosts = (
         set(route_stats_by_host)
@@ -1913,6 +1936,7 @@ def build_coverage_ledger(
     summary = {
         "total": 0,
         "covered": 0,
+        "deferred": 0,
         "uncovered": 0,
         "needs_browser_reprobe": 0,
         "excluded": 0,
@@ -1935,6 +1959,9 @@ def build_coverage_ledger(
         waf = _host_waf_flag(per_host_row)
         lane_roles = sorted(dispatched_hosts.get(host, []))
         dedicated_lane = bool(lane_roles)
+        deferral_ids = [
+            int(value) for value in deferred_host_ids.get(host) or []
+        ] + engagement_wide_ids
 
         real_app, real_app_reason = compute_real_app(
             route_count=route_count,
@@ -1948,6 +1975,7 @@ def build_coverage_ledger(
             threshold=route_threshold,
             real_app=real_app,
             has_recorded_verdict=has_recorded_verdict,
+            completeness_deferred=bool(deferral_ids),
         )
 
         rows.append(
@@ -1965,6 +1993,7 @@ def build_coverage_ledger(
                 "lane_roles": lane_roles,
                 "has_recorded_verdict": has_recorded_verdict,
                 "finding_verdict": verdict if has_recorded_verdict else None,
+                "completeness_deferral_ids": deferral_ids,
                 "coverage_objectives": (per_host_row.get("outcomes") if per_host_row else None),
                 "unmet_objectives": (per_host_row.get("unmet_objectives") if per_host_row else []),
                 "coverage_state": state,
@@ -1992,6 +2021,7 @@ def build_coverage_ledger(
 
 _LEDGER_STATE_LABEL: dict[str, str] = {
     COVERAGE_STATE_COVERED: "COVERED",
+    COVERAGE_STATE_DEFERRED: "DEFERRED",
     COVERAGE_STATE_UNCOVERED: "UNCOVERED",
     COVERAGE_STATE_NEEDS_BROWSER_REPROBE: "NEEDS-BROWSER-REPROBE",
     COVERAGE_STATE_EXCLUDED: "excluded",
@@ -2015,6 +2045,7 @@ def render_coverage_ledger_text(ledger: dict[str, Any]) -> list[str]:
         "  summary: "
         f"{summary.get('total', 0)} host(s) | "
         f"{summary.get('covered', 0)} covered | "
+        f"{summary.get('deferred', 0)} deferred | "
         f"{summary.get('uncovered', 0)} UNCOVERED | "
         f"{summary.get('needs_browser_reprobe', 0)} needs-browser-reprobe | "
         f"{summary.get('excluded', 0)} excluded | "
@@ -2027,11 +2058,17 @@ def render_coverage_ledger_text(ledger: dict[str, Any]) -> list[str]:
     for row in rows:
         label = _LEDGER_STATE_LABEL.get(row["coverage_state"], row["coverage_state"])
         verdict = row.get("finding_verdict") or {}
-        vshort = (
-            f"finding({verdict.get('finding_count', 0)})"
-            if row.get("has_recorded_verdict")
-            else "-"
-        )
+        finding_count = int(verdict.get("finding_count") or 0)
+        negative_count = int(verdict.get("negative_count") or 0)
+        if not row.get("has_recorded_verdict"):
+            vshort = "-"
+        elif negative_count and negative_count == finding_count:
+            # Every finding on the host is a false_positive: tested, not a bug.
+            vshort = f"negative({negative_count})"
+        elif negative_count:
+            vshort = f"finding({finding_count - negative_count})+negative({negative_count})"
+        else:
+            vshort = f"finding({finding_count})"
         flags = []
         if row.get("waf"):
             flags.append("waf")
@@ -2040,6 +2077,10 @@ def render_coverage_ledger_text(ledger: dict[str, Any]) -> list[str]:
         if row.get("dedicated_lane"):
             flags.append("lane")
         flag_str = f" [{','.join(flags)}]" if flags else ""
+        if row["coverage_state"] == COVERAGE_STATE_DEFERRED:
+            label += " (" + ", ".join(
+                f"decision {decision_id}" for decision_id in row["completeness_deferral_ids"]
+            ) + ")"
         lines.append(
             f"  - {row['host']}{flag_str}  routes={row['route_count']}"
             f"  real_app={'y' if row['real_app'] else 'n'}"
@@ -2051,8 +2092,11 @@ def render_coverage_ledger_text(ledger: dict[str, Any]) -> list[str]:
         lines.append("")
         lines.append(
             "UNCOVERED real_app host(s) — a recorded verdict is missing "
-            "(a finding or an evidence-backed-negative decision; a completed "
-            "dispatch does NOT count):"
+            "(a finding, or a false_positive finding as the evidence-backed "
+            "negative; a completed dispatch does NOT count). Accept a gap "
+            "instead with `vigil assess agent decision --kind "
+            "coverage_completeness_deferral --payload-json "
+            "'{\"host\": \"<host>\", \"reason\": \"...\"}' --surfaced-to-user`:"
         )
         for row in uncovered:
             lane = (

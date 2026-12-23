@@ -122,7 +122,7 @@ def test_deferral_objective_vocabulary_is_the_gate_objectives():
 def test_cli_objective_mirror_matches_backend():
     from assess.lib import coverage_checks
 
-    assert coverage_checks._PER_HOST_OBJECTIVES == state_manager.PER_HOST_OBJECTIVES
+    assert coverage_checks.PER_HOST_OBJECTIVES == state_manager.PER_HOST_OBJECTIVES
 
 
 def test_every_gate_objective_can_be_deferred(client, engagement_id):

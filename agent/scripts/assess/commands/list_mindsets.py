@@ -142,6 +142,11 @@ def run(args: argparse.Namespace) -> None:
         _print_table(rows)
 
 
+def mindset_names(mindsets_dir: Path | None = None) -> list[str]:
+    """The lens library's packet names, as `list-mindsets` lists them."""
+    return sorted(md.stem for md in (mindsets_dir or _MINDSETS_DIR).glob("*.md"))
+
+
 def _haystack(row: dict) -> str:
     return " ".join(
         [row["name"], row["title"], row["description"], *row["sections"]]

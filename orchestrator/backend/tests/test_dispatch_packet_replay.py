@@ -65,3 +65,87 @@ def test_saved_variant_dispatch_replays_after_current_parent_scope_changes(clien
     assert replay.json()['launch_required'] is False
     changed = client.post(endpoint, json={**body, 'agent_id': 'acme-new-worker'})
     assert changed.status_code == 409, changed.text
+
+
+def test_a_retry_replays_when_only_live_ledger_text_in_the_prompt_moved(client, isolate_settings):
+    """The rendered prompt quotes live state (the finding total, the queue
+    manifest) that moves between attempts; the registration inputs did not, so
+    the retry is the same registration and replays its captured packet."""
+    _seed(client, isolate_settings['engagements_dir'])
+    context = {'authorized_phase': 'hunt', 'queue_item_ids': [3]}
+    body = {'agent_id': 'acme-wave', 'agent_role': 'vulnerability-analyst', 'task': 'Investigate Acme orders',
+            'prompt_packet': {'schema': 'dispatch-prompt/v1', 'context': context,
+                              'rendered_prompt': 'Backend finding ledger: 4 recorded finding(s)'}}
+    first = client.post(f'{BASE}/dispatches', json=body)
+    assert first.status_code == 201, first.text
+    moved = {**body, 'prompt_packet': {**body['prompt_packet'],
+                                       'rendered_prompt': 'Backend finding ledger: 5 recorded finding(s)'}}
+    retry = client.post(f'{BASE}/dispatches', json=moved)
+    assert retry.status_code == 201, retry.text
+    assert retry.json()['idempotent_replay'] is True
+    assert retry.json()['launch_required'] is False
+    # The captured packet stands; the retry does not replace it.
+    assert retry.json()['prompt_packet']['rendered_prompt'] == body['prompt_packet']['rendered_prompt']
+
+
+def test_a_conflicting_retry_names_what_differs_and_the_existing_row(client, isolate_settings):
+    _seed(client, isolate_settings['engagements_dir'])
+    body = {'agent_id': 'acme-conflict', 'agent_role': 'vulnerability-analyst', 'task': 'Investigate Acme orders',
+            'prompt_packet': {'schema': 'dispatch-prompt/v1', 'context': {'authorized_phase': 'hunt'},
+                              'rendered_prompt': 'Acme assignment'}}
+    first = client.post(f'{BASE}/dispatches', json=body)
+    assert first.status_code == 201, first.text
+    changed = {**body, 'task': 'Investigate Acme invoices',
+               'prompt_packet': {**body['prompt_packet'], 'context': {'authorized_phase': 'consume-test'}}}
+
+    conflict = client.post(f'{BASE}/dispatches', json=changed)
+
+    assert conflict.status_code == 409, conflict.text
+    detail = conflict.json()['detail']
+    assert f"dispatch id {first.json()['id']}" in detail
+    assert "status in-progress" in detail
+    assert "task" in detail and "prompt_packet.context.authorized_phase" in detail
+    assert "has a captured packet" in detail
+    assert "vigil assess fetch dispatches/acme-conflict/prompt-packet" in detail
+    assert "--agent-id" in detail
+
+
+def test_a_conflicting_retry_on_a_row_without_a_packet_says_it_cannot_be_recovered(
+    client, isolate_settings
+):
+    _seed(client, isolate_settings['engagements_dir'])
+    bare = client.post(f'{BASE}/dispatches', json={
+        'agent_id': 'acme-bare', 'agent_role': 'vulnerability-analyst', 'task': 'Investigate Acme orders'})
+    assert bare.status_code == 201, bare.text
+
+    conflict = client.post(f'{BASE}/dispatches', json={
+        'agent_id': 'acme-bare', 'agent_role': 'vulnerability-analyst', 'task': 'Investigate Acme orders',
+        'prompt_packet': {'schema': 'dispatch-prompt/v1', 'context': {}, 'rendered_prompt': 'Acme assignment'}})
+
+    assert conflict.status_code == 409, conflict.text
+    detail = conflict.json()['detail']
+    assert "no captured packet" in detail
+    assert "vigil assess agent close acme-bare --status failed" in detail
+
+
+def test_a_numeric_dispatch_id_lookup_points_at_the_agent_id(client, isolate_settings):
+    """Receipts print the numeric dispatch_id, but dispatch reads key on agent_id;
+    a 404 for an all-digit id names the agent_id that row carries."""
+    _seed(client, isolate_settings['engagements_dir'])
+    created = client.post(f'{BASE}/dispatches', json={
+        'agent_id': 'acme-numbered', 'agent_role': 'vulnerability-analyst', 'task': 'Investigate Acme'})
+    assert created.status_code == 201, created.text
+    dispatch_id = created.json()['id']
+
+    missing = client.get(f'{BASE}/dispatches/{dispatch_id}')
+
+    assert missing.status_code == 404, missing.text
+    detail = missing.json()['detail']
+    assert "agent_id" in detail
+    assert f"dispatch id {dispatch_id} is agent_id 'acme-numbered'" in detail
+    assert "vigil assess fetch dispatches/acme-numbered" in detail
+
+    unknown = client.get(f'{BASE}/dispatches/{dispatch_id + 100}')
+    assert unknown.status_code == 404
+    assert "by agent_id" in unknown.json()['detail']
+    assert "vigil assess agent list" in unknown.json()['detail']

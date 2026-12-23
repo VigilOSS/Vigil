@@ -152,7 +152,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
 
 def _empty_per_host_payload() -> dict:
     return {
-        "objectives": list(cc._PER_HOST_OBJECTIVES),
+        "objectives": list(cc.PER_HOST_OBJECTIVES),
         "hosts": [],
         "finding_verdicts": {},
         "engagement_signals": {},

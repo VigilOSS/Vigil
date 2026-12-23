@@ -121,7 +121,7 @@ _FETCH_ROUTES: tuple[tuple[str, str], ...] = (
     ("attack-chains", "Recorded multi-step attack chains."),
     ("exploit-candidates", "Findings an exploit dispatch may be authorized against; pending_runtime_proof is excluded."),
     ("surfaces", "Catalogued attack surfaces."),
-    ("coverage-items", "Coverage ledger collection."),
+    ("coverage-items", "Coverage ledger collection, newest first; filters: status, attack_family, input_slot, auth_context, target_host (the item's host, service-bound items included), request_variant_id, service_id, updated_since (ISO-8601, at or after)."),
     ("coverage-items/<id>", "One coverage item: note history, linked work items and probe runs, blocked techniques on its host or endpoint."),
     ("work-items", "Open work queue collection; no work-items/<id> point read."),
     ("probe-runs", "Recorded probe attempts and their results."),

@@ -367,6 +367,36 @@ def test_record_probe_unknown_family_warns_but_records(tmp_path, monkeypatch, ca
     assert fake.posts[0][1]["attack_family"] == "not-a-real-class"
 
 
+def test_a_generic_coverage_family_warns_with_the_closing_flow(tmp_path, monkeypatch, capsys):
+    """A generic coverage obligation (endpoint-review, parameter-review, ...) is
+    not a vuln class: the WARN names how such an item is closed."""
+    fake = _FakeClient()
+    _install(monkeypatch, tmp_path, fake)
+    args = _parse(
+        [
+            "record-probe", "--result-status", "tested", "--attack-family", "parameter-review",
+            "--target-host", "h", "--input-slot", "query:x", "--auth-context", "anonymous",
+            "--evidence-ref", "e",
+        ],
+        str(tmp_path),
+    )
+    record_probe.run(args)
+    err = capsys.readouterr().err
+    assert "WARN" in err and "generic coverage obligation" in err
+    assert "--coverage-item-id" in err
+    assert "vigil assess resolve coverage-item <id> --status covered" in err
+    assert fake.posts[0][1]["attack_family"] == "parameter-review"
+
+
+def test_the_record_probe_contract_names_how_generic_families_close():
+    from assess.lib import contracts, vuln_taxonomy
+
+    notes = " ".join(contracts.get_contract("record-probe").notes)
+    for family in vuln_taxonomy.GENERIC_COVERAGE_FAMILIES:
+        assert family in notes
+    assert "resolve coverage-item" in notes
+
+
 # -- WS3 required-input guards (run()-time, block-not-warn) --------------------
 
 

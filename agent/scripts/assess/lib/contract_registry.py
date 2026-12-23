@@ -35,6 +35,7 @@ from .kali_output import KALI_EXIT_CODES
 from .phases import CODE_PHASE_AUDIT_TAGS, CODE_PHASES
 from .skip_reasons import CODE_SKIP_REASONS
 from .surfaces import CREATABLE_STATUSES, VALID_SURFACE_TYPES
+from .vuln_taxonomy import GENERIC_COVERAGE_FAMILIES
 
 
 class Scoped(str):
@@ -572,6 +573,19 @@ DISPATCH_MODES_BY_ROLE: dict[str, tuple[str, ...]] = {
     "surface-collector": ("item-iterating", "hypothesis-driven"),
     "vulnerability-analyst": ("item-iterating", "deep-manual", "variant-rotation", "hypothesis-driven"),
 }
+
+# The breadth values the role prompts read from `prompt_context.hunt_scope`
+# (code coverage counts a pass deep only under `deep`), the roles whose
+# "Dispatch Mindset" section reads it and the mindset lens, and the roles whose
+# prompt returns a blocked handoff without it instead of defaulting. `agent
+# start` refuses a missing required value and a value outside the vocabulary on
+# those roles, and warns on a lens with no packet.
+HUNT_SCOPES: tuple[str, ...] = ("wide", "deep")
+HUNT_SCOPE_ROLES: frozenset[str] = frozenset({
+    "code-architect", "code-variant-hunter", "code-vuln-hunter",
+    "exploit-developer", "source-analyzer", "vulnerability-analyst",
+})
+HUNT_SCOPE_REQUIRED_ROLES: frozenset[str] = frozenset({"vulnerability-analyst"})
 
 # A role's retired spelling -> the role that replaced it. `agent start`,
 # `start-swarm` and `continue` register the current role (with a warning), and a
@@ -1422,6 +1436,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "1b default cascade: a COVERING probe carrying --coverage-item-id drains the work-items FK-linked to that coverage item (marked `done` in the SAME transaction), and one carrying --request-variant-id advances the discovered surface(s) FK-linked to that variant to `partially-covered` — no extra verbs, so `vigil assess work-buffer stats` and the surface ledger stop disagreeing with the probe-derived coverage. It is covering-gated (a non-covering attempt never auto-cascades), never auto-promotes coverage_items.status to `covered`, and never regresses a human surface verdict.",
             "Override/suppress the cascade: --work-item-ids <id...> narrows the drain to explicit ids (unknown ids skipped, not an error); --resolve-surface <id> advances exactly that surface; --no-drain suppresses the whole cascade. Both overrides fire regardless of the covering gate.",
             "The same target under a DIFFERENT --lens is a distinct probe (lens is hashed into the probe key), not a dedup collision. Name the specific input as `--input-slot slot:name` (e.g. `header:X-Forwarded-Host`, `query:uid`, `body:form.username`, `body:json.username`) so per-input coverage stays queryable; a bare slot is fine for whole-slot probes.",
+            "Generic coverage obligations (" + ", ".join(sorted(GENERIC_COVERAGE_FAMILIES)) + ") are review items ingest seeds per input, not vuln classes: record the probe under the concrete class tested with --coverage-item-id <obligation id> (the covering probe drains its work items but never marks the item covered), then close the obligation with `vigil assess resolve coverage-item <id> --status covered|not_applicable --rationale \"...\"`. Passing one as --attack-family WARNs and stores it verbatim.",
             "--finding <slug> backfills the probe→finding link (finding_id); COALESCE-backfilled on a re-run of the same probe. An out-of-vocab --attack-family WARNs but is stored verbatim. This verb is the only way to record a probe run: `vigil assess post probe-runs <json>` is refused, because the raw POST surface serves only the endpoints that have a durable response contract and tells you to use the typed command instead.",
             "`--evidence-ref` shape is checked exactly as `finding record` checks it and WARNs without blocking: a URL, a composite (\"scans/a.out; scans/b.out\"), or prose (\"command-runs 56052/56054\") records the probe but mints NO artifact row, so the pointer can never resolve at report time. Losing a recorded probe costs more than a malformed pointer, so this never blocks.",
             "Verdict → status (there is NO `refuted` status — a runtime-refuted hypothesis is `no-signal`): confirmed vuln → `tested|signal` (evidence); the probe fired but proved nothing → `attempted`; a WAF/auth/egress wall stopped it → `blocked`; hypothesis disproven / nothing distinguishing the response → `no-signal`; the probe itself errored → `error`. A durable technique-level wall on a target belongs in `vigil assess block-technique`, not a single `blocked` probe. Vocabulary source: coverage.py:PROBE_RESULT_STATUSES.",
@@ -1458,7 +1473,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "--framework-registration when the code is a plugin/extension the host framework registers",
         ),
         helper_defaults=(
-            ("--status", "discovered"),
+            ("--status", "omitted: a new row is seeded discovered and an existing row keeps its status"),
             ("--framework-registration", "unset (not a framework registration)"),
         ),
         notes=(
@@ -1471,7 +1486,8 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
                 for kind, worked_mapping in FRAMEWORK_REGISTRATION_KINDS.items()
             ),
             "Kinds name the REGISTRATION MECHANISM, not the plugin's purpose, so two very different plugins legitimately share one: a Keycloak authenticator and a user-storage SPI are both service_provider and are told apart by their surface type (auth_entry vs object_reference). That is the design — do not reach for a per-plugin kind.",
-            "Re-recording the same (type, target) updates the row; an omitted --framework-registration never erases a kind already recorded, so a later observation cannot silently drop the architecture label.",
+            "Re-recording the same (type, target) without --status, or with the status it already holds, updates the row (rationale appended, source/evidence filled); an omitted --framework-registration never erases a kind already recorded, so a later observation cannot silently drop the architecture label.",
+            "A --status that differs from the stored one is refused 409 and NOTHING from that call is recorded, its --framework-registration and --rationale included: re-run without --status to record the observation, and change the disposition with `vigil assess resolve surface <id> --status <status> --rationale \"...\"`.",
         ),
         common_mistakes=(
             ("inventing an unregistered type", "choose a value from the Valid surface types note"),

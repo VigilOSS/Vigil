@@ -300,6 +300,16 @@ TECHNIQUE_EXEMPT_CLASSES: frozenset[str] = frozenset(
 )
 
 
+# The review obligations request/service ingest seeds per input, which are not
+# vuln classes: a probe records the concrete class it tested and links the
+# obligation with --coverage-item-id, and the obligation is closed with
+# `resolve coverage-item`. Mirrors the backend's depth_ledger._GENERIC_FAMILIES,
+# pinned by orchestrator/backend/tests/test_generic_coverage_family_mirror.py.
+GENERIC_COVERAGE_FAMILIES: frozenset[str] = frozenset(
+    {"endpoint-review", "parameter-review", "session-review", "header-review", "service-validation"}
+)
+
+
 def all_classes() -> frozenset[str]:
     """The canonical vuln-class vocabulary."""
     return frozenset(VULN_CLASSES)

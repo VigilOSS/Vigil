@@ -5555,10 +5555,13 @@ def get_finding(engagement_id: int, slug: str) -> dict[str, Any]:
             _claim_review_status(connection, engagement.id, row)
         )
         # Imported here: report_readiness imports this module.
-        from .report_readiness import finding_severity_band
+        from .report_readiness import finding_report_field_gaps, finding_severity_band
 
         record["verification_audit"]["severity_band"] = finding_severity_band(
             connection, engagement.id, record
+        )
+        record["verification_audit"]["report_field_gaps"] = finding_report_field_gaps(
+            engagement.id, record
         )
         contradictions = connection.execute(
             """

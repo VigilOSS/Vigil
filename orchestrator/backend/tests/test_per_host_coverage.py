@@ -771,3 +771,64 @@ def test_per_host_coverage_names_scope_entries_no_consumer_can_match(client, iso
     unsupported = body["engagement_signals"]["unsupported_scope_entries"]
     assert [(entry["list"], entry["entry"]) for entry in unsupported] == [("out_of_scope", "staging*")]
     assert unsupported[0]["problem"]
+
+
+def test_per_host_coverage_serves_the_completeness_deferrals_the_gate_honours(
+    client, seeded_engagement
+):
+    """The by-host payload names each completeness deferral the report gate
+    reads, so the CLI ledger renders a deferred host instead of an uncovered one."""
+    _record_decision(
+        client,
+        kind="coverage_completeness_deferral",
+        payload={"host": "https://app.example.com/login", "reason": "client asked"},
+    )
+
+    body = client.get(f"{ASSESSMENT_BASE}/coverage-readiness/by-host").json()
+
+    deferrals = body["completeness_deferrals"]
+    assert deferrals["engagement_wide_decision_ids"] == []
+    [decision_id] = deferrals["hosts"]["app.example.com"]
+    assert decision_id >= 1
+
+
+def test_per_host_coverage_counts_evidence_backed_negatives(client, seeded_engagement):
+    """A false_positive finding is the designed negative verdict; the verdict
+    cell counts it so a negative-only host reads apart from a finding host."""
+    author = client.post(
+        f"{ASSESSMENT_BASE}/dispatches",
+        json={"agent_id": "PERHOST-VA", "agent_role": "vulnerability-analyst",
+              "task": "record a finding"},
+    )
+    assert author.status_code == 201, author.text
+    response = client.post(
+        f"{ASSESSMENT_BASE}/findings",
+        json={
+            "slug": "VA-090",
+            "title": "Reflected parameter",
+            "severity": "low",
+            "workflow_status": "active",
+            "canonical_location": "https://app.example.com/search",
+            "summary": "Reflected parameter",
+            "evidence_ref": "findings.md",
+            "source_name": "test",
+            "provenance": {"agent_id": "PERHOST-VA"},
+        },
+    )
+    assert response.status_code in (200, 201), response.text
+
+    body = client.get(f"{ASSESSMENT_BASE}/coverage-readiness/by-host").json()
+    assert body["finding_verdicts"]["app.example.com"]["negative_count"] == 0
+
+    from app import db as db_module
+
+    with db_module.get_connection() as connection:
+        connection.execute(
+            "UPDATE assessment_findings SET verification_status = 'false_positive', "
+            "status = 'false_positive' WHERE slug = 'VA-090'"
+        )
+    body = client.get(f"{ASSESSMENT_BASE}/coverage-readiness/by-host").json()
+
+    verdict = body["finding_verdicts"]["app.example.com"]
+    assert verdict["finding_count"] == 1
+    assert verdict["negative_count"] == 1

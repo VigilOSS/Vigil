@@ -889,28 +889,41 @@ def _active_coverage_completeness_deferrals(engagement_id: int) -> list[dict[str
         )
         return [_serialize_decision(row) for row in cursor.fetchall()]
 
-def _completeness_deferral_index(
-    rows: list[dict[str, Any]],
-) -> tuple[set[str], bool]:
-    """Split completeness-deferral rows into ``(deferred_hosts, engagement_wide)``.
+def completeness_deferral_state(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Which completeness-deferral decisions clear which hosts.
 
     A row tagged ``engagement_wide=true`` clears EVERY uncovered host; otherwise
     the payload's host fields (normalized through ``_coverage_deferral_payload_hosts``
     so URL / host:port shapes collapse to the bare-host key) name the hosts it
-    clears.
+    clears. Served on the by-host payload as ``completeness_deferrals`` so the
+    coverage ledger renders the state the report gate reads.
     """
-    deferred_hosts: set[str] = set()
-    engagement_wide = False
+    engagement_wide_ids: list[int] = []
+    hosts: dict[str, list[int]] = {}
     for row in rows:
         payload = row.get("payload") or {}
         if not isinstance(payload, dict):
             continue
+        decision_id = int(row.get("id") or 0)
         if payload.get("engagement_wide") is True:
-            engagement_wide = True
+            engagement_wide_ids.append(decision_id)
             continue
         for host in _coverage_deferral_payload_hosts(payload):
-            deferred_hosts.add(host)
-    return deferred_hosts, engagement_wide
+            ids = hosts.setdefault(host, [])
+            if decision_id not in ids:
+                ids.append(decision_id)
+    return {
+        "engagement_wide_decision_ids": engagement_wide_ids,
+        "hosts": dict(sorted(hosts.items())),
+    }
+
+
+def _completeness_deferral_index(
+    rows: list[dict[str, Any]],
+) -> tuple[set[str], bool]:
+    """Split completeness-deferral rows into ``(deferred_hosts, engagement_wide)``."""
+    state = completeness_deferral_state(rows)
+    return set(state["hosts"]), bool(state["engagement_wide_decision_ids"])
 
 def _coverage_engagement_wide_deferrals(
     rows: list[dict[str, Any]],
@@ -935,6 +948,8 @@ def _empty_finding_verdict() -> dict[str, Any]:
     return {
         "has_finding": False,
         "finding_count": 0,
+        # Findings verified false_positive: the evidence-backed negative.
+        "negative_count": 0,
         "verified_count": 0,
         "strongest_status": None,
         "max_severity": None,
@@ -984,6 +999,8 @@ def _build_finding_verdicts_by_host(
             verification_status = "unreviewed"
         if verification_status not in {"unreviewed", "disputed"}:
             verdict["verified_count"] += 1
+        if verification_status == "false_positive":
+            verdict["negative_count"] += 1
         if verification_status not in verdict["verification_statuses"]:
             verdict["verification_statuses"].append(verification_status)
 
@@ -1361,6 +1378,11 @@ def per_host_coverage(engagement_id: int) -> dict[str, Any]:
         # Superset of the per-host inline verdict: also carries finding-only
         # hosts (no recon service/surface) so the ledger never loses a verdict.
         "finding_verdicts": finding_verdicts_by_host,
+        # The report gate's completeness escape (``uncovered_high_route_hosts``):
+        # a real-app host with no verdict that one of these names is deferred.
+        "completeness_deferrals": completeness_deferral_state(
+            _active_coverage_completeness_deferrals(eng_id)
+        ),
         "engagement_signals": {
             "waf_intel_count": len(waf_rows),
             "waf_measurement_count": len(waf_measurements),

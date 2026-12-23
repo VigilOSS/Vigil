@@ -592,3 +592,38 @@ def test_detail_is_scoped_and_404s(ledger, isolate_settings) -> None:
     _engagement(client, isolate_settings, OTHER_KEY)
     response = client.get(f"/engagements/{OTHER_KEY}/assessment/coverage-items/{ledger['gf_id']}")
     assert response.status_code == 404
+
+
+def test_the_bare_list_reports_and_filters_a_service_items_host(ledger) -> None:
+    """`GET /coverage-items` names a service-bound item's host the way the ledger
+    groups it, and its target_host filter finds that item."""
+    client = ledger["client"]
+    rows = client.get(f"{BASE}/coverage-items").json()
+    service_row = next(row for row in rows if row["id"] == ledger["api_service_id"])
+    assert service_row["host"] == "api.acme.example"
+
+    ids = {
+        row["id"]
+        for row in client.get(f"{BASE}/coverage-items?target_host=api.acme.example").json()
+    }
+    assert ledger["api_service_id"] in ids
+    assert ledger["api_body_id"] in ids
+    assert ledger["shop_query_id"] not in ids
+
+
+def test_the_bare_list_returns_items_updated_since_a_time(ledger) -> None:
+    client = ledger["client"]
+    every = client.get(f"{BASE}/coverage-items").json()
+    newest_two = sorted(every, key=lambda row: row["updated_at"])[-2:]
+    since = newest_two[0]["updated_at"].replace(" ", "T") + "Z"
+
+    rows = client.get(f"{BASE}/coverage-items?updated_since={since}").json()
+
+    assert {row["id"] for row in rows} == {row["id"] for row in newest_two}
+
+
+def test_an_unreadable_updated_since_is_refused_not_matched_to_nothing(ledger) -> None:
+    response = ledger["client"].get(f"{BASE}/coverage-items?updated_since=yesterday")
+
+    assert response.status_code == 400, response.text
+    assert "updated_since" in response.json()["detail"]

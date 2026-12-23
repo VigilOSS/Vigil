@@ -55,7 +55,7 @@ def test_refusal_lists_every_declared_key_including_aliases(engagement):
     accepted = detail.split("Accepted: ", 1)[1].split(", ")
     assert accepted == sorted([
         "attack_family", "auth_context", "input_slot", "limit", "offset",
-        "request_variant_id", "service_id", "status", "target_host",
+        "request_variant_id", "service_id", "status", "target_host", "updated_since",
     ])
 
 

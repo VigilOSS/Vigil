@@ -15,7 +15,7 @@ from ...finding_merge import strict_finding_id
 from ..artifact_index import _normalize_relative_path
 from ..events import _engagement_or_404
 from ..engagement_tracks import has_track
-from . import _common
+from . import _common, finding_change_policy
 from ._common import (
     FINDING_NOTES_MAX_LENGTH,
     ROOT_CAUSE_LINK_KIND,
@@ -184,6 +184,118 @@ def _severity_band(
         "explained": bool(approved or authority),
         "authority": authority,
     }
+
+
+def report_field_gaps(details: dict[str, Any], *, is_blue: bool) -> list[str]:
+    """The structured fields the report renders that ``details`` lacks.
+
+    Report readiness blocks a confirmed or downgraded finding on any of them.
+    """
+    missing: list[str] = []
+    if is_blue:
+        mitre = details.get("mitre_techniques")
+        if not isinstance(mitre, list) or not mitre:
+            missing.append("mitre_techniques")
+    else:
+        # A valid vector states its score; only a finding with neither lacks one.
+        if details.get("cvss_score") is None and _vector_score(details) is None:
+            missing.append("cvss_score")
+        if not details.get("cvss_vector"):
+            missing.append("cvss_vector")
+        if not details.get("steps_to_reproduce"):
+            missing.append("steps_to_reproduce")
+        if not details.get("remediation"):
+            missing.append("remediation")
+    if not details.get("impact"):
+        missing.append("impact")
+    if not details.get("evidence"):
+        missing.append("evidence")
+    return missing
+
+
+def _effect_if_added_after_verdict(field_name: str) -> str:
+    """What filling ``field_name`` does to a confirmed or downgraded verdict.
+
+    Read from the change policy that decides it: a CVSS score or vector that
+    appears moves the band or the vector axis, every other key takes its own
+    detail-key effect.
+    """
+    cvss_axis = {"cvss_score": "cvss.band", "cvss_vector": "cvss.vector"}.get(field_name)
+    if cvss_axis:
+        return finding_change_policy.CVSS_EFFECTS[cvss_axis].value
+    return finding_change_policy.detail_key_effect(field_name)[1].value
+
+
+def report_field_gap_state(
+    details: dict[str, Any], *, is_blue: bool, slug: str, verification_status: str
+) -> dict[str, Any]:
+    """The finding point read's ``verification_audit.report_field_gaps``.
+
+    The same fields the ``finding_field_quality`` blocker requires, with what
+    each would do to a verdict if it arrived after one, so the gap is fixed
+    while it can still land with the verdict instead of forcing a re-verify.
+    """
+    missing = report_field_gaps(details, is_blue=is_blue)
+    effects = {name: _effect_if_added_after_verdict(name) for name in missing}
+    if not missing:
+        return {"missing": [], "effect_if_added_after_verdict": {}, "detail": ""}
+    by_effect = {
+        effect: [name for name, named_effect in effects.items() if named_effect == effect]
+        for effect in ("invalidate", "claim_review", "keep")
+    }
+    consequences = "; ".join(
+        f"{', '.join(names)} {label}"
+        for effect, label in (
+            ("invalidate", "invalidates it (a new verification with fresh proof receipts)"),
+            ("claim_review", "needs an independent claim review (`vigil assess "
+                "agent decision --kind claim_equivalence`)"),
+            ("keep", "keeps it (`vigil assess finding update "
+                f"{slug} --details-inline '<json>'`)"),
+        )
+        if (names := by_effect[effect])
+    )
+    fields_json = "{" + ", ".join(f'"{name}": ...' for name in missing) + "}"
+    verdicted = verification_status in finding_change_policy.CLAIM_REVIEW_VERIFICATION_STATUSES
+    lead = (
+        f"missing structured fields: {', '.join(missing)}. "
+        if verdicted
+        else (
+            f"finding {slug} lacks the report fields {', '.join(missing)}, which "
+            "report readiness requires once it is confirmed or downgraded. "
+        )
+    )
+    if verdicted:
+        next_step = "Added to the current verdict: "
+    else:
+        # An unreviewed finding holds no verdict a details write could move.
+        before = (
+            f"now with `vigil assess finding update {slug} --details-inline "
+            f"'{fields_json}'`, or "
+            if verification_status == "unreviewed"
+            else ""
+        )
+        next_step = (
+            f"Record them {before}with the verdict: `vigil assess finding verify "
+            f"{slug} --status confirmed|downgraded ... --details-inline "
+            f"'{fields_json}'`. Added after that verdict: "
+        )
+    return {
+        "missing": missing,
+        "effect_if_added_after_verdict": effects,
+        "detail": f"{lead}{next_step}{consequences}.",
+    }
+
+
+def finding_report_field_gaps(engagement_id: int, record: dict[str, Any]) -> dict[str, Any]:
+    """:func:`report_field_gap_state` for one serialized finding."""
+    engagement = _engagement_or_404(engagement_id)
+    details = record.get("details")
+    return report_field_gap_state(
+        details if isinstance(details, dict) else {},
+        is_blue=has_track(Path(engagement.engagement_root), "blue"),
+        slug=str(record.get("slug") or ""),
+        verification_status=str(record.get("verification_status") or ""),
+    )
 
 
 def finding_severity_band(connection, engagement_id: int, record: dict[str, Any]) -> dict[str, Any]:
@@ -763,6 +875,14 @@ def _finding_merge_integrity_blockers(engagement_id: int) -> list[dict[str, Any]
 
         if detail:
             blockers.append(_item("finding_merge_integrity", detail, slug=slug))
+    # A merge pointer is written only by `finding merge`, so no verb rewrites a
+    # broken one; the item names where to read the chain it found.
+    for item in blockers:
+        item["detail"] = (
+            f"{item['detail']}. Read the merge history with `vigil assess finding "
+            f"history {item['slug']}`; no verb rewrites a merge pointer, so hand the "
+            "repair to the operator."
+        )
     return blockers
 
 _REPORT_QC_NO_PASS = "has no passing independent report-writer QC verdict"
@@ -848,13 +968,31 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
     advisories: list[dict[str, Any]] = []
     blockers.extend(_finding_merge_integrity_blockers(engagement_id))
     if not coverage["ready"]:
-        blockers.append(
-            {
-                "kind": "coverage",
-                "detail": "Coverage blockers remain",
-                "blocker_count": coverage["blocker_count"],
-            }
-        )
+        bucket_counts = {
+            key: len(coverage.get(key) or [])
+            for key in (
+                "unresolved_surfaces",
+                "partially_covered_surfaces",
+                "high_risk_deferred_surfaces",
+            )
+        }
+        blockers.append(_item(
+            "coverage",
+            f"{coverage['blocker_count']} surface coverage blocker(s) remain: "
+                f"{bucket_counts['unresolved_surfaces']} discovered and "
+                f"{bucket_counts['partially_covered_surfaces']} partially-covered "
+                "surface(s) on hosts with a reportable finding, "
+                f"{bucket_counts['high_risk_deferred_surfaces']} high-risk deferred "
+                "surface(s); the rows are this payload's `coverage` block. List them "
+                "with `vigil assess check-phase-readiness --phase consume-test` and "
+                "resolve each with `vigil assess resolve surface <id> --status "
+                "covered|not_applicable --rationale \"...\"`; a high-risk deferred "
+                "surface type can instead be exempted with `vigil assess agent decision "
+                "--kind surface_deferral_exemption --payload-json "
+                "'{\"surface_types\": [\"<type>\"]}'`.",
+            blocker_count=coverage["blocker_count"],
+            **bucket_counts,
+        ))
 
     reportable_statuses = {"active", "blocked", "exploited", "contained", "eradicated", "recovered", "reported"}
     current_receipts: dict[int, list[dict[str, Any]]] = {}
@@ -867,10 +1005,15 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
     # than allowing a draft URL finding to leave final readiness green.
     for row in candidate_records:
         if row.get("verification_status") == "pending_runtime_proof":
+            slug = str(row.get("slug", ""))
             blockers.append(_item(
                 "finding_verification_status",
-                "verification_status=pending_runtime_proof",
-                slug=row.get("slug", ""),
+                "verification_status=pending_runtime_proof: the finding waits on the "
+                    f"runtime test its details.next_test names (`vigil assess finding get "
+                    f"{slug}`); run it and record the verdict with `vigil assess finding "
+                    f"verify {slug} --status confirmed|downgraded|false_positive ...`.",
+                slug=slug,
+                verification_status="pending_runtime_proof",
                 title=row.get("title", ""),
             ))
     candidates = [
@@ -910,7 +1053,9 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
                             else ""
                         )
                         + ". Re-verify it from the dispatch that reviewed the "
-                        "source so the binding attests something.",
+                        "source so the binding attests something: `vigil assess "
+                        f"finding verify {row.get('slug', '')} --agent-id <reviewing "
+                        "dispatch> --status <verdict> ...`.",
                     slug=row.get("slug", ""),
                     title=row.get("title", ""),
                     attestation_status=attestation_status,
@@ -921,7 +1066,8 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
                 "finding_code_snapshot",
                 "reportable finding is not bound to the current verified "
                     f"repository snapshot: {snapshot_status}; re-review it and "
-                    "use finding verify with current provenance.code_snapshot, "
+                    f"run `vigil assess finding verify {row.get('slug', '')} ...` with "
+                    "current provenance.code_snapshot, "
                     "with fresh proof receipts for a terminal status "
                     "(confirmed, downgraded, false_positive)",
                 slug=row.get("slug", ""),
@@ -945,9 +1091,10 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
         blockers.append(_item(
             "unresolved_suspicious_analysis",
             f"repository has {suspicious_count} code file(s) whose latest "
-                "review holds a suspicious receipt awaiting a verdict; settle "
-                "each with a targeted reanalysis that records the finding or a "
-                "clean receipt citing the guard",
+                "review holds a suspicious receipt awaiting a verdict; list them "
+                "with `vigil assess fetch 'code/analysis-results/page?scope=awaiting_verdict'` "
+                "and settle each with a targeted `vigil assess code-dispatch reanalyze` "
+                "that records the finding or a clean receipt citing the guard",
             repo_id=int(obligation["repo_id"]),
             suspicious_count=suspicious_count,
         ))
@@ -991,7 +1138,8 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
                 "fuzz_decision_missing",
                 "repository has no evidence-backed current-source fuzz "
                     "applicability decision; record required targets or a "
-                    "not-required rationale",
+                    "not-required rationale with `vigil assess code-record "
+                    "fuzz-decision` (`vigil assess contract code-record fuzz-decision`)",
                 repo_id=int(fuzz_state["repo_id"]),
             ))
             continue
@@ -1003,7 +1151,9 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
                 "campaign receipts for "
                 f"{len(fuzz_state['pending_target_ids'])} target(s) and "
                 f"{len(fuzz_state['pending_finding_slugs'])} confirmed "
-                "memory-safety finding(s)",
+                "memory-safety finding(s); record each terminal campaign with "
+                "`vigil assess code-record fuzz-campaign` (`vigil assess contract "
+                "code-record fuzz-campaign`)",
             repo_id=int(fuzz_state["repo_id"]),
             pending_target_ids=list(fuzz_state["pending_target_ids"]),
             pending_finding_slugs=list(fuzz_state["pending_finding_slugs"]),
@@ -1069,10 +1219,17 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
         if row.get("verification_status") == "pending_runtime_proof":
             continue
         if row.get("verification_status") not in {"confirmed", "downgraded"}:
+            slug = str(row.get("slug", ""))
             blockers.append(_item(
                 "finding_verification_status",
-                f"verification_status={row.get('verification_status', 'unknown')}",
-                slug=row.get("slug", ""),
+                f"verification_status={row.get('verification_status', 'unknown')}: a "
+                    "reportable finding needs a confirmed or downgraded verdict. Record "
+                    f"it with `vigil assess finding verify {slug} --status "
+                    "confirmed|downgraded ...` (`vigil assess contract finding verify`), "
+                    f"or take it out of the report with `vigil assess finding update {slug} "
+                    "--status draft`.",
+                slug=slug,
+                verification_status=str(row.get("verification_status") or "unknown"),
                 title=row.get("title", ""),
             ))
         elif row.get("claim_review_pending"):
@@ -1171,45 +1328,47 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
                             if dependent_raw_id is not None
                             else "evidence"
                         )
-                        + f" is {evidence_health}; capture fresh evidence and "
-                        "record a new verification decision without rewriting "
-                        "the historical receipt",
+                        + f" is {evidence_health}; inspect it with `vigil assess "
+                        f"proof-receipt get {issue['proof_receipt_id']}`, capture fresh "
+                        "evidence and record a new verification decision with `vigil "
+                        f"assess finding verify {row.get('slug', '')} --proof-receipt-id "
+                        "<new receipt> ...` without rewriting the historical receipt",
                     slug=row.get("slug", ""),
                     title=row.get("title", ""),
                     **issue,
                 ))
 
     for row in candidates:
-        if row.get("verification_status") not in {"confirmed", "downgraded"}:
-            continue
+        verification_status = str(row.get("verification_status") or "")
         slug = row.get("slug", "")
         title = row.get("title", "")
         details = _json_object(row.get("details"))
-        missing_fields: list[str] = []
-        if is_blue:
-            mitre = details.get("mitre_techniques")
-            if not isinstance(mitre, list) or not mitre:
-                missing_fields.append("mitre_techniques")
-        else:
-            # A valid vector states its score; only a finding with neither lacks one.
-            if details.get("cvss_score") is None and _vector_score(details) is None:
-                missing_fields.append("cvss_score")
-            if not details.get("cvss_vector"):
-                missing_fields.append("cvss_vector")
-            if not details.get("steps_to_reproduce"):
-                missing_fields.append("steps_to_reproduce")
-            if not details.get("remediation"):
-                missing_fields.append("remediation")
-        if not details.get("impact"):
-            missing_fields.append("impact")
-        if not details.get("evidence"):
-            missing_fields.append("evidence")
-        if missing_fields:
+        gaps = report_field_gap_state(
+            details, is_blue=is_blue, slug=str(slug),
+            verification_status=verification_status,
+        )
+        if verification_status not in {"confirmed", "downgraded"}:
+            # The same gap, named while it can still land with the verdict:
+            # once the finding is confirmed, a CVSS vector added to it
+            # invalidates the verdict it was missing from.
+            if gaps["missing"]:
+                advisories.append(_item(
+                    "finding_report_fields_pending",
+                    gaps["detail"],
+                    slug=slug,
+                    title=title,
+                    missing_fields=gaps["missing"],
+                    effect_if_added_after_verdict=gaps["effect_if_added_after_verdict"],
+                ))
+            continue
+        if gaps["missing"]:
             blockers.append(_item(
                 "finding_field_quality",
-                f"missing structured fields: {', '.join(missing_fields)}",
+                gaps["detail"],
                 slug=slug,
                 title=title,
+                missing_fields=gaps["missing"],
+                effect_if_added_after_verdict=gaps["effect_if_added_after_verdict"],
             ))
         # Reproduction steps with no audit row behind them. ADVISORY, not a
         # blocker: the empty-``steps_to_reproduce`` blocker above already stops a
@@ -1243,7 +1402,15 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
             try:
                 computed_score = base_score(str(cvss_vector))
             except CvssVectorError as exc:
-                blockers.append(_item("cvss_vector_invalid", f"cvss_vector is invalid: {exc}", slug=slug, title=title))
+                blockers.append(_item(
+                    "cvss_vector_invalid",
+                    f"cvss_vector is invalid: {exc}. A corrected vector invalidates "
+                        "the verdict, so record it with the new one: `vigil assess "
+                        f"finding verify {slug} --status <verdict> ... --details-inline "
+                        "'{\"cvss_vector\": \"CVSS:3.1/...\"}'`.",
+                    slug=slug,
+                    title=title,
+                ))
             else:
                 try:
                     stored_score = float(cvss_score)
@@ -1256,7 +1423,10 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
                     blockers.append(_item(
                         "cvss_vector_score_mismatch",
                         f"cvss_score={stored_score} but cvss_vector "
-                            f"computes to {computed_score}",
+                            f"computes to {computed_score}; correct whichever is "
+                            f"wrong with `vigil assess finding update {slug} "
+                            f"--details-inline '{{\"cvss_score\": {computed_score}}}'` "
+                            "(its response names the verdict effect).",
                         slug=slug,
                         title=title,
                     ))
@@ -1314,7 +1484,10 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
         if root_slug not in candidate_slugs:
             blockers.append(_item(
                 "root_cause_root_not_reportable",
-                f"root_cause_slug={root_slug} is not reportable",
+                f"root_cause_slug={root_slug} is not reportable: read it with "
+                    f"`vigil assess finding get {root_slug}` and verify or promote it, "
+                    f"or drop the link with `vigil assess finding link {slug} "
+                    "--clear-root-cause`.",
                 slug=slug,
             ))
 
@@ -1338,10 +1511,27 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
             }
             if len(grouped_roots) == 1:
                 continue
-            blockers.append(_item("duplicate_root_cause", f"root_cause_key={root_cause_key}", slugs=sorted(slugs)))
+            blockers.append(_item(
+                "duplicate_root_cause",
+                f"root_cause_key={root_cause_key} is shared by {len(slugs)} reportable "
+                    "findings with no common root-cause link: merge a duplicate with "
+                    "`vigil assess finding merge <source> <target> \"<reason>\"`, group "
+                    "siblings with `vigil assess finding link <slug> --root-cause <root>`, "
+                    "or give a distinct cause its own key with `vigil assess finding "
+                    "update <slug> --root-cause-key <key>`.",
+                slugs=sorted(slugs),
+            ))
     for (location, defect_family), slugs in duplicate_groups.items():
         if len(slugs) > 1:
-            blockers.append(_item("duplicate_location_family", f"{defect_family} @ {location}", slugs=sorted(slugs)))
+            blockers.append(_item(
+                "duplicate_location_family",
+                f"{defect_family} @ {location} is claimed by {len(slugs)} reportable "
+                    "findings: merge a duplicate with `vigil assess finding merge "
+                    "<source> <target> \"<reason>\"`, or, for a distinct defect, correct "
+                    "its location or family with `vigil assess finding update <slug> "
+                    "--canonical-location <location>` or `--defect-family <family>`.",
+                slugs=sorted(slugs),
+            ))
 
     with _common.get_connection() as connection:
         # Artifact rows carry each file's full extracted text, so reading every
@@ -1551,7 +1741,10 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
             if str(link["entity_kind"]) != "finding":
                 blockers.append(_item(
                     "chain_step_not_finding_linked",
-                    f"chain step entity_kind={link['entity_kind']} must link to a finding slug",
+                    f"chain step entity_kind={link['entity_kind']} must link to a "
+                        "finding slug; read the chain with `vigil assess chain list` and "
+                        "re-record it with finding steps through `vigil assess "
+                        "record-chain <agent> <chain.json>`",
                     chain_key=link["chain_key"],
                 ))
                 continue
@@ -1559,7 +1752,10 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
             if not entity_ref or entity_ref not in candidate_slugs:
                 blockers.append(_item(
                     "chain_step_missing_finding",
-                    f"finding step {entity_ref or '<empty>'} is not reportable",
+                    f"finding step {entity_ref or '<empty>'} is not reportable; read "
+                        f"it with `vigil assess finding get {entity_ref or '<slug>'}` and "
+                        "verify or promote it, or re-record the chain without it through "
+                        "`vigil assess record-chain <agent> <chain.json>`",
                     chain_key=link["chain_key"],
                 ))
 
@@ -1589,7 +1785,11 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
             if missing:
                 blockers.append(_item(
                     "handoff_unknown_finding",
-                    "handoff references finding slugs not present in backend",
+                    f"handoff references {len(missing)} finding slug(s) not present in "
+                        f"the backend; read the handoff with `vigil assess agent get "
+                        f"{handoff['agent_id']}` and record the findings with `vigil "
+                        "assess finding record`, or have the dispatch submit a "
+                        "corrected handoff with `vigil assess agent handoff`",
                     agent_id=handoff["agent_id"],
                     slugs=missing,
                 ))
@@ -1668,7 +1868,7 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
             item for item in blockers
             if not (
                 item.get("kind") == "finding_verification_status"
-                and item.get("detail") == "verification_status=unreviewed"
+                and item.get("verification_status") == "unreviewed"
                 and str(item.get("slug") or "") in unreviewed_slugs
             )
         ]

@@ -80,7 +80,7 @@ def test_a_grant_from_another_tracks_roster_is_advised_not_refused(
 ):
     args, client = _start_args(
         monkeypatch, tmp_path, role=role, mode=mode,
-        prompt_context={"authorized_phase": granted},
+        prompt_context={"authorized_phase": granted, "hunt_scope": "wide"},
     )
     agent._start(args)
     err = capsys.readouterr().err
@@ -106,7 +106,7 @@ def test_a_grant_from_the_dispatchs_own_track_draws_no_advisory(
 ):
     args, _client = _start_args(
         monkeypatch, tmp_path, role=role, mode=mode,
-        prompt_context={"authorized_phase": granted},
+        prompt_context={"authorized_phase": granted, "hunt_scope": "wide"},
     )
     agent._start(args)
     assert "ADVISORY agent start: authorized_phase" not in capsys.readouterr().err

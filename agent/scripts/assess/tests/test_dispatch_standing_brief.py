@@ -90,7 +90,7 @@ def test_brief_flag_and_shared_json_context_are_supported(monkeypatch, tmp_path)
     assert args.standing_brief_file == 'brief.md'
     args, client, source = _brief_args(monkeypatch, tmp_path)
     args.standing_brief_file = None
-    args.prompt_context = {'standing_brief_file': str(source)}
+    args.prompt_context = {'hunt_scope': 'wide', 'standing_brief_file': str(source)}
     agent._start(args)
     assert client.writes[0]['prompt_packet']['context']['standing_brief']['sha256'] == hashlib.sha256(source.read_bytes()).hexdigest()
 
@@ -105,7 +105,7 @@ def test_dry_run_validates_brief_without_publishing_capture(monkeypatch, tmp_pat
 
 def test_brief_flag_overrides_shared_json_without_retaining_authoring_path(monkeypatch, tmp_path):
     args, client, source = _brief_args(monkeypatch, tmp_path)
-    args.prompt_context = {'standing_brief_file': 'other-brief.md'}
+    args.prompt_context = {'hunt_scope': 'wide', 'standing_brief_file': 'other-brief.md'}
     agent._start(args)
     context = client.writes[0]['prompt_packet']['context']
     assert context['standing_brief']['sha256'] == hashlib.sha256(source.read_bytes()).hexdigest()

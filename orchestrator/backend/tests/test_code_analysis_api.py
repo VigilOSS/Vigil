@@ -17147,8 +17147,10 @@ def test_verify_variant_readiness_blocks_only_current_suspicious_attempt(
             "suspicious_count": 1,
             "detail": (
                 "repository has 1 code file(s) whose latest review holds a "
-                "suspicious receipt awaiting a verdict; settle each with a targeted "
-                "reanalysis that records the finding or a clean receipt citing the guard"
+                "suspicious receipt awaiting a verdict; list them with `vigil assess "
+                "fetch 'code/analysis-results/page?scope=awaiting_verdict'` and settle "
+                "each with a targeted `vigil assess code-dispatch reanalyze` that "
+                "records the finding or a clean receipt citing the guard"
             ),
             "severity": "block",
         }

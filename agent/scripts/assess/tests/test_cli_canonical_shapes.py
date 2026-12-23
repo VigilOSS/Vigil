@@ -139,6 +139,7 @@ def test_agent_start_output_explains_record_then_launch_flow(
     args = SimpleNamespace(
         agent_id="analyst-1",
         agent_role="vulnerability-analyst",
+        prompt_context={"hunt_scope": "wide"},
     )
     monkeypatch.setattr(
         agent.dispatch,
@@ -173,6 +174,7 @@ def test_agent_start_default_output_preserves_authored_rate_budget(
     args = SimpleNamespace(
         agent_id="analyst-1",
         agent_role="vulnerability-analyst",
+        prompt_context={"hunt_scope": "wide"},
         rate_budget="maximum 2 requests/second; stop after 100 requests",
         no_target_traffic=False,
         emit_prompt=False,
@@ -513,6 +515,7 @@ def test_agent_start_dry_run_validates_without_persisting(
     args = SimpleNamespace(
         agent_id="analyst-1",
         agent_role="vulnerability-analyst",
+        prompt_context={"hunt_scope": "wide"},
         dry_run=True,
         emit_prompt=False,
         allow_duplicate=True,
