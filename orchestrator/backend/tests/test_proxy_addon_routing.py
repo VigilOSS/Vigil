@@ -1155,6 +1155,48 @@ def test_a_pattern_scope_entry_routes_below_a_literal(module):
     assert module._scope_match_score("*api*.example.com", "www.example.com") is None
 
 
+_PARITY_ENTRIES = [
+    "*", "staging*", "*.example*.com", "*.example.com/x", "*.com", "foo*.com",
+    "**.example.com", "*.example.com", "*test*.example.com", "api-*.example.com",
+    "app.example.com", "app.example.com:8443", "https://app.example.com/x",
+    "ftp://app.example.com", "example.com/admin", "10.0.0.0/24",
+]
+_PARITY_HOSTS = [
+    "example.com", "app.example.com", "a.exampleevil.example.com", "staging.evil.example.org",
+    "anything.example.org", "evil.example.net", "foo-test-bar.example.com", "api-v2.example.com",
+    "foo_bar.example.com", "10.0.0.5", "10.0.1.5",
+]
+
+
+def test_routing_reads_every_scope_entry_as_the_canonical_matcher(module):
+    """An allow entry routes exactly the hosts the canonical matcher admits."""
+    from assess.lib import scope as scope_lib
+
+    mismatches = []
+    for entry in _PARITY_ENTRIES:
+        classified = scope_lib.classify_scope_entry(entry)
+        for host in _PARITY_HOSTS:
+            canonical = classified is not None and scope_lib.entry_matches_host(classified, host)
+            if (module._scope_match_score(entry.lower(), host) is not None) is not canonical:
+                mismatches.append((entry, host))
+    assert mismatches == []
+
+
+def test_a_carve_out_suppresses_at_least_what_the_canonical_matcher_denies(module):
+    """Carve-outs deny everywhere; the proxy also binds a host/path entry to its host."""
+    from assess.lib import scope as scope_lib
+
+    missed = []
+    for entry in _PARITY_ENTRIES:
+        classified = scope_lib.classify_scope_entry(entry)
+        for host in _PARITY_HOSTS:
+            canonical = classified is not None and scope_lib.entry_matches_host(classified, host)
+            if canonical and not module._out_of_scope_covers([entry.lower()], host, host):
+                missed.append((entry, host))
+    assert missed == []
+    assert module._out_of_scope_covers(["example.com/admin"], "example.com") is True
+
+
 def test_out_of_scope_covers_cidr_against_resolved_ip(module):
     # In-range resolved IP → covered (drop).
     assert module._out_of_scope_covers(

@@ -16,7 +16,8 @@ Import contracts from their owner; pin standalone mirrors with regressions.
 - `orchestrator/backend/scripts/generate_agent_schemas.py` owns the ten generated schema specs.
   A schema without a spec is hand-written. See: `orchestrator/backend/tests/test_schema_generation.py`.
 - `agent/scripts/assess/lib/vuln_taxonomy.py` owns classes, families, bucket/surface mappings,
-  and skill mappings. See: `orchestrator/backend/tests/test_vuln_taxonomy.py`.
+  and skill mappings. See: `orchestrator/backend/tests/test_vuln_taxonomy.py`. `depth_ledger.py:_GENERIC_FAMILIES`
+  mirrors its `GENERIC_COVERAGE_FAMILIES` (`test_generic_coverage_family_mirror.py`).
 - `agent/scripts/assess/lib/classify_buckets.py:INERT_TYPES` owns inert work-item types;
   `agent/scripts/assess/commands/dispatch/work_items.py` mirrors the backend-side predicate.
 - `classify_buckets.py:_BUCKETS` owns URL bucket scoring and skip tags.
@@ -158,7 +159,6 @@ Import contracts from their owner; pin standalone mirrors with regressions.
   engagement detail read before commands; summary/readiness assembly belongs to explicit readers.
 - `orchestrator.py:lifecycle_endpoint` selects the backend bind from its receipt, configured loopback, or 127.0.0.1:18000.
   `paths.py:global_default_install_root` scopes global settings. `assess/lib/config.py:resolve_base_url` mirrors CLI URL resolution.
-- `app/managed_log.py` rotates detached stdout/stderr. `vigil logs orchestrator --follow` follows by name.
 - `assess/commands/proof_work.py` renders claim packets through `commands/agent.py`; `prompt_census.py` derives loads.
   `services/proof_approval.py` verifies protected approval; `state_manager/proof_work.py` grants authority (ADR 0048).
   `scripts/enroll_proof_authenticator.py` provisions the pin for `vigil orchestrator enroll-approval`.
@@ -170,9 +170,6 @@ Import contracts from their owner; pin standalone mirrors with regressions.
   cancellable depth workers to the server's database. See `test_aggregate_read_limiter.py` and `test_terminal_backstop.py`.
 - `orchestrator/backend/app/json_response.py` owns lossless JSON escaping for validation errors
   and the activity API; activity response models validate Python values before transport rendering.
-- `services/activity_feed.py:get_activity_entry` owns `GET /engagements/{key}/activity/{entry_id}` (`audit:<id>` or
-  `event:<id>`) from the feed's own page projection.
-- `services/activity_feed.py:FeedCursor` owns feed cursors; clients catch up from each response's `catch_up_cursor`.
 - `log_entry.py:_OCCURRED_AT_MAX_LENGTH` mirrors `ActivityEntryRecordRequest.occurred_at`; see `test_activity_api.py`.
 - `standard-hooks.js` and `assessment-hooks.js` mirror spool `CLAIM`/`DRAIN`; see `test_opencode2_plugin.py`.
 - `orchestrator/frontend/src/components/record/RecordView.tsx` is the one detail view: Submissions, Proof work
@@ -188,6 +185,7 @@ Import contracts from their owner; pin standalone mirrors with regressions.
 - `src/vigil_cli/image_freshness.py` owns the content-digest mechanism every freshness check uses (never mtime).
 - `src/vigil_cli/runtime_images.py` owns immutable release pins and label validation; the release workflow embeds the pin.
 - `src/vigil_cli/mitmproxy.py` owns the proxy `docker build` argv and its inputs-digest label.
+- `src/vigil_cli/docker.py:resolve_timeout` owns `VIGIL_DOCKER_TIMEOUT`; `kali_runtime_exec.py` reuses it.
 - `agent/docker/runtime-full/Dockerfile` — the supported target-facing tool surface. All baked inputs participate in image-digest drift checks.
 - `tools/runtime_release.py` owns native-platform runtime publication, OCI release labels,
   multi-platform index validation, and the immutable pin written into matched release artifacts.
@@ -204,6 +202,8 @@ Import contracts from their owner; pin standalone mirrors with regressions.
 - `src/vigil_cli/client_projects.py` owns stable per-engagement/client/mode project entries,
   atomic new-task selections, and immutable protocol-v1 dispatcher staging. `agent/scripts/native-client/project-binding.mjs`
   attests native task bindings and create-once session receipts; project selection never migrates an existing task.
+- `src/vigil_cli/scope_entries.py` owns scope entry kinds and matching (`lib/scope.py`, proxy, `scope_admission.py`);
+  `scope.sh` and the `scaffold_probe.py` template mirror it (`test_scope_matcher_parity.py`).
 - `lib/scope.py:ingest_scope_filter` must run on every new file-to-buffer ingest
   path. Arjun and proxy ingestion reuse already-filtered URLs.
 - `lib/scope.py:crawl_fence` owns the katana crawl fence (`-fs`/`-cs`/`-cos` from scope.json, matching `host_admitted`)
@@ -212,7 +212,8 @@ Import contracts from their owner; pin standalone mirrors with regressions.
 - `lib/kali.py:prepare_execution_command` owns required headers on every target request: `_apply_required_headers`
   injects them, `_verify_required_headers_in_script` reads scripts and inline programs, and `_require_attribution` refuses
   the rest unless `--no-target-requests REASON` (Kali verbs, `kali job start`, `host-exec`) and no target in argv.
-  See: `agent/scripts/assess/tests/test_required_headers_every_request.py`.
+  See: `agent/scripts/assess/tests/test_required_headers_every_request.py`. `kali_output.py:REQUIRED_HEADER_STATUSES`
+  owns the outcome vocabulary; `command_run_queries.py` reads old `noop` as `already_present`.
 - `lib/config.py:input_path` types every file/directory input: `cli.py` runs `resolve_input_path_arguments`, so a relative
   path absent from the cwd resolves under the engagement directory. See: `test_engagement_relative_input_paths.py`.
 - `code_dispatch.py:_keepalive` owns one heartbeat process per lane. A lease's response stops its heartbeat.
@@ -279,7 +280,8 @@ Import contracts from their owner; pin standalone mirrors with regressions.
   (`code-snapshot-repair`) rewrites an absolute binding in place, audited. Backend reads resolve the engagement-local copy
   through `code_analysis_support.py:_engagement_local_sealed_paths`. See: `agent/scripts/assess/tests/test_code_snapshot_relocation.py`,
   `orchestrator/backend/tests/test_code_snapshot_relocation_api.py`.
-- `agent/scripts/assess/lib/kali_audit.py` threads the command-run audit chain. A persisted Kali flag
+- `agent/scripts/assess/lib/kali_audit.py` threads the command-run audit chain; `add_agent_id_argument` and
+  `_resolve_agent_name` own audited-write `--agent-id` attribution. A persisted Kali flag
   must also land in `kali_cli.py`, `api/assessment.py`, `app/db.py`, and
   `state_manager/command_runs.py`.
 
@@ -336,7 +338,7 @@ Prompt-defined durable artifacts are executable contracts, not prose-only change
   `WAF_MEASUREMENT_VERDICTS` (`provenance.waf` on a tech-component row, checked on write by
   `check_waf_measurement`) is mirrored in `agent/schemas/intel-tech-component.schema.json`;
   its `_TECH_SCAN_SOURCE_TOKENS` is mirrored by `coverage_checks.py:_TECH_FINGERPRINT_SOURCES`,
-  which the objective hints list.
+  which the objective hints list. The CLI ledger renders `completeness_deferral_state`, never recomputes it.
   See: `orchestrator/backend/tests/test_recon_objective_records.py`,
   `agent/scripts/assess/tests/test_recon_objective_hints.py`.
 - `state_manager/command_runs.py` registers output artifacts before and after execution, both

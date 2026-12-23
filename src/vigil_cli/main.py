@@ -107,6 +107,7 @@ if TYPE_CHECKING or _loads_operator_commands(sys.argv):
         resolve_current_engagement,
         resolve_engagement_path,
         resolve_engagement_mode,
+        resolve_hosts,
         resolve_out_of_scope,
         resolve_rate_limit,
         resolve_required_headers,
@@ -2467,7 +2468,11 @@ def _engagement_create(args: argparse.Namespace, install_root: Path) -> CreatedE
 
 
 def _collect_hosts(args: argparse.Namespace) -> list[str]:
-    """Merge --hosts (csv), repeatable --host, and --hosts-file, deduped in order."""
+    """Merge --hosts (csv), repeatable --host, and --hosts-file, deduped in order.
+
+    Each entry is canonicalized here, before any interactive question, and
+    refused naming the accepted shapes when no scope consumer could match it.
+    """
     hosts = [item.strip() for item in (args.hosts or "").split(",") if item.strip()]
     # --host also splits on commas: before it existed, `--host a,b` reached
     # --hosts via argparse prefix abbreviation, so keep that spelling working.
@@ -2485,7 +2490,7 @@ def _collect_hosts(args: argparse.Namespace) -> list[str]:
             entry = line.strip()
             if entry and not entry.startswith("#"):
                 hosts.append(entry)
-    return list(dict.fromkeys(hosts))
+    return resolve_hosts(hosts, source="--hosts")
 
 
 def _infer_engagement_type(

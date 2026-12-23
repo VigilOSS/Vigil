@@ -218,10 +218,10 @@ def normalize_attack_family(raw: str, verb: str) -> str:
         sys.exit(1)
     if family in vuln_taxonomy.GENERIC_COVERAGE_FAMILIES:
         print(
-            f"WARN {verb}: --attack-family {family!r} is a generic coverage obligation "
-            "ingest seeded, not a vuln class; recording it verbatim. Record the class "
-            "you tested (--attack-family idor, sqli, ...) with --coverage-item-id <the "
-            "obligation's id> so the covering probe drains its work items, then close "
+            f"WARN {verb}: --attack-family {family!r} is a generic coverage family "
+            "that names review work, not a vuln class; recording it verbatim. Record the "
+            "class you tested (--attack-family idor, sqli, ...) with --coverage-item-id "
+            "<the obligation's id> so the covering probe drains its work items, then close "
             "the obligation with `vigil assess resolve coverage-item <id> --status "
             "covered --rationale \"...\"`.",
             file=sys.stderr,

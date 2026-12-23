@@ -174,3 +174,19 @@ def test_recon_status_reports_a_running_digest_whose_job_already_ended(monkeypat
         "job 7 ended (failed, exit 137) while recon-status.json still reads running: "
         f"the run stopped before recording its outcome; read {log}"
     )
+
+
+def test_a_failure_before_the_first_stage_still_finalizes_the_job(monkeypatch, tmp_path):
+    patches = _wire(monkeypatch, tmp_path)
+
+    def route_fails(args):
+        raise AssessError("runtime route could not be resolved")
+
+    monkeypatch.setattr(recon, "_effective_runtime", route_fails)
+
+    with pytest.raises(AssessError):
+        recon.run(_args(tmp_path))
+
+    assert _marker(tmp_path) == "1"
+    assert patches[-1][0] == "jobs/7"
+    assert patches[-1][1]["status"] == "failed"

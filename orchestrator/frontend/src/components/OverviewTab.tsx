@@ -670,7 +670,7 @@ function ReportBlockerKind({ engagementKey, kind, items, coverage, defaultOpen, 
                 </span>
               )}
               <span className="blocker-detail">
-                {kind === "coverage" && coverage ? <CoverageGateDetail engagementKey={engagementKey} coverage={coverage} /> : <BlockerDetail detail={blocker.detail} />}
+                {kind === "coverage" && coverage ? <CoverageGateDetail engagementKey={engagementKey} coverage={coverage} /> : <BlockerDetail item={blocker} />}
               </span>
             </article>
           );
@@ -691,27 +691,39 @@ function ReportBlockerKind({ engagementKey, kind, items, coverage, defaultOpen, 
 }
 
 // Report gates name some causes as one stored `field=value` pair
-// ("verification_status=unreviewed"). Show those as a label and the value's
-// operator wording; the exact stored text stays on hover. Prose details
+// ("verification_status=unreviewed"), optionally followed by `: <explanation>`
+// that names the command to run. Show the pair as a label and the value's
+// operator wording (from the item's structured field when it carries one),
+// then the explanation; the exact stored text stays on hover. Prose details
 // render verbatim.
 const BLOCKER_FIELD_LABELS: Record<string, { label: string; domain?: "finding-verification" | "finding-workflow" }> = {
   verification_status: { label: "Verification", domain: "finding-verification" },
   workflow_status: { label: "Workflow", domain: "finding-workflow" },
 };
 
-function readableBlockerDetail(detail: string): string | null {
-  const match = /^([a-z][a-z0-9_]*)=(\S+)$/.exec(detail.trim());
+function readableBlockerDetail(item: ReportReadinessItem): { label: string; explanation: string } | null {
+  const match = /^([a-z][a-z0-9_]*)=(\S+?)(?::\s+([\s\S]*))?$/.exec((item.detail ?? "").trim());
   if (!match) return null;
-  const [, field, value] = match;
+  const [, field, parsed, explanation = ""] = match;
+  const structured = (item as Record<string, unknown>)[field];
+  const value = typeof structured === "string" && structured ? structured : parsed;
   const known = BLOCKER_FIELD_LABELS[field];
-  if (known?.domain) return `${known.label}: ${statusLabel(known.domain, value)}`;
-  return `${known?.label ?? humanizeStatus(field)}: ${value}`;
+  const label = known?.domain
+    ? `${known.label}: ${statusLabel(known.domain, value)}`
+    : `${known?.label ?? humanizeStatus(field)}: ${value}`;
+  return { label, explanation };
 }
 
-function BlockerDetail({ detail }: { detail?: string | null }) {
-  if (!detail) return <>No detail provided.</>;
-  const readable = readableBlockerDetail(detail);
-  return readable ? <span title={detail}>{readable}</span> : <>{detail}</>;
+function BlockerDetail({ item }: { item: ReportReadinessItem }) {
+  if (!item.detail) return <>No detail provided.</>;
+  const readable = readableBlockerDetail(item);
+  if (!readable) return <>{item.detail}</>;
+  return (
+    <>
+      <span title={item.detail}>{readable.label}</span>
+      {readable.explanation ? <>: {readable.explanation}</> : null}
+    </>
+  );
 }
 
 function CoverageGateDetail({ engagementKey, coverage }: { engagementKey: string; coverage: ReportReadinessCoverage }) {
@@ -1013,15 +1025,25 @@ function EngagementSignalsCard({ engagementKey, perHost }: { engagementKey: stri
               {unsupportedScope.length.toLocaleString("en-US")} scope.json{" "}
               {unsupportedScope.length === 1 ? "entry matches" : "entries match"} no host
             </strong>
-            : replace {unsupportedScope.length === 1 ? "it" : "them"} with a supported shape
-            (<code>vigil engagement remove-oos</code> / <code>add-oos</code>).
+            : replace {unsupportedScope.length === 1 ? "it" : "each"} with a supported shape.
           </p>
           <ul>
             {unsupportedScope.map((entry) => (
               <li key={`${entry.list}:${entry.entry}`}>
                 <code>{entry.list}</code> <code>{entry.entry}</code>
                 {entry.list === "out_of_scope" ? " (the hosts it was meant to carve out read as in scope)" : null}
-                : {entry.problem}
+                : {entry.problem}.{" "}
+                {entry.list === "out_of_scope" ? (
+                  <>
+                    Replace it: <code>{`vigil engagement remove-oos ${engagementKey} '${entry.entry}'`}</code>, then{" "}
+                    <code>{`vigil engagement add-oos ${engagementKey} <entry>`}</code>.
+                  </>
+                ) : (
+                  <>
+                    Replace it in scope.json <code>hosts</code> (<code>{`vigil engagement add-host ${engagementKey} <entry>`}</code> adds
+                    a valid root).
+                  </>
+                )}
               </li>
             ))}
           </ul>

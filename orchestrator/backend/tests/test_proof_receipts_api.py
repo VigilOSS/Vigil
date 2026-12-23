@@ -1775,7 +1775,74 @@ def test_a_directory_artifact_receipt_refusal_names_the_single_file_remedy(
     assert receipt.status_code == 409, receipt.text
     detail = receipt.json()["detail"]
     assert "directory" in detail
-    assert "vigil assess artifact register proof/capture-set/<file>" in detail
+    assert "vigil assess artifact register proof/capture-set/<file> --agent-id VERIFY-1" in detail
+
+
+def test_a_command_produced_directory_remedy_keeps_the_producing_command(
+    client, isolate_settings
+) -> None:
+    """The single-file remedy carries the directory's producing command, not the caller's id.
+
+    Re-registering an author command's capture under the verifier's --agent-id
+    would make it read as verifier evidence; following the remedy must leave the
+    author's command deciding attribution.
+    """
+    engagement_dir = _seed(client, isolate_settings)
+    run = _run(client)
+    command = client.post(
+        f"{BASE}/command-runs",
+        json={
+            "command": "capture proof/author-set", "argv": ["capture", "proof/author-set"],
+            "tool_name": "capture", "agent_name": "HUNT-1", "phase": "hunt",
+            **_COMMAND_RUN_META, "stdout": "observed", "run_uuid": "author-directory-capture",
+        },
+    )
+    assert command.status_code == 201, command.text
+    capture = engagement_dir / "proof" / "author-set"
+    capture.mkdir(parents=True)
+    (capture / "response.txt").write_text("observed by the author")
+    directory = client.post(
+        f"{BASE}/artifacts",
+        json={
+            "path": "proof/author-set", "kind": "proof",
+            "producer_command_run_id": command.json()["id"],
+        },
+    )
+    assert directory.status_code == 201, directory.text
+
+    refused = client.post(
+        f"{BASE}/proof-receipts",
+        json={
+            "run_id": run["id"], "evidence_kind": "artifact",
+            "artifact_id": directory.json()["id"], "observed_result": "observed",
+        },
+    )
+    assert refused.status_code == 409, refused.text
+    detail = refused.json()["detail"]
+    remedy = (
+        "vigil assess artifact register proof/author-set/<file> "
+        f"--command-run-id {command.json()['id']}"
+    )
+    assert remedy in detail
+    assert "<file> --agent-id" not in detail
+
+    followed = client.post(
+        f"{BASE}/artifacts",
+        json={
+            "path": "proof/author-set/response.txt", "kind": "proof",
+            "producer_command_run_id": command.json()["id"],
+        },
+    )
+    assert followed.status_code == 201, followed.text
+    receipt = client.post(
+        f"{BASE}/proof-receipts",
+        json={
+            "run_id": run["id"], "evidence_kind": "artifact",
+            "artifact_id": followed.json()["id"], "observed_result": "observed",
+        },
+    )
+    assert receipt.status_code == 201, receipt.text
+    assert "'HUNT-1'" in receipt.json()["verifier_attribution_issue"]
 
 
 def test_verifier_reregistration_cannot_relabel_role_labelled_author_output(

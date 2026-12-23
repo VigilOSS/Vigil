@@ -64,11 +64,28 @@ def _docker_probe(
         return None
 
 
+def _docker_state_query(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
+    """Run one docker state query whose answer a caller acts on.
+
+    Like :func:`_docker_probe`, but a timeout raises :class:`AssessError` with
+    :func:`docker_timeout_message`: a slow daemon leaves the state unknown, and
+    reading that as "absent" would restart a runtime or misreport a job.
+    Returns ``None`` when the docker binary is missing."""
+    try:
+        return subprocess.run(
+            argv, check=False, capture_output=True, text=True, timeout=docker_timeout()
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise AssessError(docker_timeout_message(exc)) from exc
+    except FileNotFoundError:
+        return None
+
+
 def _container_identity(container_name: str) -> str:
-    """Return the current container instance ID, or an empty string if unknown."""
-    result = _docker_probe(
-        ["docker", "inspect", "-f", "{{.Id}}", container_name], text=True
-    )
+    """Return the current container instance ID, or an empty string if unknown.
+
+    Raises :class:`AssessError` when docker does not answer in time."""
+    result = _docker_state_query(["docker", "inspect", "-f", "{{.Id}}", container_name])
     if result is None:
         return ""
     return (result.stdout or "").strip() if result.returncode == 0 else ""
@@ -98,10 +115,11 @@ def _docker_ps_names_filter_argv(container_name: str) -> list[str]:
 
 def _container_running(container_name: str) -> bool:
     """Boolean liveness check: True iff the exact-named container is in
-    ``docker ps`` output. Swallows docker-unreachable as ``False`` (callers
-    that need to distinguish unreachable from absent use
-    :func:`_check_container_running`, which raises)."""
-    result = _docker_probe(_docker_ps_names_filter_argv(container_name), text=True)
+    ``docker ps`` output. A missing docker binary reads as ``False``; a docker
+    that does not answer in time raises :class:`AssessError`, since its state
+    is unknown (callers that need every unreachable case told apart from absent
+    use :func:`_check_container_running`)."""
+    result = _docker_state_query(_docker_ps_names_filter_argv(container_name))
     if result is None:
         return False
     return container_name in (result.stdout or "").splitlines()

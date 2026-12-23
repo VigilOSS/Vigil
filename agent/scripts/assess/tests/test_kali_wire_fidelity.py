@@ -42,6 +42,31 @@ def test_identity_cookie_is_not_added_to_curl_that_sets_its_own(cookie_args) -> 
     assert cmd == before
 
 
+@pytest.mark.parametrize(
+    "cookie_args",
+    [["-b", ""], ["--cookie", ""], ["--cookie="], ["-b", "jar.txt", "-c", "jar.txt"],
+     ["--cookie=jar.txt", "--cookie-jar", "jar.txt"]],
+    ids=["empty-b", "empty-cookie", "empty-cookie-eq", "jar-round-trip", "jar-round-trip-long"],
+)
+def test_identity_cookie_rides_a_curl_whose_cookie_engine_sends_nothing_authored(
+    cookie_args,
+) -> None:
+    """``-b ''`` only enables curl's cookie engine, and ``-b F -c F`` replays what
+    the server set: neither is a cookie the author chose, so the identity's rides."""
+    cmd = ["curl", *cookie_args, "https://app.example.com/account"]
+
+    status = kali_output._apply_identity_headers(cmd, "curl", {"Cookie": "sid=identity"})
+
+    assert status == "injected"
+    assert "Cookie: sid=identity" in cmd
+
+
+def test_a_cookie_file_the_command_does_not_also_write_stays_the_authors() -> None:
+    cmd = ["curl", "-b", "exported.txt", "-c", "other.txt", "https://app.example.com/a"]
+
+    assert kali_output._apply_identity_headers(cmd, "curl", {"Cookie": "sid=identity"}) == "already_present"
+
+
 def test_identity_adds_only_what_the_command_does_not_set() -> None:
     cmd = ["curl", "-b", "author=1", "https://app.example.com/account"]
 
@@ -145,6 +170,44 @@ def test_curl_with_literal_dot_segments_runs_path_as_is(tmp_path, capsys) -> Non
 )
 def test_curl_without_literal_dot_segments_is_left_alone(tmp_path, url) -> None:
     cmd = ["curl", "-sS", url]
+
+    kali.prepare_execution_command(cmd, tool_name="curl", engagement_dir=tmp_path)
+
+    assert "--path-as-is" not in cmd
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["a.example.com/static/../../etc/passwd"],
+        ["-sS", "app.example.com:8080/a/./b"],
+        ["--url", "app.example.com/a/../b"],
+        ["-sSo", "out.txt", "app.example.com/a/../b"],
+    ],
+    ids=["bare", "port", "url-flag", "clustered-output"],
+)
+def test_scheme_less_curl_url_with_dot_segments_runs_path_as_is(tmp_path, args) -> None:
+    cmd = ["curl", *args]
+
+    kali.prepare_execution_command(cmd, tool_name="curl", engagement_dir=tmp_path)
+
+    assert "--path-as-is" in cmd
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-o", "out.example/../loot.html", "https://app.example.com/a"],
+        ["-T", "reports.example/../upload.bin", "https://app.example.com/a"],
+        ["-d", "@data.example/../body.json", "https://app.example.com/a"],
+        ["-sSD", "hdrs.example/../h.txt", "https://app.example.com/a"],
+        ["-e", "ref.example.com/../x", "https://app.example.com/a"],
+        ["app.example.com/static/..%2fadmin"],
+    ],
+    ids=["output-file", "upload-file", "data-file", "clustered-dump-header", "referer", "encoded"],
+)
+def test_option_values_and_local_paths_do_not_trigger_path_as_is(tmp_path, args) -> None:
+    cmd = ["curl", *args]
 
     kali.prepare_execution_command(cmd, tool_name="curl", engagement_dir=tmp_path)
 

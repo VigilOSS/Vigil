@@ -4,6 +4,7 @@ import enum
 import fnmatch
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Literal, get_args
@@ -1343,19 +1344,29 @@ def list_coverage_items(
     return [dict(row) for row in rows]
 
 
+# A raw ``+`` in a query string decodes to a space, so ``...T12:00:00+02:00``
+# typed unencoded arrives as ``...T12:00:00 02:00``. A two-digit offset after a
+# full time is unambiguous, so it is read as the ``+HH:MM`` it was.
+_UPDATED_SINCE_SPACED_OFFSET = re.compile(
+    r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?) (\d{2}:?\d{2})$"
+)
+
+
 def _coverage_updated_since_bound(value: str) -> str:
     """``updated_since`` as the UTC ``YYYY-MM-DD HH:MM:SS`` the column stores.
 
     An unreadable value is refused: matching it against nothing would read as
     "nothing changed".
     """
+    text = _UPDATED_SINCE_SPACED_OFFSET.sub(r"\1+\2", value.strip())
     try:
-        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
-                f"updated_since={value!r} is not an ISO-8601 time; pass one such as "
+                f"updated_since={value!r} is not an ISO-8601 time; pass "
+                "YYYY-MM-DDTHH:MM:SS followed by Z, +HH:MM or -HH:MM, such as "
                 "2026-12-23T10:00:00Z (a time without an offset is read as UTC)"
             ),
         ) from None

@@ -1797,6 +1797,8 @@ _FRPC_CONNECTION_ERROR_MARKERS = (
     "i/o timeout",
 )
 _FRPC_LOGIN_SUCCESS_MARKER = "login to server success"
+# A proxy's refused local upstream also logs `dial tcp`; it is not a relay error.
+_FRPC_LOCAL_SERVICE_MARKER = "connect to local service"
 _FRPC_LOG_TIMESTAMP_RE = re.compile(r"^[\d/:.\- T]+")
 _FRPC_ERROR_EXCERPT_LINES = 3
 
@@ -1813,6 +1815,8 @@ def _frpc_connection_error_lines(log_text: str) -> list[str]:
         lowered = line.lower()
         if _FRPC_LOGIN_SUCCESS_MARKER in lowered:
             latest.clear()
+            continue
+        if _FRPC_LOCAL_SERVICE_MARKER in lowered:
             continue
         if any(marker in lowered for marker in _FRPC_CONNECTION_ERROR_MARKERS):
             key = _FRPC_LOG_TIMESTAMP_RE.sub("", line)

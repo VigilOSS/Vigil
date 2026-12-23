@@ -489,27 +489,52 @@ def _serialize_run_receipt(row: sqlite3.Row) -> dict[str, Any]:
     return record
 
 
-def _unhashed_artifact_detail(artifact_id: int, relative_path: str, *, present: bool) -> str:
+def _unhashed_artifact_detail(artifact: sqlite3.Row) -> str:
     """Why an artifact has no content SHA-256 to bind, and the registration that has one.
 
     The index hashes only a present regular file; a present path with no hash is
-    a registered directory (or another non-file), which has no single body.
+    a registered directory (or another non-file), which has no single body. The
+    single-file remedy carries the directory's own attribution (its producing
+    command, else its registered agent), because attribution decides whether a
+    verifier can cite the receipt and a file inside the directory inherits none.
     """
+    artifact_id = int(artifact["id"])
+    relative_path = str(artifact["relative_path"] or "")
     prefix = (
         f"artifact-backed proof receipt requires a current content SHA-256, and "
         f"artifact {artifact_id} ({relative_path}) has none: "
     )
-    if present:
+    recapture = (
+        "re-capture the observation under your verifier dispatch (kali exec, or "
+        "a file you capture and register, with `--agent-id <your dispatch "
+        "agent_id>`) and bind that output instead"
+    )
+    if not bool(artifact["present"]):
+        return prefix + f"it is missing on disk; {recapture}"
+    register = f"`vigil assess artifact register {relative_path}/<file>"
+    command_run_id = artifact["producer_command_run_id"]
+    agent_id = str(artifact["producer_agent_id"] or "").strip()
+    if command_run_id is not None:
+        attribution = (
+            f"{register} --command-run-id {int(command_run_id)}` (the directory's "
+            "producing command) and bind that artifact id. A verifier can cite the "
+            f"receipt only if command run {int(command_run_id)} ran under its own "
+            f"dispatch; otherwise {recapture}"
+        )
+    elif agent_id:
+        attribution = (
+            f"{register} --agent-id {agent_id}` (the directory's registered "
+            "producer) and bind that artifact id. A verifier can cite the receipt "
+            f"only if {agent_id!r} is its own dispatch; otherwise {recapture}"
+        )
+    else:
         return prefix + (
-            "it is a directory, which has no single body to hash. Register the one "
-            "file inside it that holds the observation with `vigil assess artifact "
-            f"register {relative_path}/<file> --agent-id <your dispatch agent_id>` "
-            "and bind that artifact id"
+            "it is a directory, which has no single body to hash, and it names no "
+            f"producer to carry to a file inside it; {recapture}"
         )
     return prefix + (
-        "it is missing on disk. Re-capture the observation, register the new file "
-        "with `vigil assess artifact register <path> --agent-id <your dispatch "
-        "agent_id>`, and bind that artifact id"
+        "it is a directory, which has no single body to hash. Register the one "
+        f"file inside it that holds the observation with {attribution}"
     )
 
 
@@ -669,9 +694,7 @@ def create_proof_receipt(
             ):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail=_unhashed_artifact_detail(
-                        int(artifact_id), artifact_path, present=bool(artifact["present"])
-                    ),
+                    detail=_unhashed_artifact_detail(artifact),
                 )
             if not str(artifact["producer_agent_id"] or "").strip() and artifact["producer_command_run_id"] is None:
                 raise HTTPException(

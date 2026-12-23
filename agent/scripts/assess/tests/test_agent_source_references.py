@@ -104,3 +104,11 @@ def test_a_hunter_on_a_stale_threat_model_is_warned(capsys):
 def test_a_current_threat_model_or_the_architect_draws_no_warning(capsys):
     assert _identity_warnings(capsys, 3) == ""
     assert _identity_warnings(capsys, None, role="code-architect") == ""
+
+
+def test_the_threat_model_warning_names_the_verb_that_reached_it(capsys):
+    _code_source_identity_lines(
+        _ThreatModelClient(None), agent_role="code-vuln-hunter", requested_repo_id=None,
+        engagement_dir="/engagements/acme", verb="agent start-swarm",
+    )
+    assert "WARN agent start-swarm: repo 1 (application) has no threat model" in capsys.readouterr().err

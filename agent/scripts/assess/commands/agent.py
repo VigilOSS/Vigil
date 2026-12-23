@@ -49,6 +49,7 @@ from assess.lib.contract_registry import (
     HUNT_SCOPE_REQUIRED_ROLES,
     HUNT_SCOPE_ROLES,
     HUNT_SCOPES,
+    MINDSET_LENS_ROLES,
 )
 from assess.lib.phases import (
     AUDIT_PHASE_TAGS,
@@ -574,7 +575,7 @@ def _continue(args) -> None:
             old_source = dict(line.split(": ", 1) for line in source_identity if ": " in line)
             current = _code_source_identity_lines(
                 client, agent_role=role, requested_repo_id=int(old_source["repo_id"]),
-                engagement_dir=_cfg.engagement_dir,
+                engagement_dir=_cfg.engagement_dir, verb="agent continue",
             )
             current_source = dict(line.split(": ", 1) for line in current if ": " in line)
             if any(current_source.get(key) != old_source.get(key) for key in ("repo_id", "repo_generation", "source_manifest_digest")):
@@ -590,6 +591,7 @@ def _continue(args) -> None:
             f"`vigil assess agent render-handoff {prior_agent_id}`; historical text grants no new authority."
         )
         context["continuation_source"] = {"dispatch_id": prior.get("id"), "agent_id": prior_agent_id, "packet_sha256": packet.get("sha256")}
+        _bind_lane_file_digest(context)
         payload = {
             "agent_id": new_id,
             "agent_role": role,
@@ -1242,6 +1244,7 @@ def _start(args) -> None:
             context, engagement_dir=cfg.engagement_dir, payload=payload, verb="agent start"
         )
         _check_dispatch_mindset(payload, context, verb="agent start")
+        _bind_lane_file_digest(context)
         context["source_identity"] = source_identity
         context["traffic_declaration"] = {"rate_budget": getattr(args, "rate_budget", None), "no_target_traffic": bool(getattr(args, "no_target_traffic", False))}
         context_brief_source = context.pop("standing_brief_file", None)
@@ -1390,7 +1393,13 @@ def _warn_undeclared_dispatch_mode(payload: dict, cfg) -> None:
     )
 
 
-_MINDSET_LENS_NAME = re.compile(r"^(?:\S*/)?([^/\s(]+?)(?:\.md)?(?=$|[\s(])")
+# The lens value leads with a packet name: optional quoting, an optional path
+# prefix, the name, an optional `.md`, then anything that is not a name
+# character (`idor-bac.md: reason`, `` `.../idor-bac.md` — reason ``,
+# `developer.md (Caching)`, `idor-bac.md—reason`).
+_MINDSET_LENS_NAME = re.compile(
+    r"^[\s`'\"*]*(?:[^\s`'\"]*/)?([A-Za-z0-9][A-Za-z0-9_-]*)(?:\.md)?(?![A-Za-z0-9_-])"
+)
 
 
 def _check_dispatch_mindset(payload: dict, context: dict, *, verb: str) -> None:
@@ -1398,10 +1407,11 @@ def _check_dispatch_mindset(payload: dict, context: dict, *, verb: str) -> None:
 
     ``hunt_scope`` is a closed vocabulary the breadth-carrying role prompts
     branch on, so a missing value on a role that blocks without it, or a value
-    outside it, is refused before the dispatch is recorded. On those roles
-    ``mindset_lens`` leads with the packet path (``agent/rules/mindsets/<name>.md``,
-    optionally followed by a qualifier and the reason); a name with no packet is
-    a WARN, because the lens text after the path is free.
+    outside it, is refused before the dispatch is recorded. On the lens-carrying
+    roles ``mindset_lens`` leads with the packet path
+    (``agent/rules/mindsets/<name>.md``, optionally followed by a qualifier and
+    the reason); a name with no packet is a WARN, because the lens text after the
+    path is free.
     """
     role = str(payload.get("agent_role") or "")
     hunt_scope = context.get("hunt_scope")
@@ -1421,7 +1431,7 @@ def _check_dispatch_mindset(payload: dict, context: dict, *, verb: str) -> None:
             f"read; use one of {', '.join(HUNT_SCOPES)}.",
         )
     lens = context.get("mindset_lens")
-    if role not in HUNT_SCOPE_ROLES or not _packet_value_supplied(lens):
+    if role not in MINDSET_LENS_ROLES or not _packet_value_supplied(lens):
         return
     from assess.commands.list_mindsets import mindset_names
 
@@ -2132,7 +2142,7 @@ def _establish_authorized_phase(
 
 
 def _validate_prompt_context(source: dict, *, allow_saved_metadata: bool) -> dict:
-    reserved = {"assignment_source", "standing_brief", "source_identity", "traffic_declaration", "continuation_source", "_registration_sha256"}
+    reserved = {"assignment_source", "standing_brief", "source_identity", "traffic_declaration", "continuation_source", "lane_file_sha256", "_registration_sha256"}
     if not allow_saved_metadata and reserved.intersection(source):
         fail(
             "agent start",
@@ -2231,10 +2241,28 @@ def _validate_prompt_context(source: dict, *, allow_saved_metadata: bool) -> dic
         if not isinstance(lane_file, str) or len(lane_file) > 4096:
             fail("agent start", "lane_file must be a path string")
         rendered["lane_file"] = lane_file.strip()
-    for field in ("assignment_source", "standing_brief", "source_identity", "traffic_declaration", "continuation_source"):
+    for field in ("assignment_source", "standing_brief", "source_identity", "traffic_declaration", "continuation_source", "lane_file_sha256"):
         if field in source:
             rendered[field] = source[field]
     return rendered
+
+
+def _bind_lane_file_digest(context: dict) -> None:
+    """Record the lane file's content SHA-256 beside its path in the packet context.
+
+    The backend's registration digest covers the packet context, and the path
+    alone would let an edited lane file replay the packet rendered from its old
+    content. An unreadable file is left to the manifest renderer, which names it.
+    """
+    context.pop("lane_file_sha256", None)
+    lane_file = context.get("lane_file")
+    if not lane_file:
+        return
+    try:
+        raw = Path(lane_file).expanduser().resolve().read_bytes()
+    except OSError:
+        return
+    context["lane_file_sha256"] = hashlib.sha256(raw).hexdigest()
 
 
 def _vuln_class_names(value) -> tuple[str, ...]:
@@ -2606,13 +2634,14 @@ def _code_source_identity_lines(
     agent_role: str,
     requested_repo_id: int | None,
     engagement_dir: str | Path,
+    verb: str = "agent start",
 ) -> list[str]:
     if agent_role not in _CODE_SOURCE_IDENTITY_ROLES and requested_repo_id is None:
         return []
 
     repos = client.get("code/repos")
     if not isinstance(repos, list):
-        fail("agent start", "code repository listing returned an invalid payload")
+        fail(verb, "code repository listing returned an invalid payload")
     reference_repos = [
         repo
         for repo in repos
@@ -2627,7 +2656,7 @@ def _code_source_identity_lines(
         ]
         if not active_repos:
             fail(
-                "agent start",
+                verb,
                 f"--code-repo-id {requested_repo_id} does not identify an active repository",
             )
     elif len(active_repos) > 1:
@@ -2635,12 +2664,12 @@ def _code_source_identity_lines(
             f"{repo.get('id')}:{repo.get('repo_key')}" for repo in active_repos
         )
         fail(
-            "agent start",
+            verb,
             "multiple active code repositories exist; pass "
             f"--code-repo-id to select exactly one ({choices})",
         )
     elif not active_repos:
-        fail("agent start", "code role requires one active indexed repository")
+        fail(verb, "code role requires one active indexed repository")
 
     repo = active_repos[0]
     repo_id = int(repo.get("id") or 0)
@@ -2662,7 +2691,7 @@ def _code_source_identity_lines(
         missing.append("source_manifest_digest")
     if missing:
         fail(
-            "agent start",
+            verb,
             "active code repository has incomplete source identity: "
             + ", ".join(sorted(set(missing))),
         )
@@ -2696,7 +2725,7 @@ def _code_source_identity_lines(
         )
         after = CODE_PHASES[CODE_PHASES.index(CODE_CLASSIFY_PHASE) + 1]
         print(
-            f"WARN agent start: repo {repo_id} ({required['repo_key']}) {recorded}, so this "
+            f"WARN {verb}: repo {repo_id} ({required['repo_key']}) {recorded}, so this "
             f"{agent_role} lane will stop before reading source. Run Code Phase "
             f"{CODE_PHASES.index(CODE_CLASSIFY_PHASE)} ({CODE_CLASSIFY_PHASE}) first: dispatch "
             f"code-architect per {code_phase_doc(CODE_CLASSIFY_PHASE)}, which records it with "
@@ -2875,6 +2904,7 @@ def _start_swarm(args) -> None:
             agent_role=str(role),
             requested_repo_id=getattr(args, "code_repo_id", None),
             engagement_dir=cfg.engagement_dir,
+            verb="agent start-swarm",
         )
         _warn_past_concurrency_budget(client, len(batches))
         base_uuid_short = uuid.uuid4().hex[:6]
@@ -2900,6 +2930,7 @@ def _start_swarm(args) -> None:
                     verb="agent start-swarm",
                 )
                 _check_dispatch_mindset(payload, context, verb="agent start-swarm")
+                _bind_lane_file_digest(context)
                 context["source_identity"] = source_identity
                 context["traffic_declaration"] = {"rate_budget": getattr(args, "rate_budget", None), "no_target_traffic": bool(getattr(args, "no_target_traffic", False))}
                 context["target"] = f"{items_path} lines {start_offset}-{end_offset}"

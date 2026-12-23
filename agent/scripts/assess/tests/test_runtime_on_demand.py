@@ -240,3 +240,51 @@ def test_docker_probes_share_the_cli_timeout_resolver(monkeypatch):
 
     assert default is not None and default > 5
     assert seen == [default, default, None]
+
+
+@pytest.mark.parametrize("slow_call", ["inspect", "ps-after-start"])
+def test_slow_docker_in_the_managed_readiness_path_reports_the_timeout(
+    tmp_path, monkeypatch, slow_call
+):
+    """A probe that outran the bound leaves the container state unknown; it is
+    neither a reason to restart the runtime nor a runtime that never came up."""
+    from vigil_cli import runtime
+
+    starts: list = []
+    ps_calls = {"n": 0}
+    monkeypatch.setenv("VIGIL_INSTALL_DIR", str(tmp_path))
+    monkeypatch.setenv("VIGIL_RUNTIME_CONTAINER", "vigil")
+    monkeypatch.setenv("VIGIL_DOCKER_TIMEOUT", "42")
+    monkeypatch.setattr(runtime, "start_runtime", lambda options, **kwargs: starts.append(kwargs))
+    kali_runtime_exec._validated_managed_runtimes.clear()
+
+    def run(argv, **kwargs):
+        if argv[1] == "inspect" and slow_call == "inspect":
+            raise kali_runtime_exec.subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+        if argv[1] == "ps":
+            ps_calls["n"] += 1
+            if slow_call == "ps-after-start" and ps_calls["n"] > 1:
+                raise kali_runtime_exec.subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+            running = slow_call == "inspect"
+            return SimpleNamespace(returncode=0, stdout="vigil\n" if running else "", stderr="")
+        return SimpleNamespace(returncode=0, stdout="abc123\n", stderr="")
+
+    monkeypatch.setattr(kali_runtime_exec.subprocess, "run", run)
+    with pytest.raises(AssessError) as error:
+        kali_runtime_exec._check_container_running("vigil")
+
+    message = str(error.value)
+    assert "Docker did not answer within 42s" in message
+    assert "did not become ready" not in message
+    if slow_call == "inspect":
+        assert starts == []  # a slow inspect is not a reason to restart the runtime
+
+
+def test_liveness_probe_timeout_is_not_reported_as_a_stopped_container(monkeypatch):
+    def slow(argv, **kwargs):
+        raise kali_runtime_exec.subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+
+    monkeypatch.setenv("VIGIL_DOCKER_TIMEOUT", "42")
+    monkeypatch.setattr(kali_runtime_exec.subprocess, "run", slow)
+    with pytest.raises(AssessError, match="Docker did not answer within 42s"):
+        kali_runtime_exec._container_running("vigil")

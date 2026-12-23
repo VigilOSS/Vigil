@@ -226,7 +226,7 @@ grid — exactly like every other input class.
 `header_schema` from the same in-hand headers is a separate, narrower write than either of those.
 
 **The machinery on the far side is fed across the full ingest breadth.** The coverage generator's
-`header → header-review` candidate (gated on headers being present) and the depth ledger's
+`header:<name> → identity-header-review` candidate (one per security-relevant header name present) and the depth ledger's
 `header_schema_json` presence trigger for the CORS (`client-side`) and proxy/CDN (`protocol`) families
 fire across the full ingest breadth, not only the spec/candidate slice. Both families are
 `BLOCK_WARN` (§4/§5), so this widens *advisory* coverage completeness — it does **not**, by itself,

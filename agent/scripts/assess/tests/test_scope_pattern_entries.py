@@ -71,7 +71,7 @@ def test_an_in_scope_pattern_matches_like_the_same_carve_out() -> None:
     [
         ("*test*.example.com", "*test*.example.com"),
         ("*TEST**.Example.COM.", "*test*.example.com"),
-        ("api-*.example.co.uk", "api-*.example.co.uk"),
+        ("api-*.acme.example", "api-*.acme.example"),
         ("*.*.example.com", "*.*.example.com"),
         ("api.*.example.com", "api.*.example.com"),
         ("foo*bar.example.com", "foo*bar.example.com"),

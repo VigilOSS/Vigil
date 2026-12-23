@@ -280,9 +280,10 @@ def status_line(
     elif expires_at:
         stale_repr = "true" if _is_stale(str(expires_at)) else "false"
         if stale_repr == "true":
+            expired_name = resolved_name or str(material.get("identity_name") or DEFAULT_IDENTITY)
             note = (
                 f"identity expired at {expires_at}; log in again and re-run "
-                f"`vigil auth import {_key(engagement_dir)} --source <file>`"
+                f"`vigil auth import {_key(engagement_dir)} --source <file> --identity {expired_name}`"
             )
     else:
         stale_repr = "unknown"
@@ -312,7 +313,7 @@ def _no_material_note(engagement_dir: Path, identity: str | None) -> str:
     return (
         f"no usable active identity among {count} stored (probe-proven dead or not "
         "enabled for requests); inspect them with `vigil assess auth list --include-dead`, "
-        f"activate one with `vigil auth set-active`, or run {import_hint}"
+        f"activate one with `vigil auth set-active {_key(engagement_dir)} --identity <name>`, or run {import_hint}"
     )
 
 

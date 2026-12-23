@@ -603,6 +603,45 @@ def test_target_host_filter_matches_one_host_of_a_list_mode_crawl(client, isolat
     assert listed("example.com") == {ids["apex"]}
 
 
+@pytest.mark.parametrize(
+    ("query", "reason"),
+    [("portal.example.com", "token:portal.example.com:target_host"),
+     ("dashboard", "token:dashboard:stdout_preview")],
+    ids=["target-host", "stdout-preview"],
+)
+def test_show_matches_names_every_searched_field_that_matched(
+    client, isolate_settings, query, reason
+):
+    """A run found through a searched column says which one, even when the
+    list hides its output."""
+    _write_engagement(isolate_settings["engagements_dir"])
+    created = _post(client, _base_payload(
+        command="httpx -l scans/hosts.txt", argv=["httpx", "-l", "scans/hosts.txt"],
+        tool_name="httpx", target_host="api.example.com,portal.example.com",
+        stdout="https://portal.example.com [200] [Acme dashboard]\n",
+    ))
+    assert created.status_code == 201, created.text
+
+    response = client.get(
+        f"/engagements/{ENGAGEMENT_KEY}/assessment/command-runs",
+        params={"q": query, "show_matches": "true"},
+    )
+    assert response.status_code == 200, response.text
+    rows = {row["id"]: row for row in response.json()}
+    assert reason in rows[created.json()["id"]]["matches"]
+
+
+def test_show_matches_reads_every_column_the_search_indexes() -> None:
+    from app.services.state_manager import command_run_queries
+
+    indexed = [
+        column.strip()
+        for column in db_module._COMMAND_RUN_FTS.row_columns.strip().strip("()").split(",")
+    ]
+    assert indexed[0] == "rowid"
+    assert set(command_run_queries._COMMAND_RUN_SEARCHED_FIELDS) == set(indexed[1:])
+
+
 def test_list_command_runs_distant_returns_nonmatching_scope_candidates(
     client, isolate_settings
 ):

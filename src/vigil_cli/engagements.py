@@ -42,6 +42,8 @@ from .paths import (
 from .scope_entries import (
     ScopeEntryError,
     canonicalize_scope_entry,
+    classify_scope_entry,
+    host_path_parts,
     scope_entry_problem,
     unsupported_entry_notice,
 )
@@ -122,14 +124,15 @@ def resolve_required_headers(
     return resolved
 
 
-def resolve_out_of_scope(values: list[str] | None) -> list[str]:
+def resolve_out_of_scope(values: list[str] | None, *, key: str | None = None) -> list[str]:
     """Canonicalize repeatable `--out-of-scope` entries into the `out_of_scope`
     denylist written to scope.json (deduped, order-preserving).
 
     Entry syntax is the `hosts` syntax (host, `*.wildcard`, `*test*.example.com`
     pattern, CIDR, URL), validated by the same canonical parser every scope
     consumer matches with, so a carve-out is either enforced everywhere or
-    refused here naming the accepted shapes.
+    refused here naming the accepted shapes. ``key`` names the engagement for
+    `add-oos`; without it the refusal names the `--out-of-scope` flag.
     """
     result: list[str] = []
     seen: set[str] = set()
@@ -144,11 +147,51 @@ def resolve_out_of_scope(values: list[str] | None) -> list[str]:
             entry = canonicalize_scope_entry(raw)
         except ScopeEntryError as exc:
             raise SystemExit(
-                f"--out-of-scope '{raw}' is not a carve-out any scope consumer can match: {exc}."
+                f"--out-of-scope '{raw}' is not a carve-out any scope consumer can match: "
+                f"{exc}.{_out_of_scope_path_remedy(raw, key)}"
             ) from exc
         if entry not in seen:
             seen.add(entry)
             result.append(entry)
+    return result
+
+
+def _out_of_scope_path_remedy(raw: str, key: str | None) -> str:
+    """For a `host/path` carve-out, the two fixes that do exist; else ""."""
+    parts = host_path_parts(raw)
+    if parts is None:
+        return ""
+    host, path = parts
+    command = f"vigil engagement add-oos {key} '{host}'" if key else f"--out-of-scope '{host}'"
+    return (
+        f" To carve out '{host}' as a whole, pass `{command}`. To keep agents off only "
+        f"'{path}', list it in scope.json `off_limits_paths` (rules-of-engagement "
+        "guidance Vigil shows but does not enforce)."
+    )
+
+
+def resolve_hosts(values: list[str], *, source: str) -> list[str]:
+    """Canonicalize authorization roots (deduped, order-preserving), as add-host does.
+
+    ``source`` names the flag or verb in the refusal.
+    """
+    result: list[str] = []
+    for raw in values:
+        if not raw.strip():
+            continue
+        try:
+            canonical = canonicalize_scope_entry(raw)
+        except ScopeEntryError as exc:
+            parts = host_path_parts(raw)
+            remedy = ""
+            if parts is not None:
+                remedy = f" Pass '{parts[0]}'"
+                if "*" not in parts[0]:
+                    remedy += f", or the URL 'https://{raw.strip()}' (matched as the whole host)"
+                remedy += "."
+            raise SystemExit(f"{source}: invalid host entry {raw!r}: {exc}.{remedy}") from exc
+        if canonical not in result:
+            result.append(canonical)
     return result
 
 
@@ -321,6 +364,24 @@ def remediation_repository(raw: str, *, install_root: Path | None = None) -> Pat
     return repository
 
 
+def _seed_host(entry: str) -> str:
+    """The target a web engagement created from ``--hosts`` alone starts on.
+
+    A host, URL or wildcard apex names one; a pattern or CIDR does not (a
+    pattern's literal suffix is not itself in scope), so those need --target.
+    """
+    classified = classify_scope_entry(entry)
+    kind = classified["entry_kind"] if classified else ""
+    if kind == "wildcard":
+        return entry.removeprefix("*.")
+    if kind in {"pattern", "cidr"}:
+        raise SystemExit(
+            f"--hosts starts with the {kind} '{entry}', which names no single host to start "
+            "the engagement on; pass --target <url> with a host it covers."
+        )
+    return entry
+
+
 def plan_engagement(options: CreateEngagementOptions, *, now: datetime | None = None) -> EngagementPlan:
     """Validate options and derive the scope/manifest/report inputs.
 
@@ -377,11 +438,11 @@ def plan_engagement(options: CreateEngagementOptions, *, now: datetime | None = 
 
     target_normalized = ""
     hostname = ""
-    hosts = list(options.hosts)
+    hosts = resolve_hosts(list(options.hosts), source="--hosts")
     if options.engagement_type == "web":
         if not options.target and not hosts:
             raise SystemExit("web engagements require --target or --hosts")
-        target_normalized = normalize_target(options.target or hosts[0].removeprefix("*."))
+        target_normalized = normalize_target(options.target or _seed_host(hosts[0]))
         hostname = hostname_for(target_normalized)
         if not hosts:
             hosts = [hostname]
@@ -1096,7 +1157,7 @@ def _warn_unsupported_scope_entries(key: str, scope: dict[str, Any]) -> None:
 
 def add_out_of_scope(install_root: Path, key: str, entries: list[str]) -> list[str]:
     """Add out-of-scope carve-out entries to an existing engagement (deduped)."""
-    new_entries = resolve_out_of_scope(entries)
+    new_entries = resolve_out_of_scope(entries, key=key)
     if not new_entries:
         raise SystemExit("no valid --out-of-scope entries given.")
     def update(scope: dict[str, Any]) -> None:
@@ -1555,14 +1616,7 @@ def add_engagement_hosts(
     entries: list[str],
 ) -> list[str]:
     """Append normalized authorization roots to canonical ``scope.json``."""
-    added: list[str] = []
-    for raw in entries:
-        try:
-            canonical = canonicalize_scope_entry(raw)
-        except ScopeEntryError as exc:
-            raise SystemExit(f"invalid host entry {raw!r}: {exc}") from exc
-        if canonical not in added:
-            added.append(canonical)
+    added = resolve_hosts(entries, source="add-host")
     if not added:
         raise SystemExit("no valid host entries given.")
 

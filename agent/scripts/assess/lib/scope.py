@@ -574,6 +574,7 @@ def load_scope(engagement_dir: str, *, persist_migration: bool = True) -> dict[s
             scope, changed = normalize_scope_payload(scope)
             if changed:
                 _write_scope_file(scope_path, scope)
+    _name_unsupported_entries(scope, Path(engagement_dir).resolve().name)
     return scope
 
 
@@ -637,12 +638,41 @@ def record_discovered_hosts(engagement_dir: str, candidates: list[str]) -> None:
     mutate_scope(engagement_dir, merge)
 
 
+def _warn_unsupported_entry(list_name: str, item: str, engagement_key: str | None) -> None:
+    """Name on stderr, once per process, a stored entry no scope consumer can match.
+
+    The notice names the engagement when the caller knows it (``load_scope``);
+    a bare scope dict leaves the ``<key>`` placeholder for the operator to fill.
+    """
+    entry = item.strip()
+    generic = f"unsupported {list_name}: {entry}"
+    keyed = f"{generic} @ {engagement_key}" if engagement_key else generic
+    if keyed in _warned_scope_keys or (engagement_key is None and generic in _warned_scope_keys):
+        return
+    _warned_scope_keys.update({keyed, generic})
+    notice = _canonical_unsupported_entry_notice(
+        list_name, entry, scope_entry_problem(entry) or "unsupported"
+    )
+    if engagement_key:
+        notice = notice.replace("<key>", engagement_key)
+    print(notice, file=sys.stderr)
+
+
+def _name_unsupported_entries(scope: dict[str, Any], engagement_key: str) -> None:
+    for list_name in ("hosts", "out_of_scope"):
+        values = scope.get(list_name)
+        for item in values if isinstance(values, list) else []:
+            if isinstance(item, str) and item.strip() and classify_scope_entry(item) is None:
+                _warn_unsupported_entry(list_name, item, engagement_key)
+
+
 def _classified_entries(list_name: str, raw_hosts: list[Any]) -> list[dict[str, str]]:
     """Classify one scope.json list, naming on stderr each entry no shape accepts.
 
     An unsupported entry matches nothing in any consumer, so it is reported
     (once per process) rather than dropped unseen: on the deny side that means
-    hosts it was meant to carve out read as in scope.
+    hosts it was meant to carve out read as in scope. ``load_scope`` already
+    named it with the engagement key when the scope came from disk.
     """
     entries: list[dict[str, str]] = []
     for item in raw_hosts:
@@ -652,15 +682,7 @@ def _classified_entries(list_name: str, raw_hosts: list[Any]) -> list[dict[str, 
         if entry is not None:
             entries.append(entry)
             continue
-        key = f"unsupported {list_name}: {item.strip()}"
-        if key not in _warned_scope_keys:
-            _warned_scope_keys.add(key)
-            print(
-                _canonical_unsupported_entry_notice(
-                    list_name, item.strip(), scope_entry_problem(item) or "unsupported"
-                ),
-                file=sys.stderr,
-            )
+        _warn_unsupported_entry(list_name, item, None)
     return entries
 
 
@@ -906,7 +928,9 @@ def _host_from_bracketed_authority(raw: str) -> str:
 
 
 def _validated_host(raw: str, *, allow_single_label: bool = False) -> str:
-    return _canonical_normalize_host(raw, allow_single_label=allow_single_label)
+    # A host read for matching may carry `_` (vigil_cli.scope_entries), so the
+    # oracle parses every host that host_admitted and the crawl fence admit.
+    return _canonical_normalize_host_for_match(raw, allow_single_label=allow_single_label)
 
 
 def _ip_literal(host: str) -> str:

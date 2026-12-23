@@ -134,6 +134,44 @@ def test_plan_omits_keys_when_unused():
     assert "out_of_scope" not in plan.scope
 
 
+@pytest.mark.parametrize("raw", ["staging*", "*", "example.com/admin", "*.example*.com"])
+def test_plan_refuses_a_host_no_scope_consumer_can_match(raw):
+    with pytest.raises(SystemExit) as exc:
+        plan_engagement(_web_opts(hosts=["app.target.example", raw]))
+    message = str(exc.value)
+    assert repr(raw) in message
+    assert ACCEPTED_SCOPE_SHAPES in message
+
+
+def test_plan_stores_hosts_in_their_canonical_form():
+    plan = plan_engagement(_web_opts(hosts=["APP.Target.Example.", "**.target.example", "*API*.target.example"]))
+    assert plan.scope["hosts"] == ["app.target.example", "*.target.example", "*api*.target.example"]
+
+
+@pytest.mark.parametrize("first", ["*api*.target.example", "10.0.0.0/24"])
+def test_plan_needs_a_target_when_the_first_host_names_no_single_host(first):
+    with pytest.raises(SystemExit) as exc:
+        plan_engagement(_web_opts(target=None, hosts=[first, "app.target.example"]))
+    assert "--target" in str(exc.value) and first in str(exc.value)
+
+    plan = plan_engagement(_web_opts(target="https://api.target.example", hosts=[first]))
+    assert plan.scope["hostname"] == "api.target.example"
+    assert plan.scope["hosts"] == [first]
+
+
+def test_plan_seeds_the_target_from_a_wildcard_apex():
+    plan = plan_engagement(_web_opts(target=None, hosts=["*.target.example"]))
+    assert plan.manifest["target"] == "https://target.example"
+
+
+def test_a_path_carve_out_is_refused_pointing_at_the_host_and_off_limits_paths():
+    with pytest.raises(SystemExit) as exc:
+        resolve_out_of_scope(["example.com/admin"])
+    message = str(exc.value)
+    assert "'example.com'" in message
+    assert "off_limits_paths" in message and "'/admin'" in message
+
+
 def test_plan_rejects_headers_on_code_engagement():
     opts = CreateEngagementOptions(
         install_root=Path("/tmp"),

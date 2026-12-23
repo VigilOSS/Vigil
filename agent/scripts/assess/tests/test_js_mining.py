@@ -343,7 +343,7 @@ def test_each_extractor_reports_its_own_endpoint_counts(monkeypatch, tmp_path):
         body_text=_REGEX_BODY,
         jsluice_lines=['{"url":"https://example.com/api/v2/shared"}',
                        '{"url":"https://example.com/api/v2/jsluice-only"}',
-                       '{"url":"https://cdn.othercorp.com/dropped"}'],
+                       '{"url":"https://cdn.other.example/dropped"}'],
         th_lines=[],
     )
     jsluice, regex = summary["extractors"]["jsluice"], summary["extractors"]["regex"]

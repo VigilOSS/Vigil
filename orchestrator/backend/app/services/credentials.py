@@ -16,7 +16,7 @@ import hashlib
 import json
 import re
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 from .. import db
@@ -58,6 +58,9 @@ _NON_BEARER_VALUES = frozenset({"bearer", "basic"})
 
 # Fields stored in typed columns or used as control flags — everything else in
 # an upsert payload is preserved verbatim in raw_json.
+# Set in the stored extras when ``expires_at`` was derived from the material.
+_EXPIRY_DERIVED_KEY = "expires_at_derived"
+
 _MODELED_KEYS = frozenset(
     {
         "identity_name", "mode", "state", "use_for_requests", "auth_context",
@@ -324,7 +327,8 @@ def upsert_material(
     (see :func:`_cookie_list_material`). An explicit ``expires_at`` is stored as
     given; without one it is derived from the material itself — the cookie
     list's expiry and the replayed bearer JWT's ``exp`` — so staleness is known
-    whenever the material states it (:func:`_derived_expires_at`).
+    whenever the material states it (:func:`_derived_expires_at`). A derived
+    value restated unchanged on a later write is derived again.
     """
     existing = db.get_credential(engagement_id, identity_name) or {}
     raw_cookies = material.get("cookies")
@@ -334,19 +338,35 @@ def upsert_material(
     host_cookies = list(host_cookies) if isinstance(host_cookies, list) else []
     cookie_expiry: datetime | None = None
     if isinstance(raw_cookies, list):
-        cookies, imported_buckets, cookie_expiry = _cookie_list_material(raw_cookies)
+        cookies, imported_buckets, cookie_expiry = _cookie_list_material(
+            raw_cookies, in_scope=_scope_admits(engagement_id)
+        )
         host_cookies = _merge_host_buckets(host_cookies, imported_buckets)
     else:
         cookies = _as_dict(raw_cookies)
-    expires_at = material.get("expires_at") or _derived_expires_at(
-        cookie_expiry, _replayed_bearer_expiry(material)
+    # A derived expiry is marked so a read-modify-write (`vigil auth edit`, a
+    # re-imported export) that restates it unchanged re-derives from the new
+    # material instead of freezing the old token's expiry as if explicit.
+    stated = material.get("expires_at")
+    restated_derived = (
+        bool(stated)
+        and existing.get(_EXPIRY_DERIVED_KEY) is True
+        and stated == existing.get("expires_at")
     )
+    if stated and not restated_derived:
+        expires_at, derived = stated, False
+    else:
+        expires_at = _derived_expires_at(cookie_expiry, _replayed_bearer_expiry(material))
+        derived = expires_at is not None
     has_material = bool(cookies or headers or tokens)
     mode = str(material.get("mode") or "manual")
     state = str(material.get("state") or ("available" if has_material else "missing"))
     # raw_json preserves ONLY fields we don't model as typed columns, so weird
     # session shapes survive without re-surfacing control flags on read.
     extras = {k: v for k, v in material.items() if k not in _MODELED_KEYS}
+    extras.pop(_EXPIRY_DERIVED_KEY, None)
+    if derived:
+        extras[_EXPIRY_DERIVED_KEY] = True
     return db.upsert_credential(
         engagement_id,
         identity_name,
@@ -376,8 +396,23 @@ def upsert_material(
 _COOKIE_EXPIRY_KEYS = ("expires", "expirationDate")
 
 
+def _scope_admits(engagement_id: int) -> Callable[[str], bool] | None:
+    """The engagement's coverage scope admission for a host, or None without a scope."""
+    from .scope_admission import coverage_admitted_host
+    from .state_manager.coverage import _engagement_scope_admission
+
+    engagement = db.get_engagement_by_id(engagement_id)
+    admission = _engagement_scope_admission(engagement) if engagement is not None else None
+    if admission is None:
+        return None
+    allow, deny = admission
+    return lambda host: coverage_admitted_host(host, allow, deny)
+
+
 def _cookie_list_material(
     entries: list[Any],
+    *,
+    in_scope: Callable[[str], bool] | None = None,
 ) -> tuple[dict[str, str], list[dict[str, Any]], datetime | None]:
     """Convert a browser-exported cookie list into store material.
 
@@ -387,7 +422,10 @@ def _cookie_list_material(
     display union; a list with any domain-less cookie keeps the flat view only,
     because replay ignores the flat view wherever host buckets exist.
 
-    The expiry is read from the cookies that carry the session. When any cookie
+    The expiry is read from the cookies that carry the session: those whose
+    ``domain`` the engagement scope admits (``in_scope``), or every cookie when
+    none is in scope, so an identity provider's jar in the same export does not
+    decide the app session's expiry. When any of those cookies
     is named like a session anchor (:data:`_SESSION_HINT_COOKIE_NAMES`), it is the
     earliest expiry among those anchors: the session ends with the first. With
     no anchor it is the latest expiry of all cookies, and none if any cookie is
@@ -406,12 +444,19 @@ def _cookie_list_material(
         if scoped:
             host = str(entry["domain"]).strip().lstrip(".").rstrip(".").lower()
             buckets.setdefault(host, {})[name] = value
-    anchors = [entry for entry in cookies if _is_session_hint_cookie(str(entry["name"]))]
+    basis = [
+        entry
+        for entry in cookies
+        if in_scope is not None
+        and (domain := str(entry.get("domain") or "").strip().lstrip(".").rstrip(".").lower())
+        and in_scope(domain)
+    ] or cookies
+    anchors = [entry for entry in basis if _is_session_hint_cookie(str(entry["name"]))]
     if anchors:
         known = [expiry for entry in anchors if (expiry := _cookie_expiry(entry)) is not None]
         expiry = min(known) if known else None
     else:
-        expiries = [_cookie_expiry(entry) for entry in cookies]
+        expiries = [_cookie_expiry(entry) for entry in basis]
         bounded = [item for item in expiries if item is not None]
         expiry = max(bounded) if bounded and len(bounded) == len(expiries) else None
     return flat, [{"host": host, "cookies": jar} for host, jar in buckets.items()], expiry

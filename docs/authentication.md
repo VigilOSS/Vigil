@@ -35,9 +35,11 @@ A browser export imports as-is: a Playwright `storageState` file
 (`{"cookies": [...], "origins": [...]}`) or a bare JSON array of cookie records
 (`context.cookies()`, a cookie-extension `cookies.json`). Each cookie lands in the
 host bucket for its `domain`, `origins` is kept verbatim, and the identity's
-`expires_at` comes from the cookies: the earliest expiry among session-named
-cookies (`sid`, `sessionid`, `JSESSIONID`, ...), otherwise the moment every cookie
-has expired. The import warns when the identity it stored is already expired.
+`expires_at` comes from the cookies for in-scope domains (all cookies when none is
+in scope): the earliest expiry among session-named cookies (`sid`, `sessionid`,
+`JSESSIONID`, ...), otherwise the moment every cookie has expired. An edit that keeps
+a derived `expires_at` unchanged derives it again from the edited material. The
+import warns when the identity it stored is already expired.
 
 **3. Edit in place.** `vigil auth edit <key>` fetches the current identity, opens
 it in `$EDITOR`, and saves it back.

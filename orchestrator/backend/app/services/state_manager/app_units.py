@@ -695,10 +695,7 @@ def score_application_units(engagement_id: int) -> dict[str, Any]:
         if vid is not None and st is not None:
             status_by_variant.setdefault(int(vid), []).append(int(st))
 
-    _GENERIC_FAMILIES = {
-        "endpoint-review", "parameter-review", "session-review",
-        "header-review", "service-validation",
-    }
+    from .depth_ledger import _GENERIC_FAMILIES  # depth_ledger imports this module
     classes_by_variant: dict[int, set[str]] = {}
     for ci in coverage:
         vid = ci.get("request_variant_id")

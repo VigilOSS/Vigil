@@ -382,7 +382,7 @@ def test_a_generic_coverage_family_warns_with_the_closing_flow(tmp_path, monkeyp
     )
     record_probe.run(args)
     err = capsys.readouterr().err
-    assert "WARN" in err and "generic coverage obligation" in err
+    assert "WARN" in err and "generic coverage family" in err
     assert "--coverage-item-id" in err
     assert "vigil assess resolve coverage-item <id> --status covered" in err
     assert fake.posts[0][1]["attack_family"] == "parameter-review"

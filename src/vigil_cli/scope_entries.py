@@ -7,8 +7,14 @@ network (``cidr``), an http(s) URL matched at host granularity (``url``), or a
 labels (``*test*.example.com``, ``api-*.example.com``). In a pattern each ``*``
 matches any run of hostname characters, dots included, so ``*test*.example.com``
 covers ``foo-test-bar.example.com`` and ``qa.test.example.com`` alike; the
-literal suffix after the last ``*`` is never matched by a ``*``. Allow and deny
-lists read every kind the same way.
+literal suffix after the last ``*`` is never matched by a ``*``. A run of ``*``
+reads as one ``*``, so ``**.example.com`` is the wildcard ``*.example.com``.
+Allow and deny lists read every kind the same way.
+
+Authored entries hold LDH labels only. A host being matched may also carry
+``_`` in a label (DNS names such as ``_dmarc.example.com`` or
+``foo_bar.example.com``), so a wildcard or pattern root covers such a host and
+a carve-out denies it: :func:`normalize_host_for_match` is that reading.
 """
 from __future__ import annotations
 
@@ -19,6 +25,7 @@ import sys
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 _DNS_LABEL_RE = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$", re.IGNORECASE)
+_MATCH_LABEL_RE = re.compile(r"^(?!-)[a-z0-9_-]{1,63}(?<!-)$", re.IGNORECASE)
 _warned_scope_keys: set[str] = set()
 
 ACCEPTED_SCOPE_SHAPES = (
@@ -69,7 +76,7 @@ def to_a_label(value: str) -> str:
         return ""
 
 
-def normalize_host(value: str, *, allow_single_label: bool = True) -> str:
+def _normalized_host(value: str, label_re: re.Pattern[str], allow_single_label: bool) -> str:
     literal = ip_literal(value)
     if literal:
         return literal
@@ -77,13 +84,27 @@ def normalize_host(value: str, *, allow_single_label: bool = True) -> str:
     if not host or len(host) > 253:
         return ""
     labels = host.split(".")
-    if any(not is_dns_label(label) for label in labels):
+    if any(not label_re.fullmatch(label) for label in labels):
         return ""
     if len(labels) == 4 and all(label.isdigit() for label in labels):
         return ""
     if len(labels) == 1 and not allow_single_label:
         return ""
     return host
+
+
+def normalize_host(value: str, *, allow_single_label: bool = True) -> str:
+    """The canonical form of an authored host (LDH labels), or ""."""
+    return _normalized_host(value, _DNS_LABEL_RE, allow_single_label)
+
+
+def normalize_host_for_match(value: str, *, allow_single_label: bool = True) -> str:
+    """The canonical form of a host being matched against scope, or "".
+
+    The same as :func:`normalize_host` except that a label may also hold ``_``,
+    which DNS names carry and the crawl fence's host regexes admit.
+    """
+    return _normalized_host(value, _MATCH_LABEL_RE, allow_single_label)
 
 
 def _authority_host(value: str) -> tuple[str, int | None]:
@@ -172,6 +193,7 @@ def _parse_scope_entry(raw: str) -> tuple[str, str, str, bool]:
     stripped = raw.strip()
     if not stripped or any(character.isspace() for character in stripped):
         raise ScopeEntryError("scope entries must be one non-empty token")
+    stripped = re.sub(r"\*+", "*", stripped)
 
     if stripped.startswith("*.") and stripped.count("*") == 1 and "/" not in stripped:
         host = normalize_host(stripped[2:], allow_single_label=False)
@@ -200,6 +222,8 @@ def _parse_scope_entry(raw: str) -> tuple[str, str, str, bool]:
     if "/" in stripped:
         network = parse_cidr(stripped)
         if network is None:
+            if host_path_parts(stripped) is not None:
+                raise ScopeEntryError("a host with a path is not a scope shape: scope is matched per host")
             raise ScopeEntryError("slash-bearing scope entry is not a valid CIDR")
         return str(network), "cidr", str(network), False
 
@@ -208,6 +232,23 @@ def _parse_scope_entry(raw: str) -> tuple[str, str, str, bool]:
         return literal, "bare_host", literal, False
     host, _port = _authority_host(stripped)
     return host, "bare_host", host, False
+
+
+def host_path_parts(raw: str) -> tuple[str, str] | None:
+    """``(host entry, path)`` for a ``host/path`` token such as ``example.com/admin``.
+
+    The host part is a canonical host or wildcard entry; None when ``raw`` is
+    any other shape (a URL, a CIDR, a bare path).
+    """
+    stripped = raw.strip()
+    if "://" in stripped or "/" not in stripped or parse_cidr(stripped) is not None:
+        return None
+    host, _, rest = stripped.partition("/")
+    try:
+        entry, kind, _host, _warning = _parse_scope_entry(host)
+    except ScopeEntryError:
+        return None
+    return (entry, "/" + rest) if kind in {"bare_host", "wildcard"} else None
 
 
 def canonicalize_scope_entry(raw: str) -> str:
@@ -262,6 +303,3 @@ def classify_scope_entry(raw: str) -> dict[str, str] | None:
         )
     return {"scope_entry": stripped, "entry_kind": kind, "host": host}
 
-
-def normalize_host_for_match(value: str) -> str:
-    return normalize_host(value)

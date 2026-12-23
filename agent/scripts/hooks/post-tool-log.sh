@@ -404,7 +404,9 @@ case "$TOOL_NAME" in
         RESULT="$OUTPUT_SUMMARY"
       fi
     fi
-    if command_hits_in_scope_target_with_raw_curl "$ENG_DIR" "$COMMAND"; then
+    if command_hits_out_of_scope_host_with_raw_curl "$ENG_DIR" "$COMMAND"; then
+      RESULT="VIOLATION: host-side traffic to an out_of_scope host bypassed 'vigil assess kali'. ${RESULT}"
+    elif command_hits_in_scope_target_with_raw_curl "$ENG_DIR" "$COMMAND"; then
       RESULT="VIOLATION: host-side target traffic bypassed 'vigil assess kali'. ${RESULT}"
     fi
 

@@ -390,6 +390,32 @@ it("reads field=value blocker details as labels and keeps the raw detail on hove
   expect(within(panel).getByText("missing structured fields: remediation")).toBeTruthy();
 });
 
+it("reads a field=value blocker that explains itself as a label followed by the explanation", async () => {
+  const blockers = [
+    {
+      kind: "finding_verification_status",
+      slug: "acme-1",
+      verification_status: "pending_runtime_proof",
+      detail: "verification_status=pending_runtime_proof: the finding waits on the runtime test; record it with `vigil assess finding verify acme-1 --status confirmed`.",
+    },
+    {
+      kind: "finding_verification_status",
+      slug: "acme-2",
+      detail: "verification_status=unreviewed: a reportable finding needs a confirmed or downgraded verdict.",
+    },
+  ];
+  vi.mocked(getReportReadiness).mockResolvedValue({ ready: false, blocker_count: 2, blockers } as unknown as ReportReadiness);
+  render(<OverviewTab {...props} readinessRefreshVersion={0} />);
+  const panel = await screen.findByRole("region", { name: "Report blockers" });
+  for (const details of panel.querySelectorAll("details")) details.open = true;
+  const pending = within(panel).getByText("Verification: Pending runtime proof");
+  expect(pending.getAttribute("title")).toBe(blockers[0].detail);
+  expect(pending.closest(".blocker-detail")?.textContent).toContain("record it with `vigil assess finding verify acme-1 --status confirmed`.");
+  const unreviewed = within(panel).getByText(/^Verification: /, { selector: "span[title^='verification_status=unreviewed']" });
+  expect(unreviewed.closest(".blocker-detail")?.textContent).toContain("a reportable finding needs a confirmed or downgraded verdict.");
+  expect(panel.textContent).not.toContain("verification_status=");
+});
+
 it("counts current findings as awaiting verification and names the merged and false-positive ones apart", () => {
   const row = (slug: string, workflow: string, verification: string) => ({ ...finding, slug, title: `Claim ${slug}`, workflow_status: workflow, verification_status: verification }) as AssessmentFinding;
   const ledger = [
@@ -544,15 +570,23 @@ it("names stored scope entries no scope consumer can match", async () => {
         waf_intel_count: 0, tech_scan_intel_count: 0, osint_intel_total: 0,
         unsupported_scope_entries: [
           { list: "out_of_scope", entry: "staging*", problem: "the last '*' must be followed by a literal suffix such as .example.com" },
+          { list: "hosts", entry: "qa*", problem: "the last '*' must be followed by a literal suffix such as .example.com" },
         ],
       },
     },
   }));
   render(<OverviewTab {...props} />);
   const group = await screen.findByRole("group", { name: "Unsupported scope entries" });
-  expect(group.textContent).toContain("1 scope.json entry matches no host");
-  expect(group.textContent).toContain("staging*");
-  expect(group.textContent).toContain("the hosts it was meant to carve out read as in scope");
+  expect(group.textContent).toContain("2 scope.json entries match no host");
+  const [carveOut, root] = within(group).getAllByRole("listitem");
+  expect(carveOut.textContent).toContain("staging*");
+  expect(carveOut.textContent).toContain("the hosts it was meant to carve out read as in scope");
+  expect(carveOut.textContent).toContain("vigil engagement remove-oos one 'staging*'");
+  expect(carveOut.textContent).toContain("vigil engagement add-oos one <entry>");
+  expect(root.textContent).toContain("qa*");
+  expect(root.textContent).toContain("scope.json hosts");
+  expect(root.textContent).toContain("vigil engagement add-host one <entry>");
+  expect(root.textContent).not.toContain("oos");
 });
 
 it("says the engagement summary could not be read instead of loading forever", () => {

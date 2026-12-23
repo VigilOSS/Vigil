@@ -96,3 +96,56 @@ def test_a_role_with_a_default_scope_may_omit_it(monkeypatch, tmp_path):
     agent._start(args)
 
     assert len(client.writes) == 1
+
+
+@pytest.mark.parametrize(
+    "lens",
+    [
+        "idor-bac.md: numeric object references",
+        "`agent/rules/mindsets/idor-bac.md` — two named identities",
+        "idor-bac.md, then chain-impact.md once confirmed",
+        "idor-bac.md—two named identities",
+        "idor-bac — two named identities",
+        "agent/rules/mindsets/developer.md (Caching) — shared CDN cache keys",
+    ],
+)
+def test_a_known_lens_followed_by_punctuation_draws_no_warning(
+    monkeypatch, tmp_path, capsys, lens
+):
+    from assess.commands import agent
+
+    args, client = _va(monkeypatch, tmp_path, {"hunt_scope": "deep", "mindset_lens": lens})
+
+    agent._start(args)
+
+    assert len(client.writes) == 1
+    assert "mindset_lens" not in capsys.readouterr().err
+
+
+def test_a_fuzzer_lens_is_checked_without_requiring_hunt_scope(monkeypatch, tmp_path, capsys):
+    """The fuzzer carries a mindset lens on every dispatch but reads no hunt_scope."""
+    from assess.commands import agent
+
+    args, client = _start_args(
+        monkeypatch, tmp_path, role="fuzzer", mode="web", scope=_WEB_SCOPE,
+        prompt_context={"mindset_lens": "injection.md — reflected parameters"},
+    )
+
+    agent._start(args)
+
+    assert len(client.writes) == 1
+    assert "WARN agent start: mindset_lens names 'injection'" in capsys.readouterr().err
+
+
+def test_a_fuzzer_hunt_scope_is_not_validated(monkeypatch, tmp_path, capsys):
+    from assess.commands import agent
+
+    args, client = _start_args(
+        monkeypatch, tmp_path, role="fuzzer", mode="web", scope=_WEB_SCOPE,
+        prompt_context={"hunt_scope": "broad", "mindset_lens": "injection-surface.md"},
+    )
+
+    agent._start(args)
+
+    assert len(client.writes) == 1
+    assert capsys.readouterr().err.count("WARN agent start: mindset_lens") == 0

@@ -124,6 +124,7 @@ from .kali_output import (
     handwritten_auth_headers,
     interpreter_script_argv,
     is_http_prober,
+    output_describes_one_exchange,
     shell_script_body_gap,
     shell_script_file_argv,
 )
@@ -1463,6 +1464,7 @@ def _python_program_request_urls(program: str) -> tuple[list[str], bool]:
         "request", "urlopen",
     }
     http_roots = {"aiohttp", "http", "httpx", "requests", "urllib", "urllib3"}
+    http_schemes = ("http://", "https://")
     request_urls: list[str] = []
     dynamic = False
     for node in ast.walk(tree):
@@ -1473,23 +1475,38 @@ def _python_program_request_urls(program: str) -> tuple[list[str], bool]:
             continue
         parts = called.split(".")
         if parts[0] in http_roots and parts[-1].lower() in request_methods:
-            literal_url = False
-            for argument in [
-                *node.args,
-                *(keyword.value for keyword in node.keywords),
-            ]:
-                if isinstance(argument, ast.Constant) and isinstance(
-                    argument.value, str
-                ):
-                    value = argument.value.strip()
-                    if value.startswith(("http://", "https://")):
-                        request_urls.append(value)
-                        literal_url = True
-                elif isinstance(argument, ast.JoinedStr):
-                    dynamic = True
-            if not literal_url:
+            schemes = http_schemes
+        elif _python_websocket_handshake_call(parts):
+            # The handshake is an HTTP request to the URL's host.
+            schemes = ("ws://", "wss://", *http_schemes)
+        else:
+            continue
+        literal_url = False
+        for argument in [
+            *node.args,
+            *(keyword.value for keyword in node.keywords),
+        ]:
+            if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                value = argument.value.strip()
+                if value.lower().startswith(schemes):
+                    request_urls.append(value)
+                    literal_url = True
+            elif isinstance(argument, ast.JoinedStr):
                 dynamic = True
+        if not literal_url:
+            dynamic = True
     return request_urls, dynamic
+
+
+def _python_websocket_handshake_call(parts: list[str]) -> bool:
+    """True for a call that opens a WebSocket: websocket-client, websockets, aiohttp."""
+    root, leaf = parts[0], parts[-1]
+    if root == "websocket":
+        return leaf in {"create_connection", "WebSocketApp", "connect"}
+    if root == "websockets":
+        return leaf == "connect"
+    # aiohttp's ``ClientSession.ws_connect`` is reached through a session object.
+    return leaf == "ws_connect"
 
 
 def _mask_non_python_literals_and_comments(head: str, program: str) -> str:
@@ -2726,7 +2743,11 @@ def kali_exec(
         # arms on Docker Desktop (no over-flagging elsewhere).
         transport_error = False
         transport_error_detail = ""
-        if is_http_prober(derived_tool_name) and kali_resolve.is_pin_eligible_runtime():
+        if (
+            is_http_prober(derived_tool_name)
+            and output_describes_one_exchange(cmd)
+            and kali_resolve.is_pin_eligible_runtime()
+        ):
             is_te, te_detail = detect_transport_error(
                 tool_name=derived_tool_name,
                 return_code=snap.return_code,
@@ -2735,6 +2756,7 @@ def kali_exec(
                 timed_out=snap.timed_out,
             )
             if is_te:
+                retried = False
                 # Already pinned on the pre-flight pass and STILL http=000 → a real
                 # transport failure, not a resolver flap. Don't retry (it would
                 # just fail again); keep the run flagged as a transport error.
@@ -2755,6 +2777,7 @@ def kali_exec(
                         cmd, derived_tool_name, ips=retry_ips
                     )
                     if new_pin is not None:
+                        retried = True
                         pinned_ip = new_pin
                         kali_resolve.warn_resolved_pin(
                             pin_host, pin_port, new_pin, all_ips=retry_ips
@@ -2811,8 +2834,9 @@ def kali_exec(
                     transport_error = True
                     transport_error_detail = te_detail
                     print(
-                        "RUNTIME ERROR: http=000/connection-failed persisted after "
-                        "the host-resolved retry — recording this run as a TRANSPORT "
+                        "RUNTIME ERROR: http=000/connection-failed "
+                        + ("persisted after the host-resolved retry" if retried else "(not retried)")
+                        + " — recording this run as a TRANSPORT "
                         "ERROR, not a target verdict (404/patched/gated). Re-run "
                         "via the host path / verify reachability before any negative "
                         "disposition.",

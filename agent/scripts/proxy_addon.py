@@ -233,39 +233,35 @@ def _coerce_scope_priority(raw) -> int:
 
 
 @functools.lru_cache(maxsize=1024)
-def _pattern_entry(pattern: str) -> dict | None:
-    """The canonical classification of a ``*``-bearing host pattern, else None."""
-    entry = _classify_scope_entry(pattern)
-    return entry if entry is not None and entry["entry_kind"] == "pattern" else None
+def _classified_entry(pattern: str) -> dict | None:
+    """The canonical classification of one scope entry, or None when no shape accepts it."""
+    return _classify_scope_entry(pattern)
 
 
 def _scope_match_score(pattern: str, hostname: str) -> int | None:
     """Return a match score for ``pattern`` against ``hostname``, or None on no match.
 
+    ``pattern`` is read by the canonical scope classifier and matched by the
+    canonical matcher, so an entry no scope shape accepts matches nothing.
     Higher score wins. Literal matches outrank wildcards; narrower wildcards
     outrank broader ones. The score encodes "literal vs wildcard" in the high
     bits so a literal always beats any wildcard regardless of length. A
-    mid-label pattern (``*api*.example.com``) is matched by the canonical scope
-    matcher and scores like a wildcard by its literal length.
+    mid-label pattern (``*api*.example.com``) scores like a wildcard by its
+    literal length, and a CIDR by its prefix length.
     """
-    if not pattern:
+    entry = _classified_entry(pattern) if pattern else None
+    if entry is None or not _entry_matches_host(entry, hostname):
         return None
-    if "*" in pattern and not (pattern.startswith("*.") and pattern.count("*") == 1):
-        entry = _pattern_entry(pattern)
-        if entry is not None and _entry_matches_host(entry, hostname):
-            return len(pattern.replace("*", ""))
-        return None
-    if pattern.startswith("*."):
-        suffix = pattern[1:]  # e.g. ".example.com"
-        apex = pattern[2:]
-        if hostname == apex or hostname.endswith(suffix):
-            # Wildcard: narrower (longer) suffix wins; cap at <1M so literal stays above.
-            return len(suffix)
-        return None
-    if hostname == pattern:
-        # Literal: encode in the high bits so it always beats wildcards.
-        return 1_000_000 + len(pattern)
-    return None
+    kind = entry["entry_kind"]
+    if kind == "wildcard":
+        # Narrower (longer) suffix wins; capped below 1M so a literal stays above.
+        return len("." + entry["host"])
+    if kind == "pattern":
+        return len(entry["host"].replace("*", ""))
+    if kind == "cidr":
+        return int(entry["host"].rsplit("/", 1)[1])
+    # Literal host or URL: encode in the high bits so it always beats wildcards.
+    return 1_000_000 + len(entry["host"])
 
 
 _warned_unmatchable_out_of_scope: set[tuple[str, str]] = set()

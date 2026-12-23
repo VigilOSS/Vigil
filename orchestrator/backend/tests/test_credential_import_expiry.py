@@ -108,6 +108,22 @@ def test_cookie_list_without_session_anchor_expires_only_when_every_cookie_has(
     assert material["expires_at"] is None
 
 
+def test_cookie_expiry_reads_in_scope_cookies_before_an_identity_provider_jar(
+    client, isolate_settings
+):
+    """A browser export carries every site the login visited; the IdP's expired
+    session cookie does not expire the in-scope app session."""
+    _seed(client, isolate_settings)  # scope: example.com
+    cookies = [
+        {**_playwright_cookie("connect.sid", "app", "app.example.com", -1), "session": True},
+        _playwright_cookie("session", "idp", "login.idp.example", _epoch(timedelta(hours=-1))),
+    ]
+
+    material = client.put(f"{BASE}/user_a", json={"cookies": cookies}).json()
+
+    assert material["expires_at"] is None
+
+
 def test_cookie_list_rejects_an_entry_without_a_name(client, isolate_settings):
     _seed(client, isolate_settings)
     response = client.put(f"{BASE}/user_a", json={"cookies": [{"value": "x"}]})
@@ -139,6 +155,36 @@ def test_explicit_expires_at_wins_over_the_jwt_exp(client, isolate_settings):
         f"{BASE}/user_a",
         json={"tokens": {"access_token": token}, "expires_at": "2030-01-01T00:00:00Z"},
     ).json()
+    assert material["expires_at"] == "2030-01-01T00:00:00Z"
+
+
+def test_editing_in_a_fresh_bearer_rederives_a_derived_expiry(client, isolate_settings):
+    """`auth edit` PUTs back the record it read, derived expires_at included."""
+    _seed(client, isolate_settings)
+    old_exp = int(_epoch(timedelta(minutes=5)))
+    new_exp = int(_epoch(timedelta(days=1)))
+    client.put(f"{BASE}/user_a", json={"tokens": {"access_token": _jwt({"exp": old_exp})}})
+    edited = client.get(f"{BASE}/user_a").json()
+    assert edited["expires_at"] == _iso(old_exp)
+    edited["tokens"] = {"access_token": _jwt({"exp": new_exp})}
+
+    material = client.put(f"{BASE}/user_a", json=edited).json()
+
+    assert material["expires_at"] == _iso(new_exp)
+
+
+def test_editing_keeps_an_explicit_expiry(client, isolate_settings):
+    _seed(client, isolate_settings)
+    client.put(
+        f"{BASE}/user_a",
+        json={"tokens": {"access_token": _jwt({"exp": int(_epoch(timedelta(minutes=5)))})},
+              "expires_at": "2030-01-01T00:00:00Z"},
+    )
+    edited = client.get(f"{BASE}/user_a").json()
+    edited["tokens"] = {"access_token": _jwt({"exp": int(_epoch(timedelta(days=1)))})}
+
+    material = client.put(f"{BASE}/user_a", json=edited).json()
+
     assert material["expires_at"] == "2030-01-01T00:00:00Z"
 
 
@@ -245,6 +291,7 @@ def test_auth_status_distinguishes_empty_store_from_expired_identity(
     assert "stale=true" in expired
     assert "expired" in expired.split("stale=true", 1)[1]
     assert "no identity imported" not in expired
+    assert "--identity user_a" in expired  # the re-import targets the expired identity
 
     live = _jwt({"sub": "acme-user", "exp": int(_epoch(timedelta(hours=1)))})
     auth_module._api(
@@ -279,3 +326,16 @@ def test_resume_brief_auth_store_flags_empty_and_fully_expired_store(client, iso
     usable = client.get(brief_url).json()["auth_store"]
     assert usable["usable_count"] == 1
     assert usable["notice"] == ""
+
+
+def test_resume_brief_auth_store_counts_identities_disabled_for_requests_as_unusable(
+    client, isolate_settings
+):
+    _seed(client, isolate_settings)
+    client.put(f"{BASE}/user_a", json={"cookies": {"sid": "a"}, "use_for_requests": False})
+
+    section = client.get(f"/engagements/{KEY}/assessment/resume-brief").json()["auth_store"]
+
+    assert section["usable_count"] == 0
+    assert section["disabled_count"] == 1
+    assert "1 disabled for requests" in section["notice"]

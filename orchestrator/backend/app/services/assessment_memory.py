@@ -1061,11 +1061,12 @@ def _auth_store_section(engagement_id: int, engagement_key: str) -> dict[str, An
     """Whether the credential store holds an identity requests can use.
 
     An absolute snapshot: an empty store, or one whose every identity is past
-    its ``expires_at`` or probe-proven dead, means authenticated surfaces are
+    its ``expires_at``, probe-proven dead, without material or disabled for
+    requests (``use_for_requests=false``), means authenticated surfaces are
     being exercised anonymously, so the brief names the import command.
     """
     identities = credentials.load_identities(engagement_id, include_dead=True)["identities"]
-    expired = dead = missing = 0
+    expired = dead = missing = disabled = 0
     for material in identities.values():
         if material.get("liveness_verdict") == "dead" or material.get("state") == "dead":
             dead += 1
@@ -1073,7 +1074,9 @@ def _auth_store_section(engagement_id: int, engagement_key: str) -> dict[str, An
             expired += 1
         elif material.get("state") == "missing":
             missing += 1
-    usable = len(identities) - expired - dead - missing
+        elif material.get("use_for_requests") is False:
+            disabled += 1
+    usable = len(identities) - expired - dead - missing - disabled
     import_command = f"vigil auth import {engagement_key} --source <file> --identity <name>"
     notice = ""
     if not identities:
@@ -1084,7 +1087,8 @@ def _auth_store_section(engagement_id: int, engagement_key: str) -> dict[str, An
     elif not usable:
         notice = (
             f"None of the {len(identities)} stored identities is usable ({expired} expired, "
-            f"{dead} dead, {missing} without material); log in again and run "
+            f"{dead} dead, {missing} without material, {disabled} disabled for requests); "
+            "log in again and run "
             f"`{import_command}`."
         )
     return {
@@ -1093,6 +1097,7 @@ def _auth_store_section(engagement_id: int, engagement_key: str) -> dict[str, An
         "expired_count": expired,
         "dead_count": dead,
         "missing_count": missing,
+        "disabled_count": disabled,
         "notice": notice,
         "read_command": "vigil assess auth list --include-dead",
     }

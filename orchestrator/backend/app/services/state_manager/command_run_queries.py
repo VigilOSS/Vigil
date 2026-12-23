@@ -399,8 +399,30 @@ def _serialize_command_run_with_matches(
 ) -> dict[str, Any]:
     data = _serialize_command_run(row, include_output=include_output)
     if show_matches:
-        data["matches"] = _command_run_match_reasons(data, q, exact=exact)
+        # Read the matched fields off the full row: the list hides output
+        # previews by default, and a preview hit still needs its reason.
+        searched = data if include_output else _serialize_command_run(row, include_output=True)
+        data["matches"] = _command_run_match_reasons(searched, q, exact=exact)
     return data
+
+
+# The text columns ``q`` searches (db.py ``_COMMAND_RUN_FTS``), so a run found
+# by ``q`` names the field that matched.
+_COMMAND_RUN_SEARCHED_FIELDS = (
+    "command",
+    "tool_name",
+    "tool_bin",
+    "agent_name",
+    "phase",
+    "stdout_preview",
+    "stderr_preview",
+    "stdout_suppression_reason",
+    "stderr_suppression_reason",
+    "notes",
+    "intent",
+    "technique",
+    "target_host",
+)
 
 
 def _command_run_match_reasons(
@@ -417,16 +439,7 @@ def _command_run_match_reasons(
             for canonical, values in aliases.items():
                 needle_values = {value.lower() for value in values}
                 for field in (
-                    "command",
-                    "tool_name",
-                    "tool_bin",
-                    "agent_name",
-                    "phase",
-                    "notes",
-                    "intent",
-                    "technique",
-                    "stdout_suppression_reason",
-                    "stderr_suppression_reason",
+                    *_COMMAND_RUN_SEARCHED_FIELDS,
                     "stdout_artifact_ref",
                     "stderr_artifact_ref",
                 ):
@@ -434,16 +447,7 @@ def _command_run_match_reasons(
                     if value and any(needle in value for needle in needle_values):
                         reasons.append(f"finding_alias:{canonical}:{field}")
     plain_terms = [term.lower() for term in str(q or "").split() if len(term) >= 3]
-    for field in (
-        "command",
-        "tool_name",
-        "tool_bin",
-        "agent_name",
-        "phase",
-        "notes",
-        "intent",
-        "technique",
-    ):
+    for field in _COMMAND_RUN_SEARCHED_FIELDS:
         value = str(row.get(field) or "").lower()
         for term in plain_terms:
             if term in value:

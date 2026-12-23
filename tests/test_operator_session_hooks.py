@@ -1286,6 +1286,11 @@ _POST_TOOL_LOG_PIN_CASES: list[tuple[str, object, list[list[str]]]] = [
         "tool_input": {"command": "curl -s https://api.example.org/x"},
         "tool_response": {"stdout": "{}", "exitCode": 0},
     }, [["operator", "Bash", "bash: curl -s https://api.example.org/x", "{}"]]),
+    ("bash_raw_curl_to_a_carved_out_host_is_flagged", {
+        "tool_name": "Bash", "tool_use_id": "tu-curl3",
+        "tool_input": {"command": "curl -s https://admin.example.com/x"},
+        "tool_response": {"stdout": "{}", "exitCode": 0},
+    }, [["operator", "Bash", "bash: curl -s https://admin.example.com/x", "VIOLATION: host-side traffic to an out_of_scope host bypassed 'vigil assess kali'. {}"]]),
     ("bash_noise_is_skipped", {
         "tool_name": "Bash", "tool_use_id": "tu-ls", "tool_input": {"command": "ls -la"},
     }, []),
@@ -1366,7 +1371,8 @@ def test_post_tool_log_hands_the_logger_the_exact_activity_fields(
     """
     engagement_dir = _engagement(tmp_path)
     (engagement_dir / "scope.json").write_text(json.dumps({
-        "status": "in_progress", "hostname": "example.com", "scope": ["example.com"],
+        "status": "in_progress", "hostname": "example.com", "scope": ["*.example.com"],
+        "out_of_scope": ["admin.example.com"],
     }), encoding="utf-8")
     capture = tmp_path / "capture.jsonl"
     bin_dir = tmp_path / "bin"

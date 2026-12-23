@@ -308,6 +308,39 @@ def detect_transport_error(
     return True, detail
 
 
+# Shell words that run one lexical command many times.
+_SHELL_REPEATING_WORDS = frozenset({"for", "while", "until", "select", "xargs", "parallel"})
+
+
+def output_describes_one_exchange(cmd: list[str]) -> bool:
+    """True unless ``cmd`` is a shell body that makes more than one request.
+
+    :func:`detect_transport_error` reads the run's exit code, stderr and stdout
+    as ONE probe's exchange. A shell body running several HTTP clients, or one
+    inside a loop or ``xargs``, mixes them, so one failed step would relabel the
+    whole run as having had no real HTTP answer. A body with one HTTP client
+    (text filters around it are fine) and any non-shell argv qualify.
+    """
+    script_index = _wrapped_shell_script_index(cmd)
+    if script_index is None:
+        return True
+    try:
+        words = shlex.split(cmd[script_index])
+    except ValueError:
+        return False
+    if any(Path(word).name.lower() in _SHELL_REPEATING_WORDS for word in words):
+        return False
+    commands, ambiguous = _simple_commands(cmd)
+    if ambiguous:
+        return False
+    requesting = [
+        words
+        for words in commands
+        if Path(words[0]).name.lower() not in scope_lib._NON_REQUESTING_HEADS
+    ]
+    return len(requesting) == 1 and is_http_prober(Path(requesting[0][0]).name)
+
+
 # --------------------------------------------------------------------------- #
 # W1 — WAF / bot-challenge interstitial detection
 # --------------------------------------------------------------------------- #
@@ -1176,6 +1209,13 @@ _AUTHOR_COOKIE_FLAGS: dict[str, tuple[str, ...]] = {
     "sqlmap": ("--cookie", "--load-cookies"),
     "dalfox": ("-C", "--cookie"),
 }
+# Options that write the cookie jar. A cookie file the same invocation also
+# writes (``curl -b jar -c jar``) is a session round-trip: it replays what the
+# server set, not a cookie the author chose.
+_COOKIE_JAR_WRITE_FLAGS: dict[str, tuple[str, ...]] = {
+    "curl": ("-c", "--cookie-jar"),
+    "wget": ("--save-cookies",),
+}
 _HEADER_VALUE_FLAGS = ("-H", "--header", "-header")
 
 
@@ -1198,9 +1238,20 @@ def _option_values(tokens: list[str], flags: tuple[str, ...]) -> list[str]:
 
 
 def _sets_author_cookie(tokens: list[str], tool: str) -> bool:
-    """True when ``tokens`` (one invocation of ``tool``) sends a cookie of its own."""
-    flags = _AUTHOR_COOKIE_FLAGS.get(Path(tool).name.lower(), ())
-    return bool(flags and _option_values(tokens, flags))
+    """True when ``tokens`` (one invocation of ``tool``) sends a cookie of its own.
+
+    An empty value (``curl -b ''``, which only turns the cookie engine on) sends
+    no cookie, and neither does a cookie file the invocation also writes as its
+    jar: the identity's cookie still rides those.
+    """
+    name = Path(tool).name.lower()
+    flags = _AUTHOR_COOKIE_FLAGS.get(name, ())
+    if not flags:
+        return False
+    jars = set(_option_values(tokens, _COOKIE_JAR_WRITE_FLAGS.get(name, ())))
+    return any(
+        value.strip() and value not in jars for value in _option_values(tokens, flags)
+    )
 
 
 def _existing_header_names(cmd: list[str], tool: str = "") -> set[str]:
@@ -1718,18 +1769,85 @@ def handwritten_auth_headers(cmd: list[str]) -> list[str]:
 
 _PATH_AS_IS_FLAG = "--path-as-is"
 
+# curl options whose value is a local path, a body, or a URL curl does not
+# request (``-e`` referer, ``-x`` proxy). Their value is never the request URL,
+# so a ``host.example/../file`` there is not a scheme-less URL. Options whose
+# values cannot look like ``host/path`` (timeouts, counts) need no entry.
+_CURL_PATH_VALUE_SHORT = frozenset("bcdDeEFHKoTxwu")
+_CURL_PATH_VALUE_LONG = frozenset(
+    {
+        "--cookie", "--cookie-jar", "--data", "--data-ascii", "--data-binary",
+        "--data-raw", "--data-urlencode", "--dump-header", "--referer", "--cert",
+        "--form", "--form-string", "--header", "--proxy-header", "--config",
+        "--output", "--output-dir", "--upload-file", "--proxy", "--preproxy",
+        "--write-out", "--user", "--json", "--cacert", "--capath", "--key",
+        "--stderr", "--trace", "--trace-ascii", "--netrc-file", "--hsts",
+        "--alt-svc", "--etag-save", "--etag-compare", "--libcurl", "--unix-socket",
+        "--abstract-unix-socket", "--doh-url", "--url-query", "--variable",
+    }
+)
 
-def _has_literal_dot_segment(token: str) -> bool:
-    """True when ``token`` is an http(s) URL whose path has a ``.``/``..`` segment."""
+
+def _has_literal_dot_segment(token: str, *, scheme_less: bool = False) -> bool:
+    """True when ``token`` is an http(s) URL whose path has a ``.``/``..`` segment.
+
+    With ``scheme_less``, a ``host[:port]/path`` word counts too: curl requests
+    it over http and collapses its dot segments the same way.
+    """
     match = re.match(r"(?i)^https?://[^/?#]*(/[^?#]*)", token)
+    if not match and scheme_less and not token.startswith(("-", "@", ".", "/", "~")):
+        authority, slash, _rest = token.partition("/")
+        if slash and scope_lib.host_from_token(authority):
+            match = re.match(r"^[^/?#]*(/[^?#]*)", token)
     if not match:
         return False
     return any(segment in {".", ".."} for segment in match.group(1).split("/"))
 
 
+def _curl_url_words(tokens: list[str]) -> list[str]:
+    """The words of one curl invocation that curl requests as URLs.
+
+    Positional words and ``--url`` values; the values of the options in
+    :data:`_CURL_PATH_VALUE_SHORT` / :data:`_CURL_PATH_VALUE_LONG` are skipped,
+    including after a short-option cluster (``-sSo file``).
+    """
+    words: list[str] = []
+    take_value = take_url = False
+    for token in tokens[1:]:
+        if take_value or take_url:
+            if take_url:
+                words.append(token)
+            take_value = take_url = False
+            continue
+        if token == "--":
+            continue
+        if token.startswith("--"):
+            flag, has_value, value = token.partition("=")
+            if flag == "--url":
+                if has_value:
+                    words.append(value)
+                else:
+                    take_url = True
+            elif flag in _CURL_PATH_VALUE_LONG and not has_value:
+                take_value = True
+            continue
+        if token.startswith("-") and len(token) > 1:
+            # A cluster's first value-taking letter consumes the rest of the
+            # word, or the next word when it ends the cluster.
+            for index, letter in enumerate(token[1:], start=1):
+                if letter in _CURL_PATH_VALUE_SHORT:
+                    take_value = index == len(token) - 1
+                    break
+            continue
+        words.append(token)
+    return words
+
+
 def _curl_needs_path_as_is(tokens: list[str]) -> bool:
-    return _PATH_AS_IS_FLAG not in tokens and any(
-        _has_literal_dot_segment(token) for token in tokens[1:]
+    if _PATH_AS_IS_FLAG in tokens:
+        return False
+    return any(_has_literal_dot_segment(token) for token in tokens[1:]) or any(
+        _has_literal_dot_segment(word, scheme_less=True) for word in _curl_url_words(tokens)
     )
 
 

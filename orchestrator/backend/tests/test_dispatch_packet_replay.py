@@ -149,3 +149,40 @@ def test_a_numeric_dispatch_id_lookup_points_at_the_agent_id(client, isolate_set
     assert unknown.status_code == 404
     assert "by agent_id" in unknown.json()['detail']
     assert "vigil assess agent list" in unknown.json()['detail']
+
+
+def test_an_exact_retry_of_a_row_under_an_earlier_digest_names_a_recovery_that_works(
+    client, isolate_settings
+):
+    """A row whose stored digest predates the current one never replays, so the
+    409 must not tell the caller to rerun the same inputs."""
+    import json
+
+    from app import db as db_module
+
+    _seed(client, isolate_settings['engagements_dir'])
+    body = {'agent_id': 'acme-legacy', 'agent_role': 'vulnerability-analyst', 'task': 'Investigate Acme orders',
+            'prompt_packet': {'schema': 'dispatch-prompt/v1', 'context': {'authorized_phase': 'hunt'},
+                              'rendered_prompt': 'Acme assignment'}}
+    first = client.post(f'{BASE}/dispatches', json=body)
+    assert first.status_code == 201, first.text
+    with db_module.get_connection() as connection:
+        saved = connection.execute(
+            'SELECT context_json FROM assessment_dispatch_prompt_packets WHERE dispatch_id = ?',
+            (first.json()['id'],),
+        ).fetchone()
+        context = {**json.loads(saved['context_json']), '_registration_sha256': 'a' * 64}
+        connection.execute(
+            'UPDATE assessment_dispatch_prompt_packets SET context_json = ? WHERE dispatch_id = ?',
+            (json.dumps(context), first.json()['id']),
+        )
+
+    conflict = client.post(f'{BASE}/dispatches', json=body)
+
+    assert conflict.status_code == 409, conflict.text
+    detail = conflict.json()['detail']
+    assert 'earlier digest' in detail
+    assert 'rerun the original registration inputs' not in detail
+    assert 'vigil assess fetch dispatches/acme-legacy/prompt-packet' in detail
+    assert 'vigil assess agent close acme-legacy --status failed' in detail
+    assert 'vigil assess agent continue acme-legacy' in detail

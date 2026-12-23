@@ -646,3 +646,79 @@ def test_a_c_body_url_scopes_the_exported_cookie_to_that_host(monkeypatch, tmp_p
     )
 
     assert dict(pairs)["VIGIL_COOKIE_A"] == "apikey=K"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "import websocket\nws = websocket.create_connection('wss://app.example.com/ws')\n",
+        "import websocket\napp = websocket.WebSocketApp('wss://app.example.com/ws')\n",
+        "from websocket import create_connection\ncreate_connection('ws://app.example.com/ws')\n",
+        "import asyncio, websockets\n"
+        "async def main():\n"
+        "    async with websockets.connect('wss://app.example.com/ws') as ws:\n"
+        "        await ws.send('hi')\n",
+        "from websockets.sync.client import connect\nconnect('wss://app.example.com/ws')\n",
+        "import aiohttp\n"
+        "async def main():\n"
+        "    async with aiohttp.ClientSession() as session:\n"
+        "        async with session.ws_connect('wss://app.example.com/ws') as ws:\n"
+        "            await ws.send_str('hi')\n",
+    ],
+    ids=[
+        "websocket-client-create-connection",
+        "websocket-client-app",
+        "websocket-client-from-import",
+        "websockets-connect",
+        "websockets-sync-connect",
+        "aiohttp-ws-connect",
+    ],
+)
+def test_websocket_handshake_to_a_declared_target_requires_the_header(
+    tmp_path, body: str
+) -> None:
+    """The WebSocket handshake is an HTTP request to the target host."""
+    eng = _engagement(tmp_path, required=_HANDLE)
+    _script(eng, body, "probe.py")
+
+    with pytest.raises(ScopePolicyError, match="X-HackerOne"):
+        kali.prepare_execution_command(
+            ["python3", "scripts/probe.py"], tool_name="python3", engagement_dir=eng
+        )
+
+
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [
+        (
+            "import websocket\nwebsocket.create_connection('wss://outside.example.net/ws')\n",
+            "not_applicable_no_in_scope_url",
+        ),
+        (
+            "import os, websocket\nwebsocket.create_connection("
+            "'wss://app.example.com/ws', header=[os.environ['VIGIL_REQUIRED_HEADERS']])\n",
+            "referenced_in_script",
+        ),
+        (
+            "import socket\nsocket.create_connection(('app.example.com', 443))\n",
+            "not_applicable_no_in_scope_url",
+        ),
+    ],
+    ids=["out-of-scope", "carries-header", "plain-socket"],
+)
+def test_websocket_handshake_classification(tmp_path, body: str, status: str) -> None:
+    eng = _engagement(tmp_path, required=_HANDLE)
+    _script(eng, body, "probe.py")
+    report = _attribution_report(["python3", "scripts/probe.py"], tool_name="python3", eng=eng)
+
+    assert report["required_header_status"] == status
+
+
+def test_websocket_handshake_to_a_run_time_url_is_refused_as_dynamic(tmp_path) -> None:
+    eng = _engagement(tmp_path, required=_HANDLE)
+    _script(eng, "import websocket, sys\nwebsocket.create_connection(sys.argv[1])\n", "probe.py")
+
+    with pytest.raises(ScopePolicyError, match="builds its request targets at run time"):
+        kali.prepare_execution_command(
+            ["python3", "scripts/probe.py"], tool_name="python3", engagement_dir=eng
+        )

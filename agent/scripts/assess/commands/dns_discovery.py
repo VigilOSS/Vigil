@@ -439,9 +439,10 @@ def _descendant_pids(root_pid: int) -> set[int]:
     return seen
 
 
-def _kill_brute_processes(route: str) -> None:
+def _kill_brute_processes(route: str) -> str | None:
     """Best-effort kill of a frozen puredns/massdns process tree so the blocking
-    brute exec returns.
+    brute exec returns. Returns why the container kill could not be confirmed
+    (Docker did not answer in time), else ``None``.
 
     Host route → kill ONLY the massdns/puredns processes that descend from this
     dns-discovery process (the brute this stage launched), never a host-wide
@@ -472,12 +473,17 @@ def _kill_brute_processes(route: str) -> None:
                                        capture_output=True, check=False, timeout=10)
         else:
             from assess.lib.client import default_runtime_container
+            from assess.lib.kali_runtime_exec import docker_timeout, docker_timeout_message
             container = default_runtime_container()
             for name in targets:
-                subprocess.run(["docker", "exec", container, "pkill", "-9", "-f", name],
-                               capture_output=True, check=False, timeout=10)
+                try:
+                    subprocess.run(["docker", "exec", container, "pkill", "-9", "-f", name],
+                                   capture_output=True, check=False, timeout=docker_timeout())
+                except subprocess.TimeoutExpired as exc:
+                    return docker_timeout_message(exc)
     except (OSError, subprocess.SubprocessError):
         pass
+    return None
 
 
 def _brute_exec_with_stall(args, cmd, intent, tool_name, *, route, out_host: Path,
@@ -514,10 +520,15 @@ def _brute_exec_with_stall(args, cmd, intent, tool_name, *, route, out_host: Pat
                 continue
             if now - last_change >= window_s:
                 stalled["hit"] = True
-                _kill_brute_processes(route)
+                kill_failure = _kill_brute_processes(route)
+                outcome = (
+                    f"could not confirm the brute was killed: {kill_failure}"
+                    if kill_failure
+                    else "killed the brute."
+                )
                 _warn(
                     f"STALL: {tool_name} output frozen > {window_s}s while the process "
-                    "burned on (dead-resolver hot-loop / I-009); killed the brute. "
+                    f"burned on (dead-resolver hot-loop / I-009); {outcome} "
                     "Validate the -r resolver list or use the shipped premium-anycast tier (CR-16)."
                 )
                 return

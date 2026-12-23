@@ -253,7 +253,10 @@ def record_dispatch(
             # The inputs the packet was rendered from, not its rendered text: the
             # prompt quotes live ledger state (the finding total, the queue and
             # lane manifests) that moves between two attempts at one
-            # registration, and a retry replays the packet captured first.
+            # registration, and a retry replays the packet captured first. A
+            # file-backed input enters the context with its content SHA-256
+            # (assignment_source, standing_brief, lane_file_sha256), so an edited
+            # file is a different registration rather than a replay.
             "prompt_packet": {
                 "schema_version": prompt_packet["schema_version"],
                 "context": packet_context,
@@ -626,6 +629,7 @@ def _registration_conflict_detail(
         + (f"bound to client {binding['asserted_client']}" if binding else "no client binding")
         + ")"
     )
+    differences: list[str] = []
     if registration_input is None:
         cause = "; this request carries no prompt packet, so it cannot be matched to the existing registration"
     else:
@@ -645,6 +649,17 @@ def _registration_conflict_detail(
             f"`vigil assess agent get {agent_id}`; if it never launched, close it with "
             f"`vigil assess agent close {agent_id} --status failed --reason "
             "\"<observed state>\"` and register the assignment under a fresh --agent-id."
+        )
+    elif registration_input is not None and not differences:
+        # Same inputs, older digest: no retry can ever match it, so rerunning
+        # them is no recovery. The saved packet stays readable and continuable.
+        remedy = (
+            f". No retry can replay it. Its captured packet (sha256 {saved_packet['sha256']}) "
+            f"is intact: read it with `vigil assess fetch dispatches/{agent_id}/prompt-packet` "
+            f"and inspect execution with `vigil assess agent get {agent_id}`. If no worker "
+            f"runs it, close it with `vigil assess agent close {agent_id} --status failed "
+            f"--reason \"<observed state>\"`, then `vigil assess agent continue {agent_id} "
+            "--task \"<task>\"` registers its saved context under a new --agent-id."
         )
     else:
         remedy = (

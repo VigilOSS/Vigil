@@ -627,3 +627,26 @@ def test_an_unreadable_updated_since_is_refused_not_matched_to_nothing(ledger) -
 
     assert response.status_code == 400, response.text
     assert "updated_since" in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["2026-12-23T12:00:00+02:00", "2026-12-23T12:00:00 02:00", "2026-12-23 12:00:00 02:00",
+     "2026-12-23T10:00:00Z", "2026-12-23T10:00:00"],
+)
+def test_updated_since_reads_an_offset_whose_plus_arrived_as_a_space(value) -> None:
+    """A raw `+` in a query string decodes to a space, so `+02:00` reaches the
+    backend as ` 02:00`; it is still that offset, not an unreadable time."""
+    from app.services.state_manager.coverage import _coverage_updated_since_bound
+
+    assert _coverage_updated_since_bound(value) == "2026-12-23 10:00:00"
+
+
+def test_an_unreadable_updated_since_names_the_accepted_form(ledger) -> None:
+    response = ledger["client"].get(
+        f"{BASE}/coverage-items", params={"updated_since": "2026-12-23T12:00:00 2"}
+    )
+
+    assert response.status_code == 400, response.text
+    detail = response.json()["detail"]
+    assert "YYYY-MM-DDTHH:MM:SS" in detail and "+HH:MM" in detail

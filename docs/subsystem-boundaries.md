@@ -124,11 +124,13 @@ with two owners, a mirror that must be pinned, a registration that is easy to mi
   validates reviewer, writer and editor independence for both QC kinds, including `report_qc_verdict` on the registered `report.md`.
   Body, guidance, and platform fields bind review identity; `app/db.py:_migrate_submission_platform` expands the GHSA constraint after backup.
 - `orchestrator/backend/app/services/activity_feed.py` owns the merged Activity feed (`GET /activity`, `api/activity.py`):
-  categories, mirrored-event exclusion, cursors, cached summary-text search, and entity `ref`/`unlinked_reason`.
+  categories, mirrored-event exclusion, cursors (`FeedCursor`; clients catch up from each response's `catch_up_cursor`),
+  cached summary-text search, and entity `ref`/`unlinked_reason`.
   `GET /activity/{entry_id}` (`get_activity_entry`, ids `audit:<id>`/`event:<id>`) returns one feed item through the same
   page projection, whatever filters the page was read with; the Activity record view reads it for an addressed entry the loaded page lacks.
 - `state_manager/assessment_summary.py` owns summary cache generations and shared build ownership;
   its async facade lets HTTP summary/report readers join without occupying request workers.
+- `orchestrator/backend/app/managed_log.py` rotates detached stdout/stderr; `vigil logs orchestrator --follow` follows by name.
 - `orchestrator/backend/app/request_diagnostics.py` owns long HTTP request tracking and independent
   all-thread stack capture; `main.py` owns its ASGI/lifespan integration.
 - `orchestrator/backend/app/services/artifacts.py:ARTIFACT_SPECS` owns the engagement Files roster: listed root documents only, read with a byte bound.

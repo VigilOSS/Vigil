@@ -1037,6 +1037,29 @@ def test_oob_status_ignores_frpc_errors_before_the_last_successful_login(monkeyp
     assert payload["issues"] == []
 
 
+def test_oob_status_does_not_read_a_local_service_dial_error_as_a_relay_error(monkeypatch):
+    """After login, frpc logs a refused local upstream with `dial tcp`; the relay is fine."""
+    monkeypatch.setattr(oob.docker, "container_running", lambda *a, **k: True)
+    scenario = {
+        "server": True,
+        "frpc": True,
+        "running": [],
+        "configured": [],
+        "dig": "203.0.113.120\n",
+        "http": "HTTP/1.1 200 OK\nServer: slot.oob.example.com\n",
+        "frpc_log": (
+            "2026-05-19 10:01:03.500 [I] [client/service.go:301] [a1b2] login to server success, get run id [a1b2]\n"
+            "2026-05-19 10:01:03.600 [I] [client/control.go:172] [a1b2] [host-oob] start proxy success\n"
+            "2026-05-19 10:02:00.100 [W] [proxy/proxy.go:204] [a1b2] [host-oob-rev] connect to local service "
+            "[127.0.0.1:9999] error: dial tcp 127.0.0.1:9999: connect: connection refused\n"
+        ),
+    }
+
+    payload = oob.oob_status(oob_domain="slot.oob.example.com", runner=_status_runner(scenario))
+
+    assert not any("connect to local service" in issue for issue in payload["issues"])
+
+
 def test_oob_status_shallow_skips_probes_and_does_not_false_degrade(monkeypatch):
     # deep=False (the `vigil status`/`vigil up` path) must NOT read per-client logs
     # or DNS, and must NOT report degraded just because registration is unknown.

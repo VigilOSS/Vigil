@@ -235,6 +235,7 @@ There is no `vigil` executable inside the container — never shell out to the C
 from here; make the `vigil assess` recording calls from the host once this returns.
 """
 import argparse
+import ipaddress
 import json
 import os
 import re
@@ -251,23 +252,102 @@ def _bare_host(value: str) -> str:
     return (urllib.parse.urlsplit(raw).hostname or "").strip(".").lower()
 
 
-def _entry_covers(entry, host: str) -> bool:
-    """Whether one scope.json host, `*.` wildcard or `*` pattern entry covers `host`.
+# Scope entries read exactly as vigil_cli.scope_entries reads them (that module
+# cannot be imported in the container): an entry it rejects matches nothing.
+# Pinned by agent/scripts/assess/tests/test_scope_matcher_parity.py.
+_DNS_LABEL = re.compile(r"(?!-)[a-z0-9-]{{1,63}}(?<!-)")
+_MATCH_LABEL = re.compile(r"(?!-)[a-z0-9_-]{{1,63}}(?<!-)")
 
-    Reads those shapes as vigil_cli.scope_entries does; a CIDR entry matches
-    only its network address here.
-    """
-    entry = str(entry).strip().lower()
-    if not host or not entry:
+
+def _ip(value: str) -> str:
+    raw = value.strip()
+    if raw.startswith("[") != raw.endswith("]"):
+        return ""
+    try:
+        return str(ipaddress.ip_address(raw[1:-1] if raw.startswith("[") else raw))
+    except ValueError:
+        return ""
+
+
+def _host(value: str, *, label=_DNS_LABEL, single_label: bool = True) -> str:
+    """The normalized host or IP literal `value` names, or ""."""
+    literal = _ip(value)
+    if literal:
+        return literal
+    try:
+        host = value.strip().rstrip(".").lower().encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        return ""
+    labels = host.split(".")
+    if not host or len(host) > 253 or not all(label.fullmatch(part) for part in labels):
+        return ""
+    if len(labels) == 4 and all(part.isdigit() for part in labels):
+        return ""
+    return host if single_label or len(labels) > 1 else ""
+
+
+def _pattern_regex(entry: str):
+    """The full-match regex of a `*` pattern entry (*test*.example.com), or None."""
+    if "/" in entry or ":" in entry:
+        return None
+    pattern = entry.lower().rstrip(".")
+    _, dot, suffix = pattern.rpartition("*")[2].partition(".")
+    suffix_host = _host(suffix, single_label=False) if dot else ""
+    if not suffix_host or _ip(suffix_host) or suffix_host.rsplit(".", 1)[-1].isdigit():
+        return None
+    prefix = pattern[: len(pattern) - len(suffix)]
+    for part in prefix[:-1].split("."):
+        if not re.fullmatch(r"[a-z0-9*-]+", part) or ("*" not in part and not _DNS_LABEL.fullmatch(part)):
+            return None
+    return "[a-z0-9_.-]*".join(re.escape(part) for part in (prefix + suffix_host).split("*"))
+
+
+def _scope_entry(raw):
+    """(kind, value) for one scope.json entry, or None when no scope shape accepts it."""
+    entry = re.sub(r"\\*+", "*", str(raw).strip())
+    if not entry or any(char.isspace() for char in entry):
+        return None
+    if entry.startswith("*.") and entry.count("*") == 1 and "/" not in entry:
+        apex = _host(entry[2:], single_label=False)
+        return ("wildcard", apex) if apex and not _ip(apex) else None
+    if "*" in entry:
+        regex = _pattern_regex(entry)
+        return ("pattern", regex) if regex else None
+    try:
+        if "://" in entry:
+            parsed = urllib.parse.urlsplit(entry)
+            if parsed.scheme.lower() not in {{"http", "https"}} or parsed.username is not None:
+                return None
+        elif "/" in entry:
+            return ("cidr", ipaddress.ip_network(entry, strict=False))
+        elif _ip(entry):
+            return ("host", _ip(entry))
+        else:
+            parsed = urllib.parse.urlsplit("//" + entry)
+            if parsed.username is not None or parsed.path or parsed.query or parsed.fragment:
+                return None
+        parsed.port  # noqa: B018 (raises ValueError on a malformed port)
+    except ValueError:
+        return None
+    host = _host(parsed.hostname or "")
+    return ("host", host) if host else None
+
+
+def _entry_covers(entry, host: str) -> bool:
+    """Whether one scope.json entry covers `host` (a wildcard covers its apex too)."""
+    parsed = _scope_entry(entry)
+    if parsed is None or not host:
         return False
-    if "*" in entry and not (entry.startswith("*.") and entry.count("*") == 1):
-        # A pattern: each `*` matches any run of host characters, dots included.
-        regex = "[a-z0-9_.-]*".join(re.escape(part) for part in entry.split("*"))
-        return re.fullmatch(regex, host) is not None
-    if entry.startswith("*."):
-        apex = _bare_host(entry[2:])
-        return bool(apex) and (host == apex or host.endswith("." + apex))
-    return host == _bare_host(entry)
+    kind, value = parsed
+    if kind == "cidr":
+        literal = _ip(host)
+        return bool(literal) and ipaddress.ip_address(literal) in value
+    host = _host(host, label=_MATCH_LABEL)
+    if kind == "pattern":
+        return bool(host) and not _ip(host) and re.fullmatch(value, host) is not None
+    if kind == "wildcard":
+        return bool(host) and (host == value or host.endswith("." + value))
+    return bool(host) and host == value
 
 
 def scoped_host(value: str) -> str:
@@ -288,7 +368,13 @@ def scoped_host(value: str) -> str:
     with open(scope_path, encoding="utf-8") as fh:
         scope = json.load(fh)
     for entry in scope.get("out_of_scope") or []:
-        if _entry_covers(entry, host):
+        if _scope_entry(entry) is None:
+            print(
+                f"scope: out_of_scope entry {{entry!r}} is not a supported scope shape and "
+                "carves out nothing; `vigil assess scope explain` names the fix.",
+                file=sys.stderr,
+            )
+        elif _entry_covers(entry, host):
             raise SystemExit(
                 f"{{host!r}} is carved out by out_of_scope entry {{entry!r}} in {{scope_path}}."
             )

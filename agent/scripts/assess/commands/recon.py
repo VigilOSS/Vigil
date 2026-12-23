@@ -846,27 +846,28 @@ def run(args) -> None:
 
 def _run_pipeline(args) -> None:
     cfg = load_config(args.engagement_dir)
-    # Pin the concrete route so each stage routes deterministically (recon's
-    # auto→host-on-Docker-Desktop policy, resolved once here, not re-decided
-    # per stage against the verbs' container-default auto).
-    args.runtime = _effective_runtime(args)
-    apexes = [a.strip() for a in args.apexes if a.strip()]
-    stages = _build_stages(args)
-    status = _init_status(cfg, apexes, args, args.job_id, stages)
-    args.run_uuid = status["run_uuid"]
-    _write_json_atomic(status_path(cfg), status)
-
     # Until the stages report otherwise the run counts as failed, so whatever
     # stops it — a preflight refusal, an interrupt, a crash between stages —
     # still leaves a terminal digest, a finalized job row and an exit marker.
     overall_rc = 1
+    status: dict | None = None
     try:
+        # Pin the concrete route so each stage routes deterministically (recon's
+        # auto→host-on-Docker-Desktop policy, resolved once here, not re-decided
+        # per stage against the verbs' container-default auto).
+        args.runtime = _effective_runtime(args)
+        apexes = [a.strip() for a in args.apexes if a.strip()]
+        stages = _build_stages(args)
+        status = _init_status(cfg, apexes, args, args.job_id, stages)
+        args.run_uuid = status["run_uuid"]
+        _write_json_atomic(status_path(cfg), status)
         if not apexes:
             raise AssessError("recon: no apexes given.")
         _enforce_host_routing(args, args.runtime)
         overall_rc = _run_stages(args, cfg, status, stages, _fingerprint(apexes, args))
     except BaseException as exc:
-        _record_pipeline_error(cfg, status, _describe_error("recon", exc))
+        if status is not None:
+            _record_pipeline_error(cfg, status, _describe_error("recon", exc))
         raise
     finally:
         # When invoked as a detached job child, finalize the row + publish the marker.

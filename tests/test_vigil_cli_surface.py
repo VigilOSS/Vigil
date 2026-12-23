@@ -333,7 +333,7 @@ _COMMAND_TREE = {
     "oob clean": ["-h|--help", "--days=", "--dry-run", "--json"],
     "oob mint": [
         "-h|--help", "--engagement=", "--select", "--client=", "--target-url=", "--param=", "--technique=",
-        "--probe-kind=", "--request-hash=", "--notes=", "--json",
+        "--probe-kind=", "--request-hash=", "--notes=", "--json", "--allow-unresolved-domain",
     ],
     "oob poll": ["-h|--help", "--engagement=", "--select", "--client= (required)", "--lines=", "--json"],
     "oob client": ["-h|--help"],

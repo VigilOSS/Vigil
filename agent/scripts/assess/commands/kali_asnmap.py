@@ -13,6 +13,7 @@ from assess.lib.kali import (
     kali_args_to_kwargs,
     kali_exec,
 )
+from assess.lib.kali_runtime_exec import docker_timeout, docker_timeout_message
 
 # asnmap's data path is gated behind a ProjectDiscovery Cloud (PDCP) API key.
 # Without it the tool exits 0 with EMPTY output — indistinguishable from "this
@@ -52,9 +53,12 @@ def _runtime_has_pdcp_key(container_name: str | None = None):
             check=False,
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=docker_timeout(),
         )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired as exc:
+        print(f"asnmap: {docker_timeout_message(exc)}", file=sys.stderr)
+        return None
+    except FileNotFoundError:
         return None
     if result.returncode == 0:
         return True
