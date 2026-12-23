@@ -933,6 +933,7 @@ def _ingest_request_observation(
     auto_generate_coverage: bool,
     work_item: dict[str, Any] | None = None,
     deferred_service_refreshes: set[int] | None = None,
+    scope_deny: list[str] | None = None,
 ) -> dict[str, Any]:
     scheme, host, _, _ = _parse_url(url)
     _, endpoint, port, service_name = _service_fields_from_url(url)
@@ -989,8 +990,13 @@ def _ingest_request_observation(
         evidence_ref=evidence_ref,
         observation_payload=observation_payload,
     )
-    candidates = coverage_candidates or []
-    if auto_generate_coverage:
+    # An out_of_scope host is recorded as observed inventory but never becomes
+    # work: no coverage item and no work item, and the response says why.
+    from ..scope_admission import matching_carve_out
+
+    carve_out = matching_carve_out(host, scope_deny) if scope_deny else None
+    candidates = [] if carve_out else (coverage_candidates or [])
+    if auto_generate_coverage and carve_out is None:
         candidates = [
             *candidates,
             *_auto_request_coverage_candidates(
@@ -1037,7 +1043,7 @@ def _ingest_request_observation(
         if deferred_service_refreshes is not None and coverage_item["service_id"] is not None:
             deferred_service_refreshes.add(int(coverage_item["service_id"]))
         coverage_items.append(coverage_item)
-    derived_work_item = _derive_work_item(
+    derived_work_item = None if carve_out else _derive_work_item(
         connection,
         engagement_id,
         request_variant=request_variant,
@@ -1047,7 +1053,7 @@ def _ingest_request_observation(
         discovery_source=discovery_source,
         work_item=work_item,
     )
-    return {
+    record = {
         "target": target,
         "service": service,
         "request_variant": request_variant,
@@ -1055,6 +1061,12 @@ def _ingest_request_observation(
         "coverage_items": coverage_items,
         "work_item": derived_work_item,
     }
+    if carve_out:
+        record["coverage_skipped"] = (
+            f"host {host} is carved out by out_of_scope entry '{carve_out}': the observation "
+            "is recorded, but no coverage item or work item is created for it"
+        )
+    return record
 
 
 def ingest_request_observation(
@@ -1086,10 +1098,12 @@ def ingest_request_observation(
     work_item: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     engagement = _engagement_or_404(engagement_id)
+    scope_admission = _engagement_scope_admission(engagement)
     with _common.get_connection() as connection:
         return _ingest_request_observation(
             connection,
             engagement.id,
+            scope_deny=scope_admission[1] if scope_admission is not None else None,
             url=url,
             method=method,
             auth_context=auth_context,
@@ -1122,6 +1136,7 @@ def ingest_request_observations_bulk(
     items: list[dict[str, Any]],
 ) -> dict[str, Any]:
     engagement = _engagement_or_404(engagement_id)
+    scope_admission = _engagement_scope_admission(engagement)
     records: list[dict[str, Any]] = []
     deferred_service_refreshes: set[int] = set()
     with _common.get_connection() as connection:
@@ -1131,6 +1146,7 @@ def ingest_request_observations_bulk(
                     connection,
                     engagement.id,
                     deferred_service_refreshes=deferred_service_refreshes,
+                    scope_deny=scope_admission[1] if scope_admission is not None else None,
                     **item,
                 )
             )
@@ -3051,83 +3067,23 @@ def _web_path_is_high_value(path: str) -> bool:
     return False
 
 
-def _scope_pattern_apex(pattern: str) -> str:
-    """Apex of a scope.json host pattern: strips a leading ``*.`` wildcard.
-
-    ``*.example.com`` and ``example.com`` both reduce to ``example.com``; what
-    the apex then COVERS differs by side (see ``_host_matches_scope_pattern``
-    vs ``_host_matches_deny_pattern``).
-    """
-    p = (pattern or "").strip().lower()
-    if p.startswith("*."):
-        p = p[2:]
-    return p
-
-
-def _scope_pattern_is_wildcard(pattern: str) -> bool:
-    """True for a ``*.example.com``-shaped entry (the only subdomain-expanding
-    entry kind the CLI ``scope.classify_scope_entry`` recognises)."""
-    p = (pattern or "").strip().lower()
-    return p.startswith("*.") and len(p) > 2
-
-
-def _host_matches_scope_pattern(host: str, pattern: str) -> bool:
-    """ALLOWLIST match: ``host`` is the apex of ``pattern`` or a subdomain of it.
-
-    A literal allow entry expands to its subtree here (the HackerOne/Bugcrowd
-    reading of a bare program-scope host). That is deliberately permissive: an
-    over-broad ALLOW only ever ADDS coverage obligations, so it fails in the
-    safe direction for a completeness gate. The denylist does NOT mirror it —
-    see :func:`_host_matches_deny_pattern`.
-    """
-    apex = _scope_pattern_apex(pattern)
-    if not apex or not host:
-        return False
-    return host == apex or host.endswith("." + apex)
-
-
-def _host_matches_deny_pattern(host: str, pattern: str) -> bool:
-    """DENYLIST match — asymmetric with the allowlist ON PURPOSE.
-
-    A wildcard carve-out (``*.staging.example.com``) covers its apex and every
-    subdomain, exactly as on the allow side. A LITERAL carve-out
-    (``example.com``) covers ONLY that one host: the CLI's canonical
-    :func:`scope.entry_matches_host` matches a ``bare_host`` entry by equality,
-    and a scope.json that carves out an apex while listing two dozen of its
-    subdomains as in-scope means the apex host and nothing else.
-
-    The asymmetry is the point. The denylist WINS, so an over-broad deny
-    silently ERASES coverage obligations while an over-broad allow only adds
-    them. Apex-expanding a literal carve-out is what dropped 155 of 176
-    deep-required app units in a prior run: a single literal apex carve-out
-    swallowed every explicitly in-scope wildcard product host, leaving only
-    the non-product hosts behind.
-    """
-    apex = _scope_pattern_apex(pattern)
-    if not apex or not host:
-        return False
-    if _scope_pattern_is_wildcard(pattern):
-        return host == apex or host.endswith("." + apex)
-    return host == apex
-
-
 def _host_admitted_by_scope(
     host: str, allow_patterns: list[str], deny_patterns: list[str]
 ) -> bool:
-    """Scope admission primitive: in the allowlist AND not in the denylist.
+    """Coverage scope admission: an allow root covers ``host`` AND no carve-out does.
 
-    Mirrors the CLI ``scope.host_admitted`` contract (the denylist always wins)
-    so the W3 gate filters route hosts through the same allow/deny semantics the
-    rest of the engagement trusts. Allow and deny matching are NOT the same
-    predicate: only ``*.`` carve-outs extend a denial to a subtree.
+    Delegates to :func:`app.services.scope_admission.coverage_admitted_host`, the
+    canonical scope matcher (host, ``*.`` wildcard, ``*test*.example.com``
+    pattern, CIDR and URL entries mean what they mean in the CLI oracle). The
+    denylist always wins and never expands: a literal carve-out denies that one
+    host, a wildcard its apex and subtree, a pattern every host it matches. A
+    literal ALLOW root also admits its subdomains, so the completeness gates
+    over-count obligations rather than miss a sibling; an empty allowlist admits
+    every host the denylist does not cover.
     """
-    if not host:
-        return False
-    if not any(_host_matches_scope_pattern(host, p) for p in allow_patterns):
-        return False
-    if any(_host_matches_deny_pattern(host, p) for p in deny_patterns):
-        return False
-    return True
+    from ..scope_admission import coverage_admitted_host
+
+    return coverage_admitted_host(host, allow_patterns, deny_patterns)
 
 
 def _engagement_scope_admission(engagement: Any) -> tuple[list[str], list[str]] | None:
@@ -3137,9 +3093,9 @@ def _engagement_scope_admission(engagement: Any) -> tuple[list[str], list[str]] 
     ``hosts``/``scope_hosts`` allowlist and ``out_of_scope`` denylist that
     :class:`~app.services.engagements.EngagementView` already exposes — so the
     gate scopes route hosts through the exact admission inputs the rest of the
-    backend uses. Returns ``None`` (caller fails OPEN, keeping the gate firing)
-    when scope cannot be determined or no allowlist is present, rather than
-    silently dropping every host and disabling the gate.
+    backend uses. Returns ``None`` (caller fails OPEN, keeping every host) when
+    scope cannot be determined or declares neither list. With carve-outs but no
+    allowlist the caller still denies the carved-out hosts.
     """
     from .. import engagements as _engagements  # local import avoids any cycle
 
@@ -3148,9 +3104,9 @@ def _engagement_scope_admission(engagement: Any) -> tuple[list[str], list[str]] 
     except Exception:  # pragma: no cover — defensive; never break the gate
         return None
     allow = [p for p in (view.scope_hosts or []) if p]
-    if not allow:
-        return None
     deny = [p for p in (view.out_of_scope or []) if p]
+    if not allow and not deny:
+        return None
     return allow, deny
 
 

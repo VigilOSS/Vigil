@@ -1141,6 +1141,20 @@ def test_out_of_scope_covers_url_form_entry(module):
     ) is False
 
 
+def test_out_of_scope_covers_a_mid_label_wildcard_pattern(module):
+    for host in ("foo-test-bar.example.com", "qa.test.example.com", "test.example.com"):
+        assert module._out_of_scope_covers(["*test*.example.com"], host) is True, host
+    assert module._out_of_scope_covers(["*test*.example.com"], "app.example.com") is False
+    assert module._out_of_scope_covers(["*test*.example.com"], "test.example.net") is False
+
+
+def test_a_pattern_scope_entry_routes_below_a_literal(module):
+    pattern = module._scope_match_score("*api*.example.com", "foo-api.example.com")
+    literal = module._scope_match_score("foo-api.example.com", "foo-api.example.com")
+    assert pattern is not None and literal is not None and pattern < literal
+    assert module._scope_match_score("*api*.example.com", "www.example.com") is None
+
+
 def test_out_of_scope_covers_cidr_against_resolved_ip(module):
     # In-range resolved IP → covered (drop).
     assert module._out_of_scope_covers(

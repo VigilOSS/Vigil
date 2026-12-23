@@ -215,3 +215,27 @@ def test_a_caller_field_scope_is_not_described_as_one_host_per_seed() -> None:
     (warning,) = [w for w in fence.warnings if "no crawlable host" in w]
     assert "each seed stays on its own host" not in warning
     assert "rdn" in warning
+
+
+def test_a_mid_label_wildcard_carve_out_is_excluded_from_a_wildcard_crawl() -> None:
+    argv = _fence(["*.example.com"], out_of_scope=["*test*.example.com"])
+    seed = "https://app.example.com/"
+
+    for carved_out in (
+        "https://foo-test-bar.example.com/",
+        "https://test.example.com/login",
+        "https://api.staging-test.example.com:8443/v1",
+    ):
+        assert not _follows(argv, seed, carved_out), carved_out
+    assert _follows(argv, seed, "https://shop.example.com/")
+    assert _follows(argv, seed, "https://example.com/")
+
+
+def test_a_mid_label_wildcard_root_lets_the_crawl_follow_matching_hosts_only() -> None:
+    argv = _fence(["*api*.example.com"])
+    seed = "https://foo-api.example.com/"
+
+    assert _follows(argv, seed, "https://api.example.com/v2")
+    assert _follows(argv, seed, "https://eu.api-gw.example.com/")
+    assert not _follows(argv, seed, "https://www.example.com/")
+    assert not _follows(argv, seed, "https://api.example.com.evil.example/")

@@ -660,9 +660,12 @@ def _main(argv: list[str], *, project_mode: str | None = None) -> None:
         "--out-of-scope",
         action="append",
         default=[],
-        metavar="HOST|*.WILDCARD|CIDR",
+        metavar="HOST|*.WILDCARD|PATTERN|CIDR|URL",
         help="Out-of-scope carve-out excluded even when an in-scope wildcard "
-             "would match it; repeatable. web/android only.",
+             "would match it: a host, *.example.com, a pattern such as "
+             "*test*.example.com ('*' matches any run of host characters, dots "
+             "included, left of a literal suffix of two or more labels), a CIDR, "
+             "or an http(s) URL; repeatable. Any other shape is refused. web/android only.",
     )
     create_p.add_argument(
         "--rate-limit",
@@ -713,7 +716,13 @@ def _main(argv: list[str], *, project_mode: str | None = None) -> None:
         "add-oos", help="Add out-of-scope carve-out(s) to an engagement"
     )
     add_oos_p.add_argument("key")
-    add_oos_p.add_argument("entries", nargs="+", metavar="HOST|*.WILDCARD|CIDR")
+    add_oos_p.add_argument(
+        "entries",
+        nargs="+",
+        metavar="HOST|*.WILDCARD|PATTERN|CIDR|URL",
+        help="Carve-out entries, same shapes as `create --out-of-scope` "
+             "(e.g. *test*.example.com); any other shape is refused.",
+    )
     remove_oos_p = engagement_sub.add_parser(
         "remove-oos", help="Remove an out-of-scope carve-out from an engagement"
     )
@@ -734,7 +743,12 @@ def _main(argv: list[str], *, project_mode: str | None = None) -> None:
         "add-host", help="Add authorization root(s) to canonical scope.json"
     )
     add_host_p.add_argument("key")
-    add_host_p.add_argument("entries", nargs="+", metavar="HOST|*.WILDCARD|CIDR")
+    add_host_p.add_argument(
+        "entries",
+        nargs="+",
+        metavar="HOST|*.WILDCARD|PATTERN|CIDR|URL",
+        help="Authorization roots, same shapes as `create --out-of-scope`.",
+    )
     set_rate_p = engagement_sub.add_parser(
         "set-rate-limit", help="Set the canonical HTTP request-rate ceiling"
     )
@@ -2323,7 +2337,7 @@ def _engagement_create(args: argparse.Namespace, install_root: Path) -> CreatedE
                     asked = True
             if not args.out_of_scope:
                 oos_raw = _ask_optional(
-                    "Out-of-scope carve-outs (space-separated host / *.wildcard, blank for none)"
+                    "Out-of-scope carve-outs (space-separated host / *.wildcard / *test*.example.com pattern, blank for none)"
                 )
                 if oos_raw:
                     args.out_of_scope.extend(oos_raw.split())

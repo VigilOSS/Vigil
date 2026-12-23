@@ -559,6 +559,9 @@ export type PerHostOutcome = {
 /** A tech-component row whose `provenance.waf` is not a structured WAF measurement, so it closes no host's WAF tier. */
 export type IgnoredWafMeasurement = { intel_id: number; problem: string | null };
 
+/** A stored scope.json entry no scope consumer can match, with the parser's reason. */
+export type UnsupportedScopeEntry = { list: "hosts" | "out_of_scope"; entry: string; problem: string };
+
 export type PerHostEngagementSignals = {
   waf_intel_count?: number;
   /** Tech-component rows carrying a valid structured measurement (`provenance.waf`). */
@@ -566,6 +569,7 @@ export type PerHostEngagementSignals = {
   waf_measurements_ignored?: IgnoredWafMeasurement[];
   tech_scan_intel_count?: number;
   osint_intel_total?: number;
+  unsupported_scope_entries?: UnsupportedScopeEntry[];
 };
 
 export type PerHostCoverageDeferral = {

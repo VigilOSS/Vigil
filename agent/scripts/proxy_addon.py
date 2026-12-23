@@ -13,6 +13,7 @@ in sync with the orchestrator (filesystem scan as fallback).
 
 import calendar
 import email.utils
+import functools
 import hashlib
 import ipaddress
 import json
@@ -33,8 +34,11 @@ from assess.lib.classify_buckets import (
     classify_from_fields,
 )
 from assess.lib.params import header_schema_from_headers
+from assess.lib.scope import classify_scope_entry as _classify_scope_entry
+from assess.lib.scope import entry_matches_host as _entry_matches_host
 from assess.lib.scope import required_headers as _scope_required_headers
 from assess.lib.scope import scope_enforcement as _scope_enforcement
+from assess.lib.scope import scope_entry_problem as _scope_entry_problem
 from mitmproxy import ctx, http
 
 # ---------------------------------------------------------------------------
@@ -228,14 +232,28 @@ def _coerce_scope_priority(raw) -> int:
         return 0
 
 
+@functools.lru_cache(maxsize=1024)
+def _pattern_entry(pattern: str) -> dict | None:
+    """The canonical classification of a ``*``-bearing host pattern, else None."""
+    entry = _classify_scope_entry(pattern)
+    return entry if entry is not None and entry["entry_kind"] == "pattern" else None
+
+
 def _scope_match_score(pattern: str, hostname: str) -> int | None:
     """Return a match score for ``pattern`` against ``hostname``, or None on no match.
 
     Higher score wins. Literal matches outrank wildcards; narrower wildcards
     outrank broader ones. The score encodes "literal vs wildcard" in the high
-    bits so a literal always beats any wildcard regardless of length.
+    bits so a literal always beats any wildcard regardless of length. A
+    mid-label pattern (``*api*.example.com``) is matched by the canonical scope
+    matcher and scores like a wildcard by its literal length.
     """
     if not pattern:
+        return None
+    if "*" in pattern and not (pattern.startswith("*.") and pattern.count("*") == 1):
+        entry = _pattern_entry(pattern)
+        if entry is not None and _entry_matches_host(entry, hostname):
+            return len(pattern.replace("*", ""))
         return None
     if pattern.startswith("*."):
         suffix = pattern[1:]  # e.g. ".example.com"
@@ -248,6 +266,39 @@ def _scope_match_score(pattern: str, hostname: str) -> int | None:
         # Literal: encode in the high bits so it always beats wildcards.
         return 1_000_000 + len(pattern)
     return None
+
+
+_warned_unmatchable_out_of_scope: set[tuple[str, str]] = set()
+
+
+def _out_of_scope_entry_problem(entry: str) -> str | None:
+    """Why ``_out_of_scope_covers`` can never match ``entry``, or None.
+
+    The proxy also binds a host/path carve-out (``example.com/admin``) at host
+    granularity, so only an entry with no usable host at all is a problem here.
+    """
+    problem = _scope_entry_problem(entry)
+    if problem is None:
+        return None
+    if "/" in entry and "://" not in entry:
+        host = entry.split("/", 1)[0].strip()
+        if host and _scope_entry_problem(host) is None:
+            return None
+    return problem
+
+
+def _warn_unmatchable_out_of_scope(key: str, patterns: list[str]) -> None:
+    """WARN once per engagement entry that suppresses no captured flow."""
+    for entry in patterns:
+        problem = _out_of_scope_entry_problem(entry)
+        if problem is None or (key, entry) in _warned_unmatchable_out_of_scope:
+            continue
+        _warned_unmatchable_out_of_scope.add((key, entry))
+        ctx.log.warn(
+            f"proxy_addon: engagement {key!r} out_of_scope entry {entry!r} is not a "
+            f"supported scope shape ({problem}); it suppresses no captured flow. "
+            f"Replace it with `vigil engagement remove-oos {key} '{entry}'` and add-oos."
+        )
 
 
 def _content_type_family(content_type: str) -> str:
@@ -643,6 +694,7 @@ class CaseCollector:
                 for item in out_of_scope_raw
                 if isinstance(item, str) and str(item).strip()
             ]
+            _warn_unmatchable_out_of_scope(key, out_of_scope_patterns)
             scope_priority = _coerce_scope_priority(row.get("scope_priority", 0))
             updated_at = str(row.get("updated_at") or "")
             capture_policy = _normalize_capture_policy(row.get("capture_policy"))
@@ -701,6 +753,7 @@ class CaseCollector:
                 continue
             scope_patterns = self._scope_patterns_from_dict(scope_data)
             out_of_scope_patterns = self._out_of_scope_patterns_from_dict(scope_data)
+            _warn_unmatchable_out_of_scope(engagement_dir.name, out_of_scope_patterns)
             scope_enforcement = _scope_enforcement(scope_data)
             scope_priority = _coerce_scope_priority(scope_data.get("scope_priority", 0))
             try:

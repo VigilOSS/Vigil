@@ -359,20 +359,26 @@ def _coverage_endpoint_host(endpoint: str) -> str:
         return host
     return stripped
 
-def _readiness_host_problem(host: str, scope_allow: list[str]) -> str | None:
+def _readiness_host_problem(
+    host: str, scope_allow: list[str], scope_deny: list[str]
+) -> str | None:
     """Why a value extracted from a service, surface or deferral is not a host
     the per-host readiness set can key on; None when it is one.
 
     A host parses as an IP literal or a multi-label DNS hostname
     (:func:`app_units._is_valid_hostname`) and is not a loopback name. A value a
     scope.json host pattern covers is a host whatever its shape, so a scoped
-    single-label lab host or ``localhost`` target stays.
+    single-label lab host or ``localhost`` target stays. A host an
+    ``out_of_scope`` entry covers is never readiness work.
     """
     if not host:
         return "names no host (a bare path, or a request method with no URL)"
-    from .coverage import _host_matches_scope_pattern
+    from ..scope_admission import coverage_allows, matching_carve_out
 
-    if any(_host_matches_scope_pattern(host, pattern) for pattern in scope_allow):
+    carve_out = matching_carve_out(host, scope_deny)
+    if carve_out is not None:
+        return f"carved out by out_of_scope entry '{carve_out}'"
+    if coverage_allows(host, scope_allow):
         return None
     if not _is_valid_hostname(host):
         return "not a hostname or IP address (DNS label rules)"
@@ -1128,14 +1134,16 @@ def per_host_coverage(engagement_id: int) -> dict[str, Any]:
     # is not a host (a bare path, an HTTP method, a glob, a single label, a
     # loopback name the scope does not list) keys no row; it is listed in
     # ``excluded_host_values`` instead of being dropped unseen.
+    from ..scope_admission import unsupported_scope_entries
     from .coverage import _engagement_scope_admission  # coverage imports this module
 
     scope_admission = _engagement_scope_admission(engagement)
     scope_allow = scope_admission[0] if scope_admission is not None else []
+    scope_deny = scope_admission[1] if scope_admission is not None else []
     excluded_host_values: list[dict[str, Any]] = []
 
     def _admit(value: str, host: str, source: str, row_id: Any) -> bool:
-        reason = _readiness_host_problem(host, scope_allow)
+        reason = _readiness_host_problem(host, scope_allow, scope_deny)
         if reason is None:
             return True
         excluded_host_values.append({
@@ -1360,6 +1368,9 @@ def per_host_coverage(engagement_id: int) -> dict[str, Any]:
             "tech_scan_intel_count": len(tech_fingerprint_rows),
             "osint_intel_total": len(live_tech_components) + int(people_count) + int(breach_count),
             "excluded_host_value_count": len(excluded_host_values),
+            # Stored scope.json entries no consumer can match (an ignored
+            # carve-out leaves the hosts it meant to exclude in scope).
+            "unsupported_scope_entries": unsupported_scope_entries(scope_allow, scope_deny),
         },
         "excluded_host_values": excluded_host_values,
     }

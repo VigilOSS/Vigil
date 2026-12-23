@@ -53,10 +53,17 @@ host_in_scope() {
             return 0
         fi
         wildcard_domain="${allowed#*.}"
-        if [[ "$allowed" == "*."* ]]; then
+        if [[ "$allowed" == "*."* && "$wildcard_domain" != *"*"* ]]; then
             case "$host" in
                 *".$wildcard_domain"|"$wildcard_domain") return 0 ;;
             esac
+        elif [[ "$allowed" == *"*"* && "$allowed" =~ ^[a-z0-9.*-]+$ \
+                && "${allowed##*\*}" =~ ^[a-z0-9-]*(\.[a-z0-9-]+){2,}$ ]]; then
+            # A pattern entry (scope_entries.py): each `*` matches any run of
+            # host characters, dots included, left of a literal suffix of two
+            # or more labels; the unquoted glob is exactly that match.
+            # shellcheck disable=SC2053
+            [[ "$host" == $allowed ]] && return 0
         fi
     done
 

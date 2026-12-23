@@ -728,3 +728,46 @@ def test_per_host_coverage_keeps_single_label_and_loopback_hosts_scope_names(
 
     assert sorted(row["host"] for row in body["hosts"]) == ["intranet", "localhost"]
     assert [entry["value"] for entry in body["excluded_host_values"]] == ["https://wiki/login"]
+
+
+def test_per_host_coverage_excludes_hosts_an_out_of_scope_entry_carves_out(
+    client, isolate_settings
+):
+    engagement_dir = write_engagement(isolate_settings["engagements_dir"], key=ENGAGEMENT_KEY)
+    scope_path = engagement_dir / "scope.json"
+    import json
+
+    scope = json.loads(scope_path.read_text(encoding="utf-8"))
+    scope["hosts"] = ["*.example.com"]
+    scope["out_of_scope"] = ["*test*.example.com", "legacy.example.com"]
+    scope_path.write_text(json.dumps(scope), encoding="utf-8")
+    assert client.get(f"/engagements/{ENGAGEMENT_KEY}").status_code == 200
+    _create_service(client, endpoint="https://app.example.com:443")
+    _create_service(client, endpoint="https://foo-test-bar.example.com:443")
+    _create_surface(client, target_descriptor="https://legacy.example.com/login")
+
+    body = client.get(f"{ASSESSMENT_BASE}/coverage-readiness/by-host").json()
+
+    assert [row["host"] for row in body["hosts"]] == ["app.example.com"]
+    by_host = {entry["host"]: entry for entry in body["excluded_host_values"]}
+    assert set(by_host) == {"foo-test-bar.example.com", "legacy.example.com"}
+    assert "*test*.example.com" in by_host["foo-test-bar.example.com"]["reason"]
+    assert "legacy.example.com" in by_host["legacy.example.com"]["reason"]
+
+
+def test_per_host_coverage_names_scope_entries_no_consumer_can_match(client, isolate_settings):
+    engagement_dir = write_engagement(isolate_settings["engagements_dir"], key=ENGAGEMENT_KEY)
+    scope_path = engagement_dir / "scope.json"
+    import json
+
+    scope = json.loads(scope_path.read_text(encoding="utf-8"))
+    scope["hosts"] = ["*.example.com"]
+    scope["out_of_scope"] = ["staging*", "*test*.example.com"]
+    scope_path.write_text(json.dumps(scope), encoding="utf-8")
+    assert client.get(f"/engagements/{ENGAGEMENT_KEY}").status_code == 200
+
+    body = client.get(f"{ASSESSMENT_BASE}/coverage-readiness/by-host").json()
+
+    unsupported = body["engagement_signals"]["unsupported_scope_entries"]
+    assert [(entry["list"], entry["entry"]) for entry in unsupported] == [("out_of_scope", "staging*")]
+    assert unsupported[0]["problem"]

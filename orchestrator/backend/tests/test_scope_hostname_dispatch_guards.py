@@ -567,6 +567,75 @@ def test_literal_deny_entry_does_not_apex_expand(host: str, admitted: bool) -> N
     assert _host_admitted_by_scope(host, allow, deny) is admitted
 
 
+@pytest.mark.parametrize(
+    "host,admitted",
+    [
+        ("app.example.com", True),
+        ("foo-test-bar.example.com", False),
+        ("qa.test.example.com", False),
+        ("footest1.example.com", False),
+        ("admin.example.com", False),
+        ("10.0.0.7", False),
+        ("10.0.1.7", True),
+    ],
+)
+def test_every_carve_out_shape_is_denied_by_the_admission_primitive(host: str, admitted: bool) -> None:
+    """Pattern, URL and CIDR carve-outs deny exactly what the CLI oracle denies."""
+    from app.services.state_manager.coverage import _host_admitted_by_scope
+
+    allow = ["*.example.com", "10.0.0.0/16"]
+    deny = ["*test*.example.com", "https://admin.example.com/panel", "10.0.0.0/24"]
+    assert _host_admitted_by_scope(host, allow, deny) is admitted
+
+
+def test_an_out_of_scope_only_scope_still_denies_its_carve_outs() -> None:
+    from app.services.state_manager.coverage import _host_admitted_by_scope
+
+    assert _host_admitted_by_scope("app.example.com", [], ["*test*.example.com"]) is True
+    assert _host_admitted_by_scope("foo-test.example.com", [], ["*test*.example.com"]) is False
+
+
+def test_a_pattern_carve_out_mints_no_app_unit(client, isolate_settings) -> None:
+    key = "2026-07-24-000000-i10-pattern-carveout"
+    _write_engagement(
+        isolate_settings["engagements_dir"],
+        key=key,
+        scope_hosts=["*.example.com"],
+        out_of_scope=["*test*.example.com"],
+    )
+    eng_id, base = _register(client, key)
+    for host in ("app.example.com", "foo-test-bar.example.com"):
+        _surface(client, base, surface_type="object_reference", descriptor=f"{host} /account")
+
+    state_manager.score_application_units(eng_id)
+    hosts = _hosts(state_manager.list_application_units(eng_id))
+    assert "app.example.com" in hosts
+    assert "foo-test-bar.example.com" not in hosts
+
+
+def test_an_observation_on_a_carved_out_host_creates_no_coverage_work(client, isolate_settings) -> None:
+    key = "2026-07-24-000000-i10-pattern-observation"
+    _write_engagement(
+        isolate_settings["engagements_dir"],
+        key=key,
+        scope_hosts=["*.example.com"],
+        out_of_scope=["*test*.example.com"],
+    )
+    eng_id, base = _register(client, key)
+
+    in_scope = _observe_linked(client, base, "https://app.example.com/api/orders?q=1")
+    carved = _observe_linked(client, base, "https://foo-test-bar.example.com/api/orders?q=1")
+
+    assert in_scope["coverage_items"]
+    assert carved["coverage_items"] == []
+    assert carved["work_item"] is None
+    assert "*test*.example.com" in carved["coverage_skipped"]
+    items = state_manager.list_coverage_items(eng_id)
+    assert {item["request_variant_id"] for item in items if item["request_variant_id"]} == {
+        in_scope["request_variant"]["id"]
+    }
+
+
 def test_apex_carveout_keeps_enumerated_subdomain_units(client, isolate_settings) -> None:
     """End-to-end: an engagement that carves out the bare apex while listing its
     subdomains as in-scope keeps every subdomain app unit and depth-ledger row.

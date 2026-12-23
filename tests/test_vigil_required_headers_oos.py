@@ -27,6 +27,7 @@ from vigil_cli.engagements import (
     unset_engagement_header,
 )
 from vigil_cli.paths import agent_root
+from vigil_cli.scope_entries import ACCEPTED_SCOPE_SHAPES
 
 
 # --------------------------------------------------------------------------- #
@@ -85,6 +86,22 @@ def test_out_of_scope_normalizes_and_dedups():
 def test_out_of_scope_rejects_whitespace():
     with pytest.raises(SystemExit):
         resolve_out_of_scope(["two hosts.com"])
+
+
+def test_out_of_scope_accepts_a_mid_label_wildcard_pattern():
+    assert resolve_out_of_scope(["*TEST*.example.com", "https://Admin.example.com/x"]) == [
+        "*test*.example.com",
+        "https://admin.example.com/x",
+    ]
+
+
+@pytest.mark.parametrize("raw", ["staging*", "*.example*.com", "example.com/admin", "foo*.com"])
+def test_out_of_scope_refuses_an_entry_no_consumer_could_match(raw):
+    with pytest.raises(SystemExit) as exc:
+        resolve_out_of_scope([raw])
+    message = str(exc.value)
+    assert raw in message
+    assert ACCEPTED_SCOPE_SHAPES in message
 
 
 # --------------------------------------------------------------------------- #
@@ -175,6 +192,30 @@ def test_add_and_remove_oos_roundtrip(tmp_path):
     assert merged == ["a.target.example", "*.m.target.example"]
     assert json.loads((eng / "scope.json").read_text())["out_of_scope"] == ["a.target.example", "*.m.target.example"]
     assert remove_out_of_scope(tmp_path, "eng1", "a.target.example") == ["*.m.target.example"]
+
+
+def test_add_oos_refuses_an_unclassifiable_entry_and_writes_nothing(tmp_path):
+    eng = _make_engagement(tmp_path)
+    before = (eng / "scope.json").read_text()
+    with pytest.raises(SystemExit):
+        add_out_of_scope(tmp_path, "eng1", ["a.target.example", "staging*"])
+    assert (eng / "scope.json").read_text() == before
+
+
+def test_remove_oos_matches_the_canonical_form_and_a_legacy_raw_entry(tmp_path, capsys):
+    eng = _make_engagement(tmp_path)
+    add_out_of_scope(tmp_path, "eng1", ["*test*.target.example"])
+    scope_path = eng / "scope.json"
+    scope = json.loads(scope_path.read_text())
+    scope["out_of_scope"].append("staging*")
+    scope_path.write_text(json.dumps(scope))
+    capsys.readouterr()
+    assert remove_out_of_scope(tmp_path, "eng1", "*TEST**.target.example") == ["staging*"]
+    # The legacy entry still stored matches nothing anywhere, so every edit names it.
+    err = capsys.readouterr().err
+    assert "'staging*'" in err and "vigil engagement remove-oos eng1" in err
+    assert remove_out_of_scope(tmp_path, "eng1", "staging*") == []
+    assert "staging*" not in capsys.readouterr().err
 
 
 def test_add_track_preserves_existing_phase_and_initializes_only_new_track(tmp_path):

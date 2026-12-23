@@ -3715,6 +3715,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         ),
         notes=(
             "Read-only scope oracle — pure composition over the scope primitives, no writes and no backend/network call. Every verdict names the exact allow/deny entry that drove the decision (denylist wins).",
+            "Entry kinds (`allow_entry_kind` / `deny_entry_kind`), read the same way on both lists: `bare_host` (that host or IP), `wildcard` (`*.example.com`: the apex and every subdomain), `pattern` (`*test*.example.com`: each `*` matches any run of host characters, dots included, left of a literal suffix of two or more labels), `cidr`, and `url` (its host). An entry no kind accepts matches nothing and is named on stderr whenever scope loads; `vigil engagement add-oos` / `add-host` / `create --out-of-scope` refuse it.",
             "--json emits the verdict structs; the text view emits a vendor-SaaS WARN to stderr when a host matches a known SaaS-fronted suffix.",
         ),
     ),
@@ -4555,7 +4556,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         notes=(
             "`--db` is a TOGGLE, not a path: the work buffer is backend-owned (ADR 0013), so any non-empty value enables the `ingest endpoints` step for crawled URLs.",
             "The bulk httpx liveness stage may route to the audited HOST path (Docker Desktop on macOS can wedge its proxy under bulk container egress); the katana crawl and any authenticated/exploit HTTP ALWAYS stay in the isolated container.",
-            "The katana crawl follows only the hosts scope.json declares (`scope.crawl_fence`): with no wildcard entry each seed stays on its own host (`-fs fqdn`), a `*.example.com` entry lets it follow that apex and every subdomain (a custom `-fs` host regex), an anchored `-cs` regex admits exactly the declared hosts, and each `out_of_scope` host is excluded with `-cos`. stderr names the fence and any seed scope.json does not declare. `-fs`, `-cs`, `-ns` (or their long forms) in --katana-extra-args replace the fence with a WARN: the run then crawls the boundary you stated, and the audit row records the argv.",
+            "The katana crawl follows only the hosts scope.json declares (`scope.crawl_fence`): with no wildcard or pattern entry each seed stays on its own host (`-fs fqdn`), a `*.example.com` entry lets it follow that apex and every subdomain and a `*api*.example.com` pattern every host it matches (a custom `-fs` host regex), an anchored `-cs` regex admits exactly the declared hosts, and each `out_of_scope` host or pattern is excluded with `-cos`. stderr names the fence and any seed scope.json does not declare. `-fs`, `-cs`, `-ns` (or their long forms) in --katana-extra-args replace the fence with a WARN: the run then crawls the boundary you stated, and the audit row records the argv.",
             "The dead-host revalidation pass is on by default so a service on a non-standard port is not silently undercounted — disable it only when you already know the port surface.",
         ),
     ),

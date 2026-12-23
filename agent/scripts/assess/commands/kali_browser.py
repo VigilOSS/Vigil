@@ -111,6 +111,9 @@ def entry_matches(entry, host):
             return False
     if kind == "wildcard":
         return host == entry_host or host.endswith("." + entry_host)
+    if kind == "pattern":
+        # The host side ships the canonical pattern regex (scope_entries.host_pattern_regex).
+        return re.fullmatch(entry.get("regex") or "(?!)", host) is not None
     return host == entry_host
 
 def host_admitted(host):
@@ -673,8 +676,23 @@ def _host(url: str) -> str:
 
 
 def _attribution_entries(entries: list[dict[str, str]]) -> list[dict[str, str]]:
-    """Reduce classified scope entries to what the in-container driver matches on."""
-    return [{"entry_kind": entry["entry_kind"], "host": entry["host"]} for entry in entries]
+    """Reduce classified scope entries to what the in-container driver matches on.
+
+    A ``pattern`` entry also carries its canonical regex, so the driver matches
+    it without a copy of the pattern rules.
+    """
+    return [
+        {
+            "entry_kind": entry["entry_kind"],
+            "host": entry["host"],
+            **(
+                {"regex": scope_lib.host_pattern_regex(entry["host"])}
+                if entry["entry_kind"] == "pattern"
+                else {}
+            ),
+        }
+        for entry in entries
+    ]
 
 
 def _scope_attribution(

@@ -793,13 +793,11 @@ type ReadinessDetailsProps = {
 // in this codebase: backend tables are canonical, the UI is a view onto them.
 
 function isWildcardScopeEntry(raw: string): boolean {
-  // Mirror the backend scope classifier (agent/scripts/assess/lib/scope.py:
-  // `classify_scope_entry`): only the `*.<host>` shape is treated as a
-  // wildcard. The previous heuristic flagged any `?` as a wildcard, which
-  // misclassified URL scope entries like `https://app.example.com/path?x=1`
-  // — those would then drop out of `scopeLiterals`, leaving an in-scope
-  // literal host hidden from the matrix under the default filter.
-  return raw.trim().startsWith("*.");
+  // Mirror the canonical scope classifier (src/vigil_cli/scope_entries.py):
+  // a `*` only ever appears in a wildcard (`*.<host>`) or pattern
+  // (`*test*.example.com`) entry, and a URL entry never carries one, so a
+  // `?` in `https://app.example.com/path?x=1` keeps that literal host visible.
+  return raw.includes("*");
 }
 
 // Classify scope.json `hosts` entries into the set of explicit literal
@@ -961,6 +959,7 @@ function EngagementSignalsCard({ engagementKey, perHost }: { engagementKey: stri
   const signals = perHost.engagement_signals ?? {};
   const entries = Object.entries(ENGAGEMENT_SIGNAL_LABELS) as Array<[keyof typeof ENGAGEMENT_SIGNAL_LABELS, string]>;
   const ignored = signals.waf_measurements_ignored ?? [];
+  const unsupportedScope = signals.unsupported_scope_entries ?? [];
   // Render even when every value is 0/undefined — a row of zeros is itself
   // useful operator signal ("OSINT hasn't run yet").
   return (
@@ -1000,6 +999,29 @@ function EngagementSignalsCard({ engagementKey, perHost }: { engagementKey: stri
                   Tech stack record #{entry.intel_id}
                 </a>
                 {entry.problem ? <>: {entry.problem}</> : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {unsupportedScope.length > 0 && (
+        // An entry the canonical scope parser rejects matches no host anywhere:
+        // a carve-out of that shape leaves its hosts in scope.
+        <div className="readiness-waf-ignored" role="group" aria-label="Unsupported scope entries">
+          <p>
+            <strong>
+              {unsupportedScope.length.toLocaleString("en-US")} scope.json{" "}
+              {unsupportedScope.length === 1 ? "entry matches" : "entries match"} no host
+            </strong>
+            : replace {unsupportedScope.length === 1 ? "it" : "them"} with a supported shape
+            (<code>vigil engagement remove-oos</code> / <code>add-oos</code>).
+          </p>
+          <ul>
+            {unsupportedScope.map((entry) => (
+              <li key={`${entry.list}:${entry.entry}`}>
+                <code>{entry.list}</code> <code>{entry.entry}</code>
+                {entry.list === "out_of_scope" ? " (the hosts it was meant to carve out read as in scope)" : null}
+                : {entry.problem}
               </li>
             ))}
           </ul>

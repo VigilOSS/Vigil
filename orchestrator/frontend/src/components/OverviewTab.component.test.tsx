@@ -534,6 +534,27 @@ it("says whether a WAF fronts each host whose WAF tier was measured, and names m
   }
 });
 
+it("names stored scope entries no scope consumer can match", async () => {
+  vi.mocked(getReportReadiness).mockResolvedValue(ready({
+    per_host_coverage: {
+      objectives: ["osint"],
+      scope_hosts: ["*.acme.example"],
+      hosts: [],
+      engagement_signals: {
+        waf_intel_count: 0, tech_scan_intel_count: 0, osint_intel_total: 0,
+        unsupported_scope_entries: [
+          { list: "out_of_scope", entry: "staging*", problem: "the last '*' must be followed by a literal suffix such as .example.com" },
+        ],
+      },
+    },
+  }));
+  render(<OverviewTab {...props} />);
+  const group = await screen.findByRole("group", { name: "Unsupported scope entries" });
+  expect(group.textContent).toContain("1 scope.json entry matches no host");
+  expect(group.textContent).toContain("staging*");
+  expect(group.textContent).toContain("the hosts it was meant to carve out read as in scope");
+});
+
 it("says the engagement summary could not be read instead of loading forever", () => {
   const view = render(<OverviewTab {...props} summaryLoadError="summary read failed (500)" />);
   const attention = screen.getByRole("heading", { name: "Needs attention" }).closest("section")!;

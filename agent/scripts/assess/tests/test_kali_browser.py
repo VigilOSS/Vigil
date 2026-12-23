@@ -23,6 +23,7 @@ import contextlib
 import io
 import ipaddress
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -128,6 +129,7 @@ def _driver_host_admitted(allow: list[dict], deny: list[dict]):
     ]
     namespace: dict = {
         "ipaddress": ipaddress,
+        "re": re,
         "allow_entries": allow,
         "deny_entries": deny,
     }
@@ -624,6 +626,30 @@ def test_driver_attribution_matcher_mirrors_the_shared_scope_primitive(host, adm
     assert driver_admitted(host) is admitted
     # The in-container matcher must answer exactly what every other scope-reading
     # surface answers; drift here silently mis-attributes live traffic.
+    assert scope_lib.host_admitted(host, allow, deny) is admitted
+
+
+@pytest.mark.parametrize(
+    "host,admitted",
+    [
+        ("app.example.com", True),
+        ("foo-test-bar.example.com", False),
+        ("a.test.example.com", False),
+        ("foo-api.example.net", True),
+        ("www.example.net", False),
+    ],
+)
+def test_driver_attribution_matcher_honours_mid_label_wildcard_patterns(host, admitted):
+    scope = {
+        "hosts": ["*.example.com", "*api*.example.net"],
+        "out_of_scope": ["*test*.example.com"],
+    }
+    allow = scope_lib.scope_entries(scope)
+    deny = scope_lib.out_of_scope_entries(scope)
+    driver_admitted = _driver_host_admitted(
+        kb._attribution_entries(allow), kb._attribution_entries(deny)
+    )
+    assert driver_admitted(host) is admitted
     assert scope_lib.host_admitted(host, allow, deny) is admitted
 
 

@@ -237,6 +237,7 @@ from here; make the `vigil assess` recording calls from the host once this retur
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.parse
 import urllib.request
@@ -248,6 +249,25 @@ def _bare_host(value: str) -> str:
     if "//" not in raw:
         raw = "//" + raw
     return (urllib.parse.urlsplit(raw).hostname or "").strip(".").lower()
+
+
+def _entry_covers(entry, host: str) -> bool:
+    """Whether one scope.json host, `*.` wildcard or `*` pattern entry covers `host`.
+
+    Reads those shapes as vigil_cli.scope_entries does; a CIDR entry matches
+    only its network address here.
+    """
+    entry = str(entry).strip().lower()
+    if not host or not entry:
+        return False
+    if "*" in entry and not (entry.startswith("*.") and entry.count("*") == 1):
+        # A pattern: each `*` matches any run of host characters, dots included.
+        regex = "[a-z0-9_.-]*".join(re.escape(part) for part in entry.split("*"))
+        return re.fullmatch(regex, host) is not None
+    if entry.startswith("*."):
+        apex = _bare_host(entry[2:])
+        return bool(apex) and (host == apex or host.endswith("." + apex))
+    return host == _bare_host(entry)
 
 
 def scoped_host(value: str) -> str:
@@ -267,14 +287,14 @@ def scoped_host(value: str) -> str:
     scope_path = "/engagements/" + os.environ.get("ENGAGEMENT_KEY", "") + "/scope.json"
     with open(scope_path, encoding="utf-8") as fh:
         scope = json.load(fh)
+    for entry in scope.get("out_of_scope") or []:
+        if _entry_covers(entry, host):
+            raise SystemExit(
+                f"{{host!r}} is carved out by out_of_scope entry {{entry!r}} in {{scope_path}}."
+            )
     declared = list(scope.get("hosts") or []) + list(scope.get("discovered_hosts") or [])
     for entry in declared:
-        entry = str(entry).strip().lower()
-        if entry.startswith("*."):
-            apex = _bare_host(entry[2:])
-            if apex and (host == apex or host.endswith("." + apex)):
-                return host
-        elif host and host == _bare_host(entry):
+        if _entry_covers(entry, host):
             return host
     raise SystemExit(
         f"{{host!r}} is not declared in {{scope_path}} (hosts / discovered_hosts). "

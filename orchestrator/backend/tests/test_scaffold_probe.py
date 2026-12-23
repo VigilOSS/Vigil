@@ -292,3 +292,47 @@ def test_reference_probe_examples_are_valid_python() -> None:
     for probe in probes:
         ast.parse(probe.read_text(encoding="utf-8"))
         py_compile.compile(str(probe), doraise=True)
+
+
+@pytest.mark.parametrize(
+    "target,admitted",
+    [
+        ("https://app.example.com/x", True),
+        ("https://foo-test-bar.example.com/", False),
+        ("https://qa.test.example.com/", False),
+        ("https://legacy.example.com/", False),
+        ("https://foo-api.example.net/", True),
+        ("https://www.example.net/", False),
+    ],
+)
+def test_scaffolded_probe_scope_check_honours_carve_outs_like_the_canonical_matcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str, admitted: bool
+) -> None:
+    import builtins
+
+    module = _load_scaffold_probe()
+    scope = {
+        "hosts": ["*.example.com", "*api*.example.net"],
+        "out_of_scope": ["*test*.example.com", "legacy.example.com"],
+    }
+    scope_path = tmp_path / "scope.json"
+    scope_path.write_text(json.dumps(scope), encoding="utf-8")
+    monkeypatch.setenv("ENGAGEMENT_KEY", "eng")
+    namespace: dict = {
+        "__name__": "scaffolded_probe",
+        "open": lambda _path, **kwargs: builtins.open(scope_path, **kwargs),
+    }
+    exec(compile(module._render_template(name="p", purpose="x"), "<probe>", "exec"), namespace)  # noqa: S102
+
+    if admitted:
+        assert namespace["scoped_host"](target)
+    else:
+        with pytest.raises(SystemExit):
+            namespace["scoped_host"](target)
+
+    from assess.lib import scope as scope_lib
+
+    host = scope_lib.host_from_token(target)
+    assert scope_lib.host_admitted(
+        host, scope_lib.scope_entries(scope), scope_lib.out_of_scope_entries(scope)
+    ) is admitted

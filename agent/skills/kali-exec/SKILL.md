@@ -121,9 +121,11 @@ them depends on the tool:
 
 ## Out-of-scope carve-outs
 
-A `scope.json` wildcard (`*.example.com`) matches the apex and every subdomain. `out_of_scope`
+A `scope.json` wildcard (`*.example.com`) matches the apex and every subdomain; a pattern
+(`*test*.example.com`) matches every host whose name fits it, with `*` spanning dots. `out_of_scope`
 entries are exceptions, and the denylist wins: a host is admitted only if it matches a root and
-no `out_of_scope` entry. Recon, `scope filter`, spec and endpoint ingestion, the work buffer and
+no `out_of_scope` entry. `add-oos` refuses a shape no consumer can match, and
+`vigil assess scope explain <host>` names the entry behind each verdict. Recon, `scope filter`, spec and endpoint ingestion, the work buffer and
 proxy capture attribution all use this admission. Add carve-outs at create time
 (`--out-of-scope appointments.acme-telco.example --out-of-scope "*.mobile.acme-telco.example"`)
 or later (`vigil engagement add-oos <key> <host…>` / `remove-oos`). Execution and dispatch

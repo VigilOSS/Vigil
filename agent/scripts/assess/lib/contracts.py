@@ -1464,10 +1464,11 @@ _KALI_VERB_NOTES: dict[str, tuple[str, ...]] = {
         "Deep + disk-bounded by DEFAULT: `-d 5`, `-or -ob` (omit body/raw so a deep crawl does not "
         "fill the disk), `-ef <static set>`, and JS endpoint crawling + jsluice extraction. "
         "`--keep-bodies` / `--include-static` undo the disk/asset defaults for a bounded source pass.",
-        "The crawl follows only the hosts scope.json declares: with no wildcard entry each seed stays on "
-        "its own host (`-fs fqdn`), a `*.example.com` entry lets it follow that apex and every subdomain "
-        "(a custom `-fs` host regex), an anchored `-cs` regex admits exactly the declared hosts, and each "
-        "`out_of_scope` host is excluded with `-cos`. stderr names the fence and warns about a `-u` seed "
+        "The crawl follows only the hosts scope.json declares: with no wildcard or pattern entry each seed "
+        "stays on its own host (`-fs fqdn`), a `*.example.com` entry lets it follow that apex and every "
+        "subdomain and a `*api*.example.com` pattern every host it matches (a custom `-fs` host regex), an "
+        "anchored `-cs` regex admits exactly the declared hosts, and each `out_of_scope` host or pattern "
+        "is excluded with `-cos`. stderr names the fence and warns about a `-u` seed "
         "scope.json does not declare (its links are not followed). `-cos` adds an exclusion of your own.",
         "Rate is SAFE by default and decoupled from depth: `-rl 10`, hard-capped at 20 req/s (warn + "
         "clamp above; `--allow-fast-crawl` to exceed) and always clamped DOWN to the program rate "

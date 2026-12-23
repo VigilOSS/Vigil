@@ -39,7 +39,12 @@ from .paths import (
     engagements_root,
     resolve_orchestrator_base_url,
 )
-from .scope_entries import ScopeEntryError, canonicalize_scope_entry
+from .scope_entries import (
+    ScopeEntryError,
+    canonicalize_scope_entry,
+    scope_entry_problem,
+    unsupported_entry_notice,
+)
 
 # Persisted active-engagement pointer key in ~/.config/vigil/config.json. This
 # serves top-level `vigil` verbs and shared services; `vigil assess` deliberately
@@ -118,23 +123,29 @@ def resolve_required_headers(
 
 
 def resolve_out_of_scope(values: list[str] | None) -> list[str]:
-    """Normalize repeatable `--out-of-scope` entries into the `out_of_scope`
+    """Canonicalize repeatable `--out-of-scope` entries into the `out_of_scope`
     denylist written to scope.json (deduped, order-preserving).
 
-    Entry syntax mirrors `hosts` (bare host, `*.wildcard`, CIDR, URL); strict
-    classification happens at match time in `scope.out_of_scope_entries`, so
-    here we only strip/lowercase, reject whitespace-bearing tokens, and dedup.
+    Entry syntax is the `hosts` syntax (host, `*.wildcard`, `*test*.example.com`
+    pattern, CIDR, URL), validated by the same canonical parser every scope
+    consumer matches with, so a carve-out is either enforced everywhere or
+    refused here naming the accepted shapes.
     """
     result: list[str] = []
     seen: set[str] = set()
     for raw in values or []:
-        entry = raw.strip().lower()
-        if not entry:
+        if not raw.strip():
             continue
-        if any(ch.isspace() for ch in entry):
+        if any(ch.isspace() for ch in raw.strip()):
             raise SystemExit(
                 f"--out-of-scope '{raw}' contains whitespace; pass one host/pattern per flag."
             )
+        try:
+            entry = canonicalize_scope_entry(raw)
+        except ScopeEntryError as exc:
+            raise SystemExit(
+                f"--out-of-scope '{raw}' is not a carve-out any scope consumer can match: {exc}."
+            ) from exc
         if entry not in seen:
             seen.add(entry)
             result.append(entry)
@@ -1072,6 +1083,17 @@ def unset_engagement_header(install_root: Path, key: str, name: str) -> dict[str
     return dict(headers) if isinstance(headers, dict) else {}
 
 
+def _warn_unsupported_scope_entries(key: str, scope: dict[str, Any]) -> None:
+    """Name each stored `hosts` / `out_of_scope` entry no scope consumer can match."""
+    for list_name in ("hosts", "out_of_scope"):
+        values = scope.get(list_name)
+        for item in values if isinstance(values, list) else []:
+            problem = scope_entry_problem(item) if isinstance(item, str) and item.strip() else None
+            if problem:
+                notice = unsupported_entry_notice(list_name, item.strip(), problem)
+                print(f"[vigil] {key}: {notice}".replace("<key>", key), file=sys.stderr)
+
+
 def add_out_of_scope(install_root: Path, key: str, entries: list[str]) -> list[str]:
     """Add out-of-scope carve-out entries to an existing engagement (deduped)."""
     new_entries = resolve_out_of_scope(entries)
@@ -1089,17 +1111,37 @@ def add_out_of_scope(install_root: Path, key: str, entries: list[str]) -> list[s
         install_root, key, "add an out-of-scope carve-out", update,
         require_declared_roots=True,
     )
+    _warn_unsupported_scope_entries(key, scope)
     return list(scope["out_of_scope"])
 
 
 def remove_out_of_scope(install_root: Path, key: str, entry: str) -> list[str]:
-    """Remove an out-of-scope carve-out from an existing engagement."""
-    target = entry.strip().lower()
+    """Remove an out-of-scope carve-out from an existing engagement.
+
+    Matches the stored entry by its canonical form, or verbatim (case-folded)
+    so an entry stored before validation existed can still be removed.
+    """
+    targets = {entry.strip().lower()}
+    try:
+        targets.add(canonicalize_scope_entry(entry))
+    except ScopeEntryError:
+        pass
+
+    def matches(item: object) -> bool:
+        if not isinstance(item, str):
+            return False
+        if item.strip().lower() in targets:
+            return True
+        try:
+            return canonicalize_scope_entry(item) in targets
+        except ScopeEntryError:
+            return False
+
     def update(scope: dict[str, Any]) -> None:
         current = scope.get("out_of_scope")
-        if not isinstance(current, list) or target not in current:
+        if not isinstance(current, list) or not any(matches(item) for item in current):
             raise SystemExit(f"engagement '{key}' has no out-of-scope entry '{entry}'.")
-        remaining = [item for item in current if item != target]
+        remaining = [item for item in current if not matches(item)]
         if remaining:
             scope["out_of_scope"] = remaining
         else:
@@ -1109,6 +1151,7 @@ def remove_out_of_scope(install_root: Path, key: str, entry: str) -> list[str]:
         install_root, key, "remove an out-of-scope carve-out", update,
         require_declared_roots=False,
     )
+    _warn_unsupported_scope_entries(key, scope)
     remaining = scope.get("out_of_scope")
     return list(remaining) if isinstance(remaining, list) else []
 
@@ -1532,6 +1575,7 @@ def add_engagement_hosts(
         scope["hosts"] = merged
 
     scope = _mutate_host_scope(install_root, key, update)
+    _warn_unsupported_scope_entries(key, scope)
     if str(scope.get("engagement_type") or "") in {"code", "offensive"} and "web" not in _offensive_tracks(scope):
         # ADR 0022: the web track is added explicitly, never as a side effect of
         # another operation. Say so here rather than let the operator read a

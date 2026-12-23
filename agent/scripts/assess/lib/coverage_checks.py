@@ -1033,7 +1033,7 @@ def _build_entry_report(
 
     host_work = (
         _aggregate_matching_work(entry, work_by_host, deny_entries)
-        if entry["entry_kind"] in ("wildcard", "cidr")
+        if entry["entry_kind"] in ("wildcard", "pattern", "cidr")
         else work_by_host.get(entry["host"], {})
     )
     work_queued = {
@@ -1070,7 +1070,7 @@ def _build_entry_report(
     entry_status = str(metadata.get("status") or "").lower()
 
     gaps: list[str] = []
-    if entry["entry_kind"] == "wildcard" and enum_attempted and not live_hosts_set:
+    if entry["entry_kind"] in ("wildcard", "pattern") and enum_attempted and not live_hosts_set:
         gaps.append("no-live-hosts")
     if required_stage is None:
         pass
@@ -1391,9 +1391,7 @@ def build_scope_coverage_report(
     (minus the ``per_host_coverage`` / ``redispatch`` sections, which the caller
     attaches). ``ready`` is the stage-gate verdict.
     """
-    raw_hosts = scope_data.get("hosts") or []
-    entries = [classify_scope_entry(h) for h in raw_hosts if isinstance(h, str) and h.strip()]
-    entries = [e for e in entries if e is not None]
+    entries = scope_entries(scope_data)
     # OOS carve-outs must not be counted toward the in-scope wildcard that would
     # otherwise match them — else an out-of-scope host inflates live/service/work
     # tallies and can help satisfy a stage gate.
@@ -1570,7 +1568,8 @@ def annotate_by_host_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "hosts": hosts,
         "engagement_signals": engagement_signals if isinstance(engagement_signals, dict) else {},
         # Values the backend refused as hosts (a bare path, an HTTP method, a
-        # glob, a single label, an unscoped loopback name), listed in full.
+        # glob, a single label, an unscoped loopback name) or excluded as
+        # carved out by out_of_scope, listed in full.
         "excluded_host_values": [
             entry for entry in (excluded if isinstance(excluded, list) else []) if isinstance(entry, dict)
         ],
@@ -1671,8 +1670,20 @@ def render_per_host_section(section: dict[str, Any], warnings: list[str]) -> lis
         breakdown = "; ".join(f"{count} {reason}" for reason, count in sorted(reasons.items()))
         lines.append(
             f"  ~ {len(excluded)} service/surface/deferral value(s) excluded from the host set "
-            f"as not hosts ({breakdown}). Rerun with --json to list each one under "
+            f"({breakdown}). Rerun with --json to list each one under "
             "per_host_coverage.excluded_host_values (source, id, value, reason)."
+        )
+    signals = section.get("engagement_signals") or {}
+    for entry in signals.get("unsupported_scope_entries") or []:
+        lines.append(
+            f"  ! scope.json {entry.get('list')} entry '{entry.get('entry')}' matches no host "
+            f"({entry.get('problem')}); "
+            + (
+                "the hosts it was meant to carve out read as in scope. Replace it with "
+                "`vigil engagement remove-oos` / `add-oos`."
+                if entry.get("list") == "out_of_scope"
+                else "replace it with a supported root (`vigil engagement add-host`)."
+            )
         )
     if not hosts and not discovered_summary:
         lines.append("  (no hosts with backend signal — recon dispatch is the next step)")

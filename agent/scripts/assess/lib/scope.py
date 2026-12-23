@@ -22,12 +22,16 @@ try:
     from vigil_cli.scope_entries import (
         _warned_scope_keys,
         classify_scope_entry,
+        host_matches_pattern as _canonical_host_matches_pattern,
+        host_pattern_regex as _canonical_host_pattern_regex,
         ip_literal as _canonical_ip_literal,
         is_dns_label as _canonical_is_dns_label,
         normalize_host as _canonical_normalize_host,
         normalize_host_for_match as _canonical_normalize_host_for_match,
         parse_cidr as _canonical_parse_cidr,
+        scope_entry_problem,
         to_a_label as _canonical_to_a_label,
+        unsupported_entry_notice as _canonical_unsupported_entry_notice,
     )
 except ModuleNotFoundError as exc:
     if exc.name != "vigil_cli":
@@ -38,12 +42,16 @@ except ModuleNotFoundError as exc:
     from vigil_cli.scope_entries import (
         _warned_scope_keys,
         classify_scope_entry,
+        host_matches_pattern as _canonical_host_matches_pattern,
+        host_pattern_regex as _canonical_host_pattern_regex,
         ip_literal as _canonical_ip_literal,
         is_dns_label as _canonical_is_dns_label,
         normalize_host as _canonical_normalize_host,
         normalize_host_for_match as _canonical_normalize_host_for_match,
         parse_cidr as _canonical_parse_cidr,
+        scope_entry_problem,
         to_a_label as _canonical_to_a_label,
+        unsupported_entry_notice as _canonical_unsupported_entry_notice,
     )
 
 # ---------------------------------------------------------------------------
@@ -591,13 +599,16 @@ def mutate_scope(
 
 
 def record_discovered_hosts(engagement_dir: str, candidates: list[str]) -> None:
-    """Merge confirmed strict wildcard children into derived scope inventory."""
+    """Merge confirmed strict wildcard children and pattern matches into derived scope inventory."""
 
     def merge(scope: dict[str, Any]) -> None:
         allow_entries = scope_entries(scope)
         deny_entries = out_of_scope_entries(scope)
         wildcard_entries = [
             entry for entry in allow_entries if entry["entry_kind"] == "wildcard"
+        ]
+        pattern_entries = [
+            entry for entry in allow_entries if entry["entry_kind"] == "pattern"
         ]
 
         def inventory_host(raw: object) -> str:
@@ -606,7 +617,8 @@ def record_discovered_hosts(engagement_dir: str, candidates: list[str]) -> None:
             host = host_from_token(raw)
             if not host or not host_admitted(host, allow_entries, deny_entries):
                 return ""
-            if not any(host.endswith("." + entry["host"]) for entry in wildcard_entries):
+            under_wildcard = any(host.endswith("." + entry["host"]) for entry in wildcard_entries)
+            if not under_wildcard and not host_in_scope(host, pattern_entries):
                 return ""
             return host
 
@@ -625,25 +637,46 @@ def record_discovered_hosts(engagement_dir: str, candidates: list[str]) -> None:
     mutate_scope(engagement_dir, merge)
 
 
-def scope_entries(scope: dict[str, Any]) -> list[dict[str, str]]:
-    """Return normalized host entries from ``scope.json``.
+def _classified_entries(list_name: str, raw_hosts: list[Any]) -> list[dict[str, str]]:
+    """Classify one scope.json list, naming on stderr each entry no shape accepts.
 
-    Entries use the same coarse semantics as ``check-phase-readiness``: URL
-    entries collapse to their host, bare hosts match exactly, and wildcards
-    match the bare apex AND every subdomain (HackerOne / Bugcrowd / VDP
-    convention).
+    An unsupported entry matches nothing in any consumer, so it is reported
+    (once per process) rather than dropped unseen: on the deny side that means
+    hosts it was meant to carve out read as in scope.
     """
-    raw_hosts = scope.get("hosts") or []
-    if not isinstance(raw_hosts, list):
-        raise SystemExit("scope.json `hosts` must be a list")
     entries: list[dict[str, str]] = []
     for item in raw_hosts:
-        if not isinstance(item, str):
+        if not isinstance(item, str) or not item.strip():
             continue
         entry = classify_scope_entry(item)
         if entry is not None:
             entries.append(entry)
+            continue
+        key = f"unsupported {list_name}: {item.strip()}"
+        if key not in _warned_scope_keys:
+            _warned_scope_keys.add(key)
+            print(
+                _canonical_unsupported_entry_notice(
+                    list_name, item.strip(), scope_entry_problem(item) or "unsupported"
+                ),
+                file=sys.stderr,
+            )
     return entries
+
+
+def scope_entries(scope: dict[str, Any]) -> list[dict[str, str]]:
+    """Return normalized host entries from ``scope.json``.
+
+    Entries use the same coarse semantics as ``check-phase-readiness``: URL
+    entries collapse to their host, bare hosts match exactly, wildcards match
+    the bare apex AND every subdomain (HackerOne / Bugcrowd / VDP convention),
+    and a ``pattern`` (``*api*.example.com``) matches every host its ``*``
+    runs cover. An unsupported entry is named on stderr and matches nothing.
+    """
+    raw_hosts = scope.get("hosts") or []
+    if not isinstance(raw_hosts, list):
+        raise SystemExit("scope.json `hosts` must be a list")
+    return _classified_entries("hosts", raw_hosts)
 
 
 def out_of_scope_entries(scope: dict[str, Any]) -> list[dict[str, str]]:
@@ -652,21 +685,15 @@ def out_of_scope_entries(scope: dict[str, Any]) -> list[dict[str, str]]:
     Mirrors ``scope_entries`` but reads ``scope.get("out_of_scope")``. A missing
     key defaults to an empty list (no carve-outs). Entries use the same coarse
     host semantics as the in-scope allowlist; a wildcard carve-out excludes the
-    apex AND every subdomain.
+    apex AND every subdomain, and a pattern carve-out (``*test*.example.com``)
+    every host it matches.
     """
     raw_hosts = scope.get("out_of_scope")
     if raw_hosts is None:
         return []
     if not isinstance(raw_hosts, list):
         raise SystemExit("scope.json `out_of_scope` must be a list")
-    entries: list[dict[str, str]] = []
-    for item in raw_hosts:
-        if not isinstance(item, str):
-            continue
-        entry = classify_scope_entry(item)
-        if entry is not None:
-            entries.append(entry)
-    return entries
+    return _classified_entries("out_of_scope", raw_hosts)
 
 
 def scope_enforcement(scope: dict[str, Any]) -> str:
@@ -894,7 +921,9 @@ def entry_matches_host(entry: dict[str, str], host: str) -> bool:
     """Return True when ``host`` is covered by this scope entry.
 
     Wildcard semantics: ``*.example.test`` matches the bare ``example.test``
-    apex AND every subdomain (HackerOne / Bugcrowd / VDP convention).
+    apex AND every subdomain (HackerOne / Bugcrowd / VDP convention). A
+    ``pattern`` entry is matched by the canonical
+    :func:`vigil_cli.scope_entries.host_matches_pattern`.
     """
     if not host:
         return False
@@ -908,6 +937,8 @@ def entry_matches_host(entry: dict[str, str], host: str) -> bool:
         except ValueError:
             return False
     normalized = _normalize_host_for_match(host)
+    if entry["entry_kind"] == "pattern":
+        return _canonical_host_matches_pattern(entry_host, normalized)
     if entry["entry_kind"] == "wildcard":
         if normalized.endswith("." + entry_host):
             return True
@@ -943,6 +974,11 @@ def crawl_fence_overrides(tokens: Iterable[str]) -> list[str]:
     return found
 
 
+def host_pattern_regex(pattern: str) -> str:
+    """The canonical unanchored regex for a ``pattern`` scope entry."""
+    return _canonical_host_pattern_regex(pattern)
+
+
 def _host_pattern(entry_kind: str, host: str) -> str:
     """An RE2-compatible pattern for one declared host, matching like ``entry_matches_host``."""
     escaped = host.replace(".", r"\.")
@@ -950,6 +986,8 @@ def _host_pattern(entry_kind: str, host: str) -> str:
         return rf"\[{escaped}\]"
     if entry_kind == "wildcard":
         return rf"(?:[a-z0-9_-]+\.)*{escaped}"
+    if entry_kind == "pattern":
+        return _canonical_host_pattern_regex(host)
     return escaped
 
 
@@ -998,14 +1036,15 @@ def crawl_fence(
     Every link a crawler follows is a live request, and katana's default field
     scope (``rdn``) follows any subdomain of the seed's registrable domain. The
     fence matches exactly what ``host_admitted`` admits: a bare host or URL
-    entry is that host, a wildcard its apex and every subdomain, and each
-    ``out_of_scope`` host entry is excluded with ``-cos``, an IPv4
+    entry is that host, a wildcard its apex and every subdomain, a pattern
+    every host it matches, and each
+    ``out_of_scope`` host or pattern entry is excluded with ``-cos``, an IPv4
     ``out_of_scope`` network as the exact set of its addresses (an IPv6 one is
     named in a warning, since no host pattern expresses it). An in-scope CIDR
     entry admits no hostname pattern, so a seed it admits is fenced to that
-    exact address. Without a wildcard the field scope is ``fqdn``; with one it is a
-    custom host regex, since ``fqdn`` would refuse the subdomains the wildcard
-    grants. An explicit ``field_scope`` (the caller's ``-fs``) replaces only
+    exact address. Without a wildcard or pattern the field scope is ``fqdn``; with
+    one it is a custom host regex, since ``fqdn`` would refuse the other hosts
+    the entry grants. An explicit ``field_scope`` (the caller's ``-fs``) replaces only
     the field-scope half. ``off_limits_paths`` stays out of the fence.
     """
     allow = scope_entries(scope)
@@ -1025,7 +1064,7 @@ def crawl_fence(
         elif not host_in_scope(host, [e for e in allow if e["entry_kind"] != "cidr"]):
             patterns.append(_host_pattern("bare_host", host))
     patterns = list(dict.fromkeys(patterns))
-    wildcard = any(entry["entry_kind"] == "wildcard" for entry in allow)
+    wildcard = any(entry["entry_kind"] in ("wildcard", "pattern") for entry in allow)
     if field_scope:
         chosen_field_scope = field_scope
     elif wildcard:
@@ -1071,7 +1110,7 @@ def crawl_fence(
         reach = f"the caller's -fs {field_scope} bounds which links each seed follows"
     elif wildcard:
         reach = (
-            "the crawl follows links between declared hosts, wildcard subdomains included"
+            "the crawl follows links between declared hosts, wildcard and pattern matches included"
         )
     else:
         # `-fs fqdn` holds each seed to its own host even when -cs admits several.

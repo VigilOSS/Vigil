@@ -107,7 +107,7 @@ with two owners, a mirror that must be pinned, a registration that is easy to mi
   `services/proof_approval.py` verifies WebAuthn against the service pin and the current work in the same write transaction.
   The operator enrolls the pin through the standalone backend script (ADR 0048).
   `_early_proof_eligible` admits initial unreviewed work without changing the parked obligation roster or reviving invalidated verification.
-  `orchestrator/backend/app/services/scope_admission.py` bridges to the canonical agent scope matcher.
+  `orchestrator/backend/app/services/scope_admission.py` bridges to the canonical agent scope matcher; proof execution, coverage units, the work buffer and per-host readiness all admit hosts through it.
 - `state_manager/finding_next_tests.py` owns runtime proof plans, written with the parking transition,
   and `owes_runtime_proof`/`runtime_proof_owed_sql` (parked, not merged). Proof work binds the current park.
   `contract_registry.py:NEXT_TEST_FIELDS`/`NEXT_TEST_ROUTE_HINTS`, `agent/scripts/assess/lib/next_test.py` bounds and `finding_next_tests.py:NEXT_TEST_FIELDS`
