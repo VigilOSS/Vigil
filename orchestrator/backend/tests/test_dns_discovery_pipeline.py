@@ -150,6 +150,56 @@ def test_host_route_missing_wordlist_fails_before_tool_execution(tmp_path):
         dns._wordlist_for_route(_cfg(tmp_path), str(tmp_path / "missing.txt"), "host")
 
 
+def test_host_route_stages_an_image_only_wordlist_from_the_runtime(monkeypatch, tmp_path):
+    """The default brute list ships only in the runtime image. A host-routed
+    puredns (recon's auto route on Docker Desktop) gets a host copy of it."""
+    dns = _load("dns_ut_stage_image_wordlist", "agent/scripts/assess/commands/dns_discovery.py")
+    image_only = "/usr/share/wordlists/acme-image-only-subdomains.txt"
+    assert not Path(image_only).exists()
+    calls: list[list[str]] = []
+
+    def fake_kali_exec(cmd, **kwargs):
+        calls.append(list(cmd))
+        dest = cmd[-1].rsplit("> ", 1)[1].strip("'")
+        host = Path(_container_to_host(dest, tmp_path))
+        host.parent.mkdir(parents=True, exist_ok=True)
+        host.write_text("www\napi\nmail\n", encoding="utf-8")
+        return SimpleNamespace(return_code=0, stderr_preview="")
+
+    monkeypatch.setattr(dns, "kali_exec", fake_kali_exec)
+    args = _base_dns_args(tmp_path, wordlist=image_only, brute=True)
+    cfg = _cfg(tmp_path)
+
+    first = dns._capped_wordlist(args, cfg, "host")
+    second = dns._capped_wordlist(args, cfg, "host")
+
+    staged = tmp_path / "wordlists" / "brute_wordlist_acme-image-only-subdomains.txt"
+    assert first == second == str(staged)
+    assert staged.read_text(encoding="utf-8").splitlines() == ["www", "api", "mail"]
+    assert len(calls) == 1  # staged once per run, not once per convergence pass
+    assert image_only in calls[0][-1]
+    assert dns._wordlist_line_count(first, args.wordlist_head, args.deep_tail) == 3
+
+
+def test_host_route_wordlist_staging_failure_names_the_fix(monkeypatch, tmp_path):
+    dns = _load("dns_ut_stage_image_wordlist_fail", "agent/scripts/assess/commands/dns_discovery.py")
+    monkeypatch.setattr(
+        dns,
+        "kali_exec",
+        lambda cmd, **kwargs: SimpleNamespace(
+            return_code=1, stderr_preview="cat: /usr/share/wordlists/acme.txt: No such file or directory"
+        ),
+    )
+    args = _base_dns_args(tmp_path, wordlist="/usr/share/wordlists/acme.txt", brute=True)
+
+    with pytest.raises(dns.AssessError) as exc:
+        dns._capped_wordlist(args, _cfg(tmp_path), "host")
+
+    message = str(exc.value)
+    assert "No such file or directory" in message
+    assert "--wordlist" in message and "--runtime container" in message
+
+
 # --------------------------------------------------------------------------- #
 # CR-20 — productive-parent re-brute selection.
 # --------------------------------------------------------------------------- #

@@ -20,6 +20,25 @@ from .client import AssessError, default_runtime_container
 _validated_managed_runtimes: set[tuple[str, str]] = set()
 
 
+def docker_timeout() -> float | None:
+    """Seconds a short docker call may take: ``VIGIL_DOCKER_TIMEOUT`` or the
+    CLI default, resolved by the same helper the ``vigil`` CLI uses (``None``
+    when the operator disabled the bound)."""
+    from vigil_cli.docker import resolve_timeout
+
+    return resolve_timeout()
+
+
+def docker_timeout_message(exc: subprocess.TimeoutExpired) -> str:
+    """What a docker call that outran :func:`docker_timeout` means. Docker was
+    reachable but slow, so its state is unknown; starting it is not the fix."""
+    return (
+        f"Docker did not answer within {exc.timeout:g}s ({' '.join(map(str, exc.cmd))}); "
+        "the container state is unknown. Retry the command, or raise "
+        "VIGIL_DOCKER_TIMEOUT (seconds; 0 removes the bound) if Docker is slow but healthy."
+    )
+
+
 def _docker_probe(
     argv: list[str],
     *,
@@ -27,19 +46,19 @@ def _docker_probe(
 ) -> subprocess.CompletedProcess[Any] | None:
     """Run one short, non-raising docker probe.
 
-    Canonical home for the ``check=False, capture_output=True, timeout=5``
-    idiom every docker probe in this module and in ``kali_jobs`` shares.
-    Returns ``None`` when docker itself could not be reached (missing binary
-    or probe timeout) so each caller keeps its own docker-unreachable answer;
-    callers that need the exception instance for a diagnostic keep their own
-    ``try``."""
+    Canonical home for the ``check=False, capture_output=True`` idiom, bounded
+    by :func:`docker_timeout`, that every docker probe in this module and in
+    ``kali_jobs`` shares. Returns ``None`` when docker itself could not be
+    reached (missing binary or probe timeout) so each caller keeps its own
+    docker-unreachable answer; callers that need the exception instance for a
+    diagnostic keep their own ``try``."""
     try:
         return subprocess.run(
             argv,
             check=False,
             capture_output=True,
             text=text,
-            timeout=5,
+            timeout=docker_timeout(),
         )
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return None
@@ -109,7 +128,7 @@ def _cat_container_pid_file(container_name: str, pid_file: str) -> tuple[int | N
             check=False,
             capture_output=True,
             text=True,
-            timeout=5,
+            timeout=docker_timeout(),
         )
     except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
         return None, f"pid-probe-failed:{exc.__class__.__name__}"
@@ -258,9 +277,11 @@ def _check_container_running(container_name: str) -> None:
             check=False,
             capture_output=True,
             text=True,
-            timeout=5,
+            timeout=docker_timeout(),
         )
-    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired as exc:
+        raise AssessError(docker_timeout_message(exc)) from exc
+    except FileNotFoundError as exc:
         raise AssessError(
             f"Docker is unavailable: {exc}\n"
             "Start or unpause Docker, then retry this command. Vigil prepares the testing environment automatically."

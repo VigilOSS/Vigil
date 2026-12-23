@@ -40,7 +40,12 @@ from assess.lib.client import AssessmentClient
 from assess.lib.config import anchor_engagement_relative, load_config
 from assess.lib.discovery import denoise_hosts
 from assess.lib.kali import kali_exec, resolve_crawl_rate_limit
-from assess.lib.kali_output import _apply_required_headers, _required_headers
+from assess.lib.kali_output import (
+    _apply_required_headers,
+    _required_headers,
+    detect_waf_challenge,
+    extract_probe_response_headers,
+)
 from assess.lib.locking import network_heavy_lock
 
 # CR-5 — bulk httpx concurrency ceiling on macOS Docker Desktop. Every distinct
@@ -400,6 +405,62 @@ def _answered_record_count(path: Path) -> int:
     return count
 
 
+# How many challenged hosts the stderr warning names; the full list is in
+# challenged_hosts.txt and httpx-health.json.
+_CHALLENGE_WARNING_SAMPLE = 10
+
+
+def _challenged_hosts(httpx_jsonl: Path) -> list[dict]:
+    """Hosts whose answered liveness row carries a WAF/challenge/edge-block
+    signature, one entry per host (its first such row).
+
+    Each httpx ``-json`` row is checked on its own with the same detector
+    ``kali_exec`` applies to a whole HTTP run, so the result names exactly which
+    hosts answered with an edge page — on the host route too, where
+    ``kali_exec``'s check never runs.
+    """
+    challenged: dict[str, dict] = {}
+    if not httpx_jsonl.is_file():
+        return []
+    with httpx_jsonl.open("r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            line = line.strip()
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(row, dict) or row.get("failed"):
+                continue
+            url = str(row.get("url") or row.get("input") or "")
+            host = scope.host_from_token(url)
+            if not host or host in challenged:
+                continue
+            headers = extract_probe_response_headers("httpx", ["-json"], line)
+            is_challenge, signature = detect_waf_challenge(line, "", headers)
+            if is_challenge:
+                challenged[host] = {
+                    "host": host,
+                    "url": url,
+                    "status_code": row.get("status_code"),
+                    "signature": signature,
+                }
+    return list(challenged.values())
+
+
+def _challenge_warning(challenged: list[dict], *, live_count: int, listing: Path) -> str:
+    sample = challenged[:_CHALLENGE_WARNING_SAMPLE]
+    named = "; ".join(f"{entry['host']} ({entry['signature']})" for entry in sample)
+    rest = len(challenged) - len(sample)
+    more = f"; {rest} more in {listing}" if rest else ""
+    return (
+        f"{len(challenged)} of {live_count} live hosts answered with a WAF/challenge/"
+        f"edge-block page, so their liveness rows describe the edge, not the "
+        f"application: {named}{more}. Re-probe exactly the hosts in {listing} "
+        "(`httpx -l` takes it as is) after a route or request-shape correction, or "
+        "with `vigil assess kali browser <url>` for a JS interstitial."
+    )
+
+
 def _promote_empty_generation(cfg, run_uuid: str, *, stage_timeout: int) -> None:
     for name in (
         "denoised_hosts.txt",
@@ -426,9 +487,12 @@ def _promote_empty_generation(cfg, run_uuid: str, *, stage_timeout: int) -> None
             "live_record_count": 0,
             "revalidation_target_count": 0,
             "recovered_count": 0,
+            "challenged_count": 0,
+            "challenged_hosts": [],
             "exit_code": 0,
         },
     )
+    _paths(cfg, "challenged_hosts.txt")[0].write_text("", encoding="utf-8")
     health = _crawl_health(
         [],
         _paths(cfg, "katana.jsonl")[0],
@@ -838,6 +902,12 @@ def run(args) -> None:
     run_scope_meta, _ = _run_paths(cfg, run_uuid, "scope-filter.meta.json")
     if run_scope_meta.is_file():
         run_scope_meta.replace(_paths(cfg, "scope-filter.meta.json")[0])
+    live_record_count = _answered_record_count(live_host)
+    challenged = _challenged_hosts(live_host)
+    challenged_listing, _ = _paths(cfg, "challenged_hosts.txt")
+    challenged_listing.write_text(
+        "".join(f"{entry['host']}\n" for entry in challenged), encoding="utf-8"
+    )
     _write_httpx_health(
         cfg,
         run_uuid,
@@ -845,12 +915,19 @@ def run(args) -> None:
             "run_uuid": run_uuid,
             "state": "accepted",
             "input_count": len(clean),
-            "live_record_count": _answered_record_count(live_host),
+            "live_record_count": live_record_count,
             "revalidation_target_count": len(dead),
             "recovered_count": recovered,
+            "challenged_count": len(challenged),
+            "challenged_hosts": challenged,
             "exit_code": 0,
         },
     )
+    if challenged:
+        _warn("web-discovery: " + _challenge_warning(
+            challenged, live_count=len(set(confirmed_hosts)),
+            listing=challenged_listing,
+        ))
 
     # --- Stage 2: ingest the liveness verdicts into the backend ledger -----
     with AssessmentClient(cfg.base_url, cfg.engagement_key) as client:

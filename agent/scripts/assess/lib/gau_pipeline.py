@@ -653,3 +653,79 @@ def emit_pipeline_summary(payload: dict[str, Any]) -> None:
     summaries earlier in the pipeline.
     """
     print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+# gau logs each provider failure as a logrus warning carrying a ``provider``
+# field (``logrus.WithField("provider", name).Warnf("%s - %v", domain, err)``):
+# ``level=warning msg="<domain> - <err>" provider=<name>`` without a TTY (the
+# runtime's ``docker exec``), ``WARN[0001] <domain> - <err>  provider=<name>``
+# with one. Lines without a provider field (a missing config file) are not
+# provider failures.
+_GAU_PROVIDER_FIELD_RE = re.compile(r'\bprovider="?([A-Za-z0-9_.-]+)"?\s*$')
+_GAU_LEVEL_RE = re.compile(r'\blevel=(?:warning|error|fatal)\b|^(?:WARN|ERRO|FATA)\[\d+\]')
+_GAU_MSG_RE = re.compile(r'\bmsg="((?:[^"\\]|\\.)*)"')
+_GAU_TTY_MSG_RE = re.compile(r'^(?:WARN|ERRO|FATA)\[\d+\]\s*(.*?)\s+provider=')
+
+
+def gau_provider_errors(result: Any) -> dict[str, dict[str, Any]]:
+    """Per-provider failures gau logged on stderr during one run.
+
+    gau keeps going past a provider that fails (an archive answering 503, a
+    timeout) and still exits 0, so only its stderr tells a provider outage from
+    an archive that genuinely holds nothing. Reads the run's full stderr spill
+    (``result.stderr_path``), falling back to its preview. Returns
+    ``{provider: {"errors": n, "first": "<first message>"}}``, sorted by name.
+    """
+    stderr_path = getattr(result, "stderr_path", "") or ""
+    lines = (getattr(result, "stderr_preview", "") or "").splitlines()
+    if stderr_path:
+        try:
+            with Path(stderr_path).open("r", encoding="utf-8", errors="replace") as fh:
+                lines = fh.read().splitlines()
+        except OSError:
+            pass
+    errors: dict[str, dict[str, Any]] = {}
+    for raw in lines:
+        line = raw.strip()
+        provider = _GAU_PROVIDER_FIELD_RE.search(line)
+        if not provider or not _GAU_LEVEL_RE.search(line):
+            continue
+        message = _GAU_MSG_RE.search(line) or _GAU_TTY_MSG_RE.search(line)
+        text = message.group(1).replace('\\"', '"') if message else line
+        entry = errors.setdefault(provider.group(1), {"errors": 0, "first": text})
+        entry["errors"] += 1
+    return dict(sorted(errors.items()))
+
+
+def report_provider_errors(
+    provider_errors: dict[str, dict[str, Any]], *, line_count: int, target: str, verb: str
+) -> dict[str, Any]:
+    """Warn about provider failures and return the summary fields that record them.
+
+    Zero URLs while a provider failed is not evidence of an empty archive, so
+    that case is flagged in ``empty_with_provider_errors`` (``decide_cache_reuse``
+    never reuses an empty corpus, so the next run fetches again). URLs alongside
+    failures mean the corpus may be missing what the failed providers hold.
+    """
+    empty = line_count == 0 and bool(provider_errors)
+    if provider_errors:
+        failed = "; ".join(
+            f"{name} ({entry['errors']} error{'s' if entry['errors'] != 1 else ''}, "
+            f"first: {entry['first']})"
+            for name, entry in provider_errors.items()
+        )
+        if empty:
+            print(
+                f"WARN: {verb}: gau returned 0 URLs for {target} while providers failed: "
+                f"{failed}. This is not evidence of an empty archive; re-run once the "
+                "providers answer (an empty corpus is never reused from cache), or pass "
+                "`--providers` to skip the failing ones.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"WARN: {verb}: gau returned {line_count} URLs for {target}, but providers "
+                f"failed: {failed}. The corpus may lack what those providers hold.",
+                file=sys.stderr,
+            )
+    return {"provider_errors": provider_errors, "empty_with_provider_errors": empty}

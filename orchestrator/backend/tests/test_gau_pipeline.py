@@ -641,3 +641,79 @@ def test_gau_js_endpoints_does_not_expose_cache_reuse_flags() -> None:
         parser.parse_args(["js-endpoints", "example.com", "--refresh"])
     with pytest.raises(SystemExit):
         parser.parse_args(["js-endpoints", "example.com", "--max-cache-age-hours", "1"])
+
+
+# ─── Provider errors behind an empty corpus ─────────────────────────────
+
+
+_GAU_STDERR = (
+    'time="2026-12-01T10:00:00Z" level=warning msg="error reading config: Config File \\".gau\\" Not Found" \n'
+    'time="2026-12-01T10:00:03Z" level=warning msg="acme.example - wayback: unexpected status 503: <html>Service Unavailable</html>" provider=wayback\n'
+    'time="2026-12-01T10:00:04Z" level=warning msg="acme.example - wayback: unexpected status 503" provider=wayback\n'
+    'WARN[0005] acme.example - otx: context deadline exceeded   provider=otx\n'
+)
+
+
+def test_gau_provider_errors_are_counted_per_provider(lib, tmp_path: Path) -> None:
+    err = tmp_path / "gau.err"
+    err.write_text(_GAU_STDERR, encoding="utf-8")
+
+    errors = lib.gau_provider_errors(SimpleNamespace(stderr_path=str(err), stderr_preview=""))
+
+    assert errors == {
+        "otx": {"errors": 1, "first": "acme.example - otx: context deadline exceeded"},
+        "wayback": {
+            "errors": 2,
+            "first": "acme.example - wayback: unexpected status 503: <html>Service Unavailable</html>",
+        },
+    }
+
+
+def _run_gau_endpoints(monkeypatch, tmp_path: Path, *, corpus: str, stderr: str) -> dict:
+    from assess.commands import gau_endpoints  # type: ignore[import-not-found]
+
+    eng = tmp_path / "eng"
+    (eng / "scans").mkdir(parents=True)
+    cfg = SimpleNamespace(engagement_dir=str(eng), engagement_key="eng", base_url="http://127.0.0.1:1")
+    err = tmp_path / "gau-run.err"
+    err.write_text(stderr, encoding="utf-8")
+
+    def fake_kali_exec(cmd, **kwargs):
+        out = cmd[-1].rsplit("> ", 1)[1].strip("'")
+        host = Path(out.replace("/engagements/eng/", str(eng) + "/"))
+        host.parent.mkdir(parents=True, exist_ok=True)
+        host.write_text(corpus, encoding="utf-8")
+        return SimpleNamespace(return_code=0, status="completed", stderr_path=str(err), stderr_preview="")
+
+    monkeypatch.setattr(gau_endpoints, "load_config", lambda d: cfg)
+    monkeypatch.setattr(gau_endpoints, "kali_exec", fake_kali_exec)
+    monkeypatch.setattr(gau_endpoints, "run_uro_dedup", lambda *a, **k: 0)
+    monkeypatch.setattr(gau_endpoints, "_run_ingest_endpoints", lambda **k: {"ingested": 0})
+    monkeypatch.setattr(gau_endpoints, "_summarize_work_buffer", lambda cfg, source: {})
+    args = SimpleNamespace(
+        target="acme.example", source="gau", subs=True, providers="", refresh=True,
+        max_cache_age_hours=24.0, db_override=None, phase="recon", timeout=60,
+        engagement_dir=str(eng),
+    )
+    return gau_endpoints.run(args)
+
+
+def test_an_empty_corpus_with_provider_errors_says_so(monkeypatch, tmp_path: Path, capsys) -> None:
+    summary = _run_gau_endpoints(monkeypatch, tmp_path, corpus="", stderr=_GAU_STDERR)
+
+    assert summary["gau_line_count"] == 0
+    assert summary["empty_with_provider_errors"] is True
+    assert summary["provider_errors"]["wayback"]["errors"] == 2
+    assert summary["provider_errors"]["otx"]["errors"] == 1
+    err = capsys.readouterr().err
+    warning = next(line for line in err.splitlines() if "provider" in line and "WARN" in line)
+    assert "0 URLs" in warning
+    assert "wayback (2 errors" in warning and "otx (1 error" in warning
+    assert "not evidence of an empty archive" in warning
+
+
+def test_a_clean_empty_corpus_is_not_flagged(monkeypatch, tmp_path: Path) -> None:
+    summary = _run_gau_endpoints(monkeypatch, tmp_path, corpus="", stderr="")
+
+    assert summary["empty_with_provider_errors"] is False
+    assert summary["provider_errors"] == {}

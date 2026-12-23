@@ -200,3 +200,43 @@ def test_reused_runtime_skips_the_subfinder_provider_refresh(tmp_path, monkeypat
     monkeypatch.setattr(kali_runtime_exec.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout="vigil\n" if running else "", stderr=""))
     kali_runtime_exec._check_container_running("vigil")
     assert calls[0]["refresh_provider_config"] is (not already_running)
+
+
+def test_docker_timeout_says_it_did_not_answer_and_how_to_wait_longer(monkeypatch):
+    seen: list = []
+
+    def slow(argv, **kwargs):
+        seen.append(kwargs.get("timeout"))
+        raise kali_runtime_exec.subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+
+    monkeypatch.setenv("VIGIL_DOCKER_TIMEOUT", "42")
+    monkeypatch.setattr(kali_runtime_exec.subprocess, "run", slow)
+    with pytest.raises(AssessError) as error:
+        kali_runtime_exec._check_container_running("vigil")
+
+    message = str(error.value)
+    assert seen == [42.0]
+    assert "Docker did not answer within 42s" in message
+    assert "VIGIL_DOCKER_TIMEOUT" in message
+    assert "unpause" not in message
+
+
+def test_docker_probes_share_the_cli_timeout_resolver(monkeypatch):
+    from vigil_cli import docker
+
+    seen: list = []
+
+    def record(argv, **kwargs):
+        seen.append(kwargs.get("timeout"))
+        return SimpleNamespace(returncode=0, stdout="4242\n", stderr="")
+
+    monkeypatch.setattr(kali_runtime_exec.subprocess, "run", record)
+    monkeypatch.delenv("VIGIL_DOCKER_TIMEOUT", raising=False)
+    kali_runtime_exec._container_running("vigil")
+    kali_runtime_exec._read_container_pid("vigil", "run-1")
+    default = docker.resolve_timeout()
+    monkeypatch.setenv("VIGIL_DOCKER_TIMEOUT", "0")
+    kali_runtime_exec._container_running("vigil")
+
+    assert default is not None and default > 5
+    assert seen == [default, default, None]

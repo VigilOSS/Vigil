@@ -4437,6 +4437,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "The three modes share one gau corpus and cache key, so running a second mode after the first re-uses the fetched corpus instead of re-hitting the archives.",
             "Historical URLs are ARCHIVE data, not liveness: confirm with `ingest httpx` (or a web-discovery pass) before aiming a slow tool such as arjun at them.",
             "`recon` runs the gau stage by default (drop it with `--no-gau`); reach for these verbs directly for a focused re-run.",
+            "gau exits 0 past a provider that fails, so the summary carries `provider_errors` ({provider: {errors, first}}, read from gau's stderr; null for a reused corpus) and `empty_with_provider_errors`. Zero URLs with provider errors is not evidence of an empty archive: it is warned on stderr, and `recon` marks that apex's gau stage `partial`.",
         ),
     ),
     "recon": _contract(
@@ -4467,7 +4468,8 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         notes=(
             "Run this instead of chaining dns-discovery / web-discovery / gau / js-mining by hand — each stage writes its canonical artifact plus a checkpoint, and `--resume` restarts from the first incomplete stage with no redo and no orphaned processes.",
             "After every stage it rewrites scans/recon/recon-status.json, which `vigil assess recon-status` and the completeness-assessor read. `--background` returns a job id immediately.",
-            "js-mining and gau are best-effort: a failure never stops the later stages, but the stage reads `failed` with its exit code, the counts of what did complete (`apexes_mined` / `apexes_failed`, `undecodable_bodies`) and `errors` naming each failed apex or step with its last output, and the pipeline and job read failed. `--resume` re-runs only the failed stages.",
+            "js-mining and gau are best-effort: a failure never stops the later stages, but the stage reads `failed` with its exit code, the counts of what did complete (`apexes_mined` / `apexes_failed`, `undecodable_bodies`) and `errors` naming each failed apex or step with its last output; the pipeline reads `partial` and the job `failed`. `--resume` re-runs only the failed stages.",
+            "Nothing that stops a run leaves it reading `running`: a stage that raises or exits non-zero records the error and its last output on the stage, and a preflight refusal or crash between stages is recorded as the run's `error`. The digest then reads `failed`, and a `--background` job row is finalized with its exit marker.",
             "Launch the full pipeline with `--background` and poll `recon-status`: a foreground run blocks its caller for every stage in turn, well past the 600 s blocking-call ceiling.",
             "Every stage still emits its own command-run audit row through kali_exec / host-exec, so host routing never changes what is recorded.",
             "`--foreground` / `--job-id` are internal re-entry flags for the detached child — do not pass them by hand.",
@@ -4494,6 +4496,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         notes=(
             "The poll companion to `recon --background`. Read-only: it projects the status file `recon` rewrites after every stage, so neither the operator nor the completeness-assessor holds a blocking call to learn where the pipeline is.",
             "`--job-id` cross-checks the backend job row and lazy-finalizes it from the host-readable exit marker, which is how a job the poller missed converges to its real terminal state.",
+            "`error` names what stopped the run, or else the last error a stage recorded. With `--job-id`, a digest that still reads `running` after its job ended (the process was killed before it could record its outcome) is reported in `error`, with the job log path to read.",
         ),
     ),
     "dns-discovery": _contract(
@@ -4558,6 +4561,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "The bulk httpx liveness stage may route to the audited HOST path (Docker Desktop on macOS can wedge its proxy under bulk container egress); the katana crawl and any authenticated/exploit HTTP ALWAYS stay in the isolated container.",
             "The katana crawl follows only the hosts scope.json declares (`scope.crawl_fence`): with no wildcard or pattern entry each seed stays on its own host (`-fs fqdn`), a `*.example.com` entry lets it follow that apex and every subdomain and a `*api*.example.com` pattern every host it matches (a custom `-fs` host regex), an anchored `-cs` regex admits exactly the declared hosts, and each `out_of_scope` host or pattern is excluded with `-cos`. stderr names the fence and any seed scope.json does not declare. `-fs`, `-cs`, `-ns` (or their long forms) in --katana-extra-args replace the fence with a WARN: the run then crawls the boundary you stated, and the audit row records the argv.",
             "The dead-host revalidation pass is on by default so a service on a non-standard port is not silently undercounted — disable it only when you already know the port surface.",
+            "Each live httpx row is checked for a WAF/challenge/edge-block signature on either route. Hosts that answered with one are a warning, not a failure: they are listed in scans/web-discovery/challenged_hosts.txt and in httpx-health.json `challenged_hosts` (host, url, status, signature), and `recon` counts them as `challenged_hosts`. Their rows describe the edge, so re-probe exactly those hosts after a route or request-shape correction, or with `kali browser` for a JS interstitial.",
         ),
     ),
     "js-mining": _contract(

@@ -29,6 +29,8 @@ from assess.lib.gau_pipeline import (
     decide_cache_reuse,
     emit_pipeline_summary,
     gau_cache_key,
+    gau_provider_errors,
+    report_provider_errors,
     resolve_pipeline_paths,
     run_uro_dedup,
     utcnow_iso,
@@ -181,6 +183,8 @@ def run(args: argparse.Namespace) -> dict:
     gau_argv: list[str] = []
     gau_status = "reused"
     gau_exit_code = 0
+    # A reused corpus's provider errors were reported by the run that fetched it.
+    provider_report: dict = {"provider_errors": None, "empty_with_provider_errors": False}
 
     if not decision.reused:
         # bash redirection (`> path`) will not create missing parent
@@ -216,6 +220,10 @@ def run(args: argparse.Namespace) -> dict:
             )
             sys.exit(gau_exit_code or 1)
         line_count = count_lines(paths.output_path)
+        provider_report = report_provider_errors(
+            gau_provider_errors(result), line_count=line_count,
+            target=args.target, verb="gau-endpoints",
+        )
         meta = GauCacheMeta(
             target=args.target,
             ran_at_epoch=__import__("time").time(),
@@ -280,6 +288,7 @@ def run(args: argparse.Namespace) -> dict:
         "gau_argv": gau_argv,
         "gau_output_path": str(paths.output_path),
         "gau_line_count": line_count,
+        **provider_report,
         "deduped_count": deduped_count,
         "ingest_input_path": str(ingest_input),
         "ingest_source": args.source,

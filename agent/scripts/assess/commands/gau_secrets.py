@@ -25,6 +25,8 @@ from assess.lib.gau_pipeline import (
     decide_cache_reuse,
     emit_pipeline_summary,
     gau_cache_key,
+    gau_provider_errors,
+    report_provider_errors,
     resolve_pipeline_paths,
     run_uro_dedup,
     utcnow_iso,
@@ -354,6 +356,9 @@ def _maybe_run_gau(paths, *, args, cfg, current_cache_key: str) -> tuple[bool, d
             "cache_decision_reason": decision.reason,
             "cache_age_hours": decision.age_hours,
             "gau_argv": [],
+            # A reused corpus's provider errors were reported by the run that fetched it.
+            "provider_errors": None,
+            "empty_with_provider_errors": False,
         }
     flags: list[str] = []
     if args.subs:
@@ -380,6 +385,10 @@ def _maybe_run_gau(paths, *, args, cfg, current_cache_key: str) -> tuple[bool, d
     if rc != 0 or not paths.output_path.is_file():
         raise AssessError(f"gau exited {rc}; aborting pipeline")
     line_count = count_lines(paths.output_path)
+    provider_report = report_provider_errors(
+        gau_provider_errors(result), line_count=line_count,
+        target=args.target, verb="gau-secrets",
+    )
     write_cache_meta(
         paths.meta_path,
         GauCacheMeta(
@@ -398,6 +407,7 @@ def _maybe_run_gau(paths, *, args, cfg, current_cache_key: str) -> tuple[bool, d
         "cache_decision_reason": decision.reason,
         "cache_age_hours": None,
         "gau_argv": cmd,
+        **provider_report,
     }
 
 

@@ -258,7 +258,7 @@ def test_run_web_supplies_full_arg_surface(monkeypatch, tmp_path):
 
     monkeypatch.setattr(web_discovery, "AssessmentClient", lambda *a, **k: _Client())
 
-    rc = recon._run_web(_args(tmp_path, runtime="container"), cfg)
+    rc = recon._run_web(_args(tmp_path, runtime="container"), cfg).rc
     assert rc == 0  # would have been an AttributeError before the _ARG_DEFAULTS fix
 
 
@@ -660,7 +660,7 @@ def test_run_web_feeds_scope_filtered_hosts(monkeypatch, tmp_path):
 
     monkeypatch.setattr(web_discovery, "run", fake_web_run)
 
-    rc = recon._run_web(_args(tmp_path, runtime="container"), _cfg(tmp_path))
+    rc = recon._run_web(_args(tmp_path, runtime="container"), _cfg(tmp_path)).rc
     assert rc == 0
     fed = Path(seen_hosts_file["path"]).read_text(encoding="utf-8").split()
     assert fed == ["good.example.com"]  # bad.example.com filtered out before web

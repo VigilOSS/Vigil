@@ -28,6 +28,8 @@ from .kali_runtime_exec import (
     _docker_probe,
     _engagement_env_args,
     _env_args,
+    docker_timeout,
+    docker_timeout_message,
 )
 
 _DEFAULT_DTACH_DIR = "/tmp/vigil-jobs"
@@ -280,9 +282,11 @@ def _check_dtach_in_container(container_name: str) -> None:
             check=False,
             capture_output=True,
             text=True,
-            timeout=5,
+            timeout=docker_timeout(),
         )
-    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired as exc:
+        raise AssessError(docker_timeout_message(exc)) from exc
+    except FileNotFoundError as exc:
         raise AssessError(f"docker exec failed: {exc}") from exc
     if result.returncode != 0 or not result.stdout.strip():
         raise AssessError(
@@ -297,7 +301,7 @@ def _ensure_dtach_dir(container_name: str, dtach_dir: str) -> None:
         ["docker", "exec", container_name, "mkdir", "-p", dtach_dir],
         check=False,
         capture_output=True,
-        timeout=5,
+        timeout=docker_timeout(),
     )
 
 

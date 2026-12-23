@@ -206,6 +206,46 @@ def test_gau_rows_the_backend_refused_make_the_stage_partial(monkeypatch, tmp_pa
     assert "backend_refused=3" in text
 
 
+def _gau_empty_while_providers_failed(ns):
+    if ns.target == "acme-two.example":
+        return {
+            "verb": "gau-endpoints", "target": ns.target, "gau_line_count": 0,
+            "empty_with_provider_errors": True,
+            "provider_errors": {
+                "wayback": {"errors": 2, "first": "acme-two.example - unexpected status 503"},
+            },
+        }
+    return {"verb": "gau-endpoints", "target": ns.target, "gau_line_count": 5,
+            "empty_with_provider_errors": False, "provider_errors": {}}
+
+
+def test_gau_zero_urls_while_providers_failed_makes_the_stage_partial(monkeypatch, tmp_path):
+    monkeypatch.setattr(recon, "load_config", lambda d: _cfg(tmp_path))
+    monkeypatch.setattr(recon, "_enforce_host_routing", lambda *a, **k: None)
+    monkeypatch.setattr(gau_endpoints, "run", _gau_empty_while_providers_failed)
+    monkeypatch.setattr(
+        recon,
+        "_STAGE_RUNNERS",
+        {
+            "dns": _ok_stage("scans/dns-discovery/resolved_hosts.txt"),
+            "web": _ok_stage("scans/web-discovery/httpx_live.jsonl"),
+            "gau": recon._run_gau,
+        },
+    )
+
+    recon.run(_args(tmp_path, no_js_mining=True))
+
+    gau = next(s for s in _status(tmp_path)["stages"] if s["key"] == "gau")
+    assert gau["state"] == "partial"
+    assert gau["counts"] == {"apexes_mined": 2, "apexes_empty_with_provider_errors": 1}
+    assert gau["errors"] == [
+        "acme-two.example: gau returned 0 URLs while providers failed "
+        "(wayback: 2 errors, first: acme-two.example - unexpected status 503); "
+        "not evidence of an empty archive; re-run "
+        "`vigil assess gau endpoints acme-two.example --subs` once they answer"
+    ]
+
+
 def test_gau_endpoints_reports_the_ingest_refused_counts(monkeypatch, tmp_path):
     from assess.lib import gau_pipeline
 

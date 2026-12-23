@@ -129,7 +129,9 @@ def register(subparsers) -> None:
                    help=("puredns bruteforce wordlist (when --brute). Defaults to the SecLists "
                          "top-1M list; the runtime image also bakes a HEAD-capped n0kovo list at "
                          f"{_N0KOVO_WORDLIST} (CT-derived, frequency-ordered) — pass that path here "
-                         "for the recommended brute (CR-19)."))
+                         "for the recommended brute (CR-19). When puredns runs on the host, a "
+                         "list that exists only in the image is copied to <engagement>/wordlists/ "
+                         "first."))
     # CR-19 — wordlist HEAD cap (default ON) + deep-tail opt-out.
     p.add_argument("--wordlist-head", dest="wordlist_head", type=int, default=_DEFAULT_WORDLIST_HEAD,
                    help=f"Brute only the first N labels of a frequency-ordered list (default {_DEFAULT_WORDLIST_HEAD}; 0 disables).")
@@ -697,6 +699,53 @@ def _wordlist_for_route(cfg, original: str, route: str) -> str:
     return runtime_route.container_staged_path(cfg.engagement_key, name)
 
 
+# Image wordlists already copied to the host in this process, keyed by
+# (dns-discovery run, image path): the convergence loop brutes once per pass.
+_STAGED_IMAGE_WORDLISTS: dict[tuple[str, str], str] = {}
+
+
+def _stage_image_wordlist(args, cfg, original: str) -> str:
+    """Copy a wordlist that exists only in the runtime image to the host.
+
+    The default brute lists (SecLists, n0kovo) ship in the runtime image. A
+    host-routed puredns — recon's auto route on Docker Desktop — cannot read an
+    image path, so the list is copied out through the bind-mounted engagement
+    dir into ``<engagement_dir>/wordlists/`` and puredns brutes the host copy.
+    Raises with the concrete alternatives when the copy fails.
+    """
+    key = (str(getattr(cfg, "dns_run_uuid", "") or ""), original)
+    cached = _STAGED_IMAGE_WORDLISTS.get(key)
+    if cached and Path(cached).is_file():
+        return cached
+    name = "brute_wordlist_" + Path(original).name
+    dst_host = Path(cfg.engagement_dir) / "wordlists" / name
+    dst_host.parent.mkdir(parents=True, exist_ok=True)
+    dst_container = runtime_route.container_staged_path(cfg.engagement_key, name)
+    script = f"cat -- {shlex.quote(original)} > {shlex.quote(dst_container)}"
+    detail = ""
+    try:
+        res = kali_exec(
+            ["sh", "-c", script], technique="RECON", probe_kind="fingerprint", phase="recon",
+            intent=f"dns-discovery: copy the image wordlist {original} to the host for host-routed puredns",
+            timeout=int(args.stage_timeout), engagement_dir=args.engagement_dir, tool_name="cat",
+        )
+        if getattr(res, "return_code", 0) not in (0, None):
+            detail = (getattr(res, "stderr_preview", "") or "").strip() or f"exit {res.return_code}"
+    except AssessError as exc:
+        detail = str(exc)
+    if not detail and not dst_host.is_file():
+        detail = f"the copy left no file at {dst_host}"
+    if detail:
+        raise AssessError(
+            f"host wordlist does not exist: {original} is not on the host, and copying it "
+            f"out of the runtime container failed ({detail}). puredns runs on the host on "
+            "this route, so it needs a host-readable list: pass `--wordlist <host file>` "
+            "to dns-discovery, or run with `--runtime container`."
+        )
+    _STAGED_IMAGE_WORDLISTS[key] = str(dst_host)
+    return str(dst_host)
+
+
 def _capped_wordlist(args, cfg, route: str) -> str:
     """Return the wordlist path to brute with, applying the CR-19 HEAD cap.
 
@@ -705,9 +754,12 @@ def _capped_wordlist(args, cfg, route: str) -> str:
     list exceeds the cap, writes a HEAD-capped copy into the engagement scans dir
     and returns the path the tool should receive (host path for the host route,
     /engagements path for container), emitting a WARN naming how many labels were
-    dropped.
+    dropped. On the host route the returned path is always host-readable: an
+    image-only list is copied to the host first.
     """
     original = args.wordlist
+    if route == "host" and not Path(original).is_file():
+        original = _stage_image_wordlist(args, cfg, original)
     if args.deep_tail or args.wordlist_head <= 0:
         return _wordlist_for_route(cfg, original, route)
     try:
@@ -1007,7 +1059,11 @@ def _discover_once(args, cfg, apexes: list[str], seed_hosts: set[str],
         brute_route = _route_for(args, "puredns")
         brute_r, trusted = _resolve_resolver_args(args, cfg, brute_route)
         wordlist = _capped_wordlist(args, cfg, brute_route)
-        wl_lines = _wordlist_line_count(args.wordlist, args.wordlist_head, args.deep_tail)
+        # The host route always brutes a host-readable list, so count that one.
+        wl_lines = _wordlist_line_count(
+            wordlist if brute_route == "host" else args.wordlist,
+            args.wordlist_head, args.deep_tail,
+        )
         _puredns_brute(args, cfg, apexes, route=brute_route, brute_r=brute_r,
                        trusted=trusted, wordlist=wordlist, wordlist_lines=wl_lines,
                        produced=produced, label=f"pass{pass_no}")

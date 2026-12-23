@@ -53,7 +53,39 @@ def _digest(status: dict) -> dict:
             for s in stages
         ],
         "next": (nxt or {}).get("label"),
+        "error": _last_error(status),
     }
+
+
+def _last_error(status: dict) -> str | None:
+    """The error that stopped the run, else the last error a stage recorded."""
+    if status.get("error"):
+        return str(status["error"])
+    for stage in reversed(status.get("stages", []) or []):
+        errors = stage.get("errors") or []
+        if errors:
+            return f"{stage.get('label')}: {errors[-1]}"
+    return None
+
+
+_JOB_TERMINAL = ("completed", "failed", "killed", "lost")
+
+
+def _ended_while_running(digest: dict, cfg, job_id: int) -> str | None:
+    """A digest still reading ``running`` whose job row has already ended means
+    the run stopped without recording its outcome (killed, or crashed before it
+    could). Say so instead of presenting the stale digest as live progress."""
+    if digest["overall_state"] != "running" or digest.get("job_status") not in _JOB_TERMINAL:
+        return None
+    if digest.get("job_id") != job_id:
+        return None  # the digest belongs to a different run than the job polled
+    log = _recon._job_log_path(cfg, int(digest["job_id"]))
+    exit_code = digest.get("job_exit_code")
+    ended = digest["job_status"] + ("" if exit_code is None else f", exit {exit_code}")
+    return (
+        f"job {digest['job_id']} ended ({ended}) while recon-status.json still reads running: "
+        f"the run stopped before recording its outcome; read {log}"
+    )
 
 
 def run(args) -> None:
@@ -76,6 +108,7 @@ def run(args) -> None:
             digest["job_exit_code"] = row.get("exit_code")
         except AssessError as exc:
             digest["job_status"] = f"unavailable: {exc}"
+        digest["error"] = _ended_while_running(digest, cfg, int(args.job_id)) or digest["error"]
 
     if args.as_json:
         print(json.dumps(digest, indent=2, ensure_ascii=False))
@@ -97,5 +130,7 @@ def run(args) -> None:
             else ""
         )
         print(f"  job[{digest['job_id']}] backend status: {digest['job_status']}{note}")
+    if digest["error"]:
+        print(f"  last error: {digest['error']}")
     if digest["next"] and digest["overall_state"] != "done":
         print(f"  next: {digest['next']}")

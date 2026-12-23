@@ -83,7 +83,8 @@ class _StageOutcome:
     complete and ``errors`` naming what did not, and the next stage still runs.
     ``partial`` marks a stage that completed (``rc`` 0) while some of its rows
     did not land — the backend refused them, or their write outcome is unknown —
-    so it reads ``partial`` rather than ``done``.
+    or while part of its input could not be read (a gau provider failed behind
+    an empty corpus), so it reads ``partial`` rather than ``done``.
     """
 
     rc: int
@@ -313,7 +314,14 @@ def _stage_counts(cfg, stage: _Stage) -> dict:
     if stage.key == "dns":
         return {"resolved_hosts": _count_lines(p)}
     if stage.key == "web":
-        return {"live_probes": _count_lines(p)}
+        counts = {"live_probes": _count_lines(p)}
+        health = _load_json(p.parent / "httpx-health.json")
+        challenged = health.get("challenged_count") if isinstance(health, dict) else None
+        if challenged:
+            # Live rows that answered with a WAF/challenge page; web-discovery
+            # lists them in challenged_hosts.txt for a targeted re-probe.
+            counts["challenged_hosts"] = int(challenged)
+        return counts
     if stage.key == "js":
         return {"js_mined": _count_lines(p)}
     if stage.key == "gau":
@@ -372,7 +380,54 @@ def _exit_code(exc: SystemExit) -> int:
     return 0 if code in (None, "") else 1
 
 
-def _run_dns(args, cfg) -> int:
+def _describe_error(label: str, exc: BaseException) -> str:
+    return f"{label} errored ({type(exc).__name__}: {exc})"
+
+
+@dataclass
+class _VerbCall:
+    """What one in-process verb call returned: its result, exit code and error."""
+
+    result: object = None
+    rc: int = 0
+    error: str = ""
+
+
+def _call_verb(label: str, call) -> _VerbCall:
+    """Run one composed verb in-process and capture how it ended.
+
+    Every stage runner goes through here, so a stage never lets an error escape
+    the pipeline loop (which would leave the digest and job row ``running``):
+    a raised error becomes rc 1 with its type and message, and a non-zero exit
+    becomes its code. Either way the error carries the last lines the verb
+    printed to stderr, which is where the verbs state why they stopped.
+    """
+    tail = _StderrTail(sys.stderr)
+    outcome = _VerbCall()
+    try:
+        with contextlib.redirect_stderr(tail):
+            outcome.result = call()
+    except SystemExit as exc:
+        outcome.rc = _exit_code(exc)
+        if outcome.rc != 0:
+            outcome.error = f"{label} exited {outcome.rc}"
+            if isinstance(exc.code, str) and exc.code:
+                outcome.error += f": {exc.code}"
+    except Exception as exc:  # noqa: BLE001 — recorded on the stage, never escapes the pipeline
+        outcome.rc = 1
+        outcome.error = _describe_error(label, exc)
+    if outcome.error:
+        detail = tail.tail()
+        if detail:
+            outcome.error += f"; last output: {detail}"
+    return outcome
+
+
+def _fatal_outcome(call: _VerbCall) -> _StageOutcome:
+    return _StageOutcome(rc=call.rc, errors=(call.error,) if call.error else ())
+
+
+def _run_dns(args, cfg) -> _StageOutcome:
     ns = SimpleNamespace(
         apexes=list(args.apexes),
         engagement_dir=args.engagement_dir,
@@ -380,13 +435,8 @@ def _run_dns(args, cfg) -> int:
         runtime=args.runtime,
         stage_timeout=int(args.stage_timeout),
     )
-    try:
-        dns_discovery.run(ns)
-        return 0
-    except SystemExit as exc:
-        # dns-discovery exits 0 when nothing resolved (a clean, non-error
-        # outcome) and 2 when no apexes were given (an error).
-        return _exit_code(exc)
+    # dns-discovery exits 0 when nothing resolved (a clean, non-error outcome).
+    return _fatal_outcome(_call_verb("dns-discovery", lambda: dns_discovery.run(ns)))
 
 
 def _apply_scope_filter(cfg, resolved: Path) -> Path:
@@ -440,23 +490,22 @@ def _record_discovered_hosts(cfg, candidates: list[str]) -> None:
         )
 
 
-def _run_web(args, cfg) -> int:
-    resolved = Path(cfg.engagement_dir) / "scans" / "dns-discovery" / "resolved_hosts.txt"
-    hosts_file = _apply_scope_filter(cfg, resolved)
-    ns = SimpleNamespace(
-        hosts_file=str(hosts_file),
-        engagement_dir=args.engagement_dir,
-        runtime=args.runtime,
-        no_crawl=bool(args.no_crawl),
-        stage_timeout=int(args.stage_timeout),
-        db_path="",
-        run_uuid=getattr(args, "run_uuid", None),
-    )
-    try:
-        web_discovery.run(ns)
-        return 0
-    except SystemExit as exc:
-        return _exit_code(exc)
+def _run_web(args, cfg) -> _StageOutcome:
+    def call():
+        resolved = Path(cfg.engagement_dir) / "scans" / "dns-discovery" / "resolved_hosts.txt"
+        hosts_file = _apply_scope_filter(cfg, resolved)
+        ns = SimpleNamespace(
+            hosts_file=str(hosts_file),
+            engagement_dir=args.engagement_dir,
+            runtime=args.runtime,
+            no_crawl=bool(args.no_crawl),
+            stage_timeout=int(args.stage_timeout),
+            db_path="",
+            run_uuid=getattr(args, "run_uuid", None),
+        )
+        return web_discovery.run(ns)
+
+    return _fatal_outcome(_call_verb("web-discovery", call))
 
 
 def _run_js(args, cfg) -> _StageOutcome:
@@ -488,24 +537,22 @@ def _run_js(args, cfg) -> _StageOutcome:
     counts: dict = {}
     errors: list[str] = []
     unlanded: list[str] = []
-    try:
-        summary = js_mining.run(ns)
-        if isinstance(summary, dict):
-            if "undecodable_bodies" in summary:
-                counts["undecodable_bodies"] = int(summary["undecodable_bodies"])
-            errors.extend(str(error) for error in summary.get("errors") or [])
-            unlanded_counts, unlanded = _unlanded_rows(summary, unit="js-mining")
-            counts.update(unlanded_counts)
+    call = _call_verb("js-mining", lambda: js_mining.run(ns))
+    summary = call.result
+    if isinstance(summary, dict):
+        if "undecodable_bodies" in summary:
+            counts["undecodable_bodies"] = int(summary["undecodable_bodies"])
+        errors.extend(str(error) for error in summary.get("errors") or [])
+        unlanded_counts, unlanded = _unlanded_rows(summary, unit="js-mining")
+        counts.update(unlanded_counts)
+    if call.error:
+        errors.append(call.error)
+    else:
         endpoints = (Path(cfg.engagement_dir) / "scans" / "web-discovery"
                      / "js-mining" / "js_endpoints.txt")
         if endpoints.is_file():
             mined = sum(1 for line in endpoints.read_text(
                 encoding="utf-8", errors="replace").splitlines() if line.strip())
-    except SystemExit as exc:
-        if _exit_code(exc) != 0:
-            errors.append(f"js-mining exited {_exit_code(exc)}")
-    except Exception as exc:  # noqa: BLE001 — js-mining is best-effort; never stop the pipeline
-        errors.append(f"js-mining errored ({type(exc).__name__}: {exc})")
     sentinel.write_text("".join(f"{i}\n" for i in range(mined)), encoding="utf-8")
     return _StageOutcome(
         rc=1 if errors else 0,
@@ -526,7 +573,9 @@ def _run_gau(args, cfg) -> _StageOutcome:
     unknown) in an apex's ingest leave the stage ``partial`` with a
     ``backend_refused`` / ``write_uncertain`` count and an error naming the apex.
     A brand-new site with no archive history is not a failure (gau exits 0 with
-    an empty corpus)."""
+    an empty corpus), but zero URLs while a provider failed is not evidence of
+    one: that apex leaves the stage ``partial`` with an error naming the failed
+    providers."""
     apexes = [a.strip() for a in args.apexes if a.strip()]
     processed: list[str] = []
     errors: list[str] = []
@@ -539,30 +588,21 @@ def _run_gau(args, cfg) -> _StageOutcome:
             refresh=False, max_cache_age_hours=24.0, db_override=None,
             phase="recon", timeout=int(args.stage_timeout), engagement_dir=args.engagement_dir,
         )
-        tail = _StderrTail(sys.stderr)
-        failure = ""
-        rc = 0
-        summary = None
-        try:
-            with contextlib.redirect_stderr(tail):
-                summary = gau_endpoints.run(ns)
-        except SystemExit as exc:
-            rc = _exit_code(exc)
-            if rc != 0:
-                failure = f"gau-endpoints exited {rc}"
-        except Exception as exc:  # noqa: BLE001 — gau is best-effort; never stop the pipeline on it
-            rc = 1
-            failure = f"gau-endpoints errored ({type(exc).__name__}: {exc})"
-        if not failure:
+        call = _call_verb("gau-endpoints", lambda ns=ns: gau_endpoints.run(ns))
+        if not call.error:
             processed.append(apex)
-            apex_counts, apex_unlanded = _unlanded_rows(summary, unit=apex)
+            apex_counts, apex_unlanded = _unlanded_rows(call.result, unit=apex)
             for key, value in apex_counts.items():
                 unlanded_counts[key] = unlanded_counts.get(key, 0) + value
             unlanded.extend(apex_unlanded)
+            unverified = _empty_with_provider_errors(call.result, apex)
+            if unverified:
+                key = "apexes_empty_with_provider_errors"
+                unlanded_counts[key] = unlanded_counts.get(key, 0) + 1
+                unlanded.append(unverified)
             continue
-        first_rc = first_rc or rc
-        detail = tail.tail()
-        errors.append(f"{apex}: {failure}" + (f"; last output: {detail}" if detail else ""))
+        first_rc = first_rc or call.rc
+        errors.append(f"{apex}: {call.error}")
     sentinel = _recon_dir(cfg) / "gau.done"
     sentinel.write_text("".join(f"{a}\n" for a in processed), encoding="utf-8")
     counts = {"apexes_failed": len(errors)} if errors else {}
@@ -573,6 +613,22 @@ def _run_gau(args, cfg) -> _StageOutcome:
         errors=tuple(errors + unlanded),
         fatal=False,
         partial=bool(unlanded),
+    )
+
+
+def _empty_with_provider_errors(summary: object, apex: str) -> str:
+    """The stage error for an apex whose gau corpus came back empty while
+    providers failed, or ``""``."""
+    if not isinstance(summary, dict) or not summary.get("empty_with_provider_errors"):
+        return ""
+    failed = ", ".join(
+        f"{name}: {entry.get('errors')} error{'s' if entry.get('errors') != 1 else ''}, "
+        f"first: {entry.get('first')}"
+        for name, entry in (summary.get("provider_errors") or {}).items()
+    )
+    return (
+        f"{apex}: gau returned 0 URLs while providers failed ({failed}); not evidence of "
+        f"an empty archive; re-run `vigil assess gau endpoints {apex} --subs` once they answer"
     )
 
 
@@ -785,22 +841,58 @@ def run(args) -> None:
 
 def _run_pipeline(args) -> None:
     cfg = load_config(args.engagement_dir)
-    effective = _effective_runtime(args)
-    _enforce_host_routing(args, effective)
     # Pin the concrete route so each stage routes deterministically (recon's
     # auto→host-on-Docker-Desktop policy, resolved once here, not re-decided
     # per stage against the verbs' container-default auto).
-    args.runtime = effective
+    args.runtime = _effective_runtime(args)
     apexes = [a.strip() for a in args.apexes if a.strip()]
-    if not apexes:
-        raise AssessError("recon: no apexes given.")
-
-    fingerprint = _fingerprint(apexes, args)
     stages = _build_stages(args)
     status = _init_status(cfg, apexes, args, args.job_id, stages)
     args.run_uuid = status["run_uuid"]
     _write_json_atomic(status_path(cfg), status)
 
+    # Until the stages report otherwise the run counts as failed, so whatever
+    # stops it — a preflight refusal, an interrupt, a crash between stages —
+    # still leaves a terminal digest, a finalized job row and an exit marker.
+    overall_rc = 1
+    try:
+        if not apexes:
+            raise AssessError("recon: no apexes given.")
+        _enforce_host_routing(args, args.runtime)
+        overall_rc = _run_stages(args, cfg, status, stages, _fingerprint(apexes, args))
+    except BaseException as exc:
+        _record_pipeline_error(cfg, status, _describe_error("recon", exc))
+        raise
+    finally:
+        # When invoked as a detached job child, finalize the row + publish the marker.
+        if args.job_id is not None:
+            log_path = _job_log_path(cfg, int(args.job_id))
+            _finalize_job(cfg, int(args.job_id), overall_rc, log_path)
+
+    print(f"recon: pipeline {status['overall_state']}. "
+          f"Review with `vigil assess recon-status`.", file=sys.stderr)
+    if overall_rc != 0:
+        sys.exit(overall_rc)
+
+
+def _record_pipeline_error(cfg, status: dict, error: str) -> None:
+    """Close the digest when the run stops outside a stage runner: the stage it
+    was in reads ``failed`` with the error, and so does the pipeline."""
+    for entry in status["stages"]:
+        if entry.get("state") == "running":
+            entry.update(state="failed", exit_code=1, errors=[*(entry.get("errors") or []), error])
+    status["overall_state"] = "failed"
+    status["error"] = error
+    status["updated_at"] = _utcnow_iso()
+    try:
+        _write_json_atomic(status_path(cfg), status)
+    except OSError as write_exc:
+        print(f"recon: could not record the failure in recon-status.json ({write_exc}): {error}",
+              file=sys.stderr)
+
+
+def _run_stages(args, cfg, status: dict, stages, fingerprint: str) -> int:
+    """Run each stage in order, checkpointing it; return the pipeline exit code."""
     overall_rc = 0
     fatal_failure = False
     for stage in stages:
@@ -859,13 +951,4 @@ def _run_pipeline(args) -> None:
     status["overall_state"] = _overall_state(status["stages"], fatal_failure=fatal_failure)
     status["updated_at"] = _utcnow_iso()
     _write_json_atomic(status_path(cfg), status)
-
-    # When invoked as a detached job child, finalize the row + publish the marker.
-    if args.job_id is not None:
-        log_path = _job_log_path(cfg, int(args.job_id))
-        _finalize_job(cfg, int(args.job_id), overall_rc, log_path)
-
-    print(f"recon: pipeline {status['overall_state']}. "
-          f"Review with `vigil assess recon-status`.", file=sys.stderr)
-    if overall_rc != 0:
-        sys.exit(overall_rc)
+    return overall_rc

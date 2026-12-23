@@ -34,10 +34,11 @@ _DEFAULT_TIMEOUT_SECONDS = 20.0
 TIMEOUT_RETURNCODE = 124
 
 
-def _resolve_timeout() -> float | None:
+def resolve_timeout() -> float | None:
     """Per-call timeout (seconds) for fast Docker metadata queries.
 
-    Overridable via ``VIGIL_DOCKER_TIMEOUT``. A value of ``0`` (or a negative /
+    The one resolver for every short Docker call, in this CLI and in the assess
+    helpers' container probes. Overridable via ``VIGIL_DOCKER_TIMEOUT``. A value of ``0`` (or a negative /
     unparseable value) disables the bound entirely — the escape hatch for an
     operator on a slow box whose legitimate metadata query needs longer than the
     default. An unset/blank env var uses ``_DEFAULT_TIMEOUT_SECONDS``.
@@ -53,7 +54,7 @@ def _resolve_timeout() -> float | None:
 
 
 def run_command(argv: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> DockerResult:
-    timeout = _resolve_timeout()
+    timeout = resolve_timeout()
     try:
         completed = subprocess.run(
             argv,

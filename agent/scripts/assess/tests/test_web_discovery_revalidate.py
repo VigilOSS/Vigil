@@ -545,6 +545,8 @@ def test_successful_httpx_run_owns_inputs_and_promotes_generation_with_lineage(
         "live_record_count": 1,
         "revalidation_target_count": 0,
         "recovered_count": 0,
+        "challenged_count": 0,
+        "challenged_hosts": [],
         "exit_code": 0,
     }
 

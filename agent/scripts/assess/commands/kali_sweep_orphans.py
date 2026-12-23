@@ -44,7 +44,11 @@ from assess.lib.kali_jobs import _read_exit_marker as _read_job_exit_marker
 from assess.lib.kali_jobs import finalize_parent_command_run
 from assess.lib.kali_jobs import job_status_from_marker
 from assess.lib.kali_output import _read_safely
-from assess.lib.kali_runtime_exec import _cat_container_pid_file, _container_pid_file
+from assess.lib.kali_runtime_exec import (
+    _cat_container_pid_file,
+    _container_pid_file,
+    docker_timeout,
+)
 from assess.lib.host_processes import reap_registered_processes
 
 _DEFAULT_MAX_AGE_SECONDS = 3600
@@ -324,7 +328,7 @@ def _pid_alive_in_container(container_name: str, pid: int) -> bool | None:
             ["docker", "exec", container_name, "kill", "-0", str(pid)],
             check=False,
             capture_output=True,
-            timeout=5,
+            timeout=docker_timeout(),
         )
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return None
