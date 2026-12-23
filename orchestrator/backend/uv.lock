@@ -1161,7 +1161,7 @@ wheels = [
 
 [[package]]
 name = "vigil-orchestrator-backend"
-version = "2.14.0"
+version = "2.15.0"
 source = { editable = "." }
 dependencies = [
     { name = "cvss" },

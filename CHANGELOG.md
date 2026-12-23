@@ -5,6 +5,49 @@ versioning follows [Semantic Versioning][semver].
 
 Durable design decisions live in [`docs/adr/`](docs/adr/).
 
+## [2.15.0] - 2026-12-23
+
+### Added
+
+- Scope entries accept mid-label wildcard patterns such as `*test*.example.com`, in allow and
+  deny lists. Carve-outs are enforced by the scope oracle, recon filters, the crawl fence, the
+  proxy, the logging hook, coverage and readiness. Patterns nothing can match are refused.
+- `vigil auth import` accepts a Playwright `storageState` file or a JSON cookie array. Identity
+  expiry is derived from cookies and the bearer JWT `exp`. `vigil auth list` shows expiry and
+  notes, and the resume brief flags an unusable auth store.
+- `vigil assess exploit review` lists approved targets and accepts `--json`.
+- `vigil assess command-run list --agent-id` filters by agent.
+- web-discovery lists hosts that returned a challenge page; gau reports provider errors behind
+  an empty result.
+- The runtime image ships `websocket-client`, `aiohttp` and `requests` for probe scripts.
+
+### Changed
+
+- `--agent-id` attributes kali exec, `kali job start`, host-exec and record-probe runs.
+- Probe rows are recorded per command run, and hosts read from `-l` target files are searchable.
+- `kali exec --identity` keeps cookies the command already sets; curl requests with `..` paths
+  get `--path-as-is`; the WAF check covers shell-wrapped clients.
+- A required header the command already sets is recorded as `already_present`.
+- Missing report fields are listed before the first verdict; `finding update`, `record` and
+  `relocate` print their verdict effect.
+- Readiness blockers carry a count and the command that lists them. The coverage ledger uses
+  the backend's deferral state; `coverage-items` accepts `updated_since`.
+- `agent start` retries with the same inputs reuse the dispatch; `hunt_scope` is validated and
+  an unknown mindset lens warns.
+- js-mining reports per-extractor counts and step failures; the nuclei pre-flight estimate
+  counts templates; code-ingest reports total bytes and names the classify-map step.
+- Docker probes honour `VIGIL_DOCKER_TIMEOUT` (default 20 seconds).
+- `vigil oob status` shows frpc errors; `vigil oob restart` exits non-zero when registration is
+  unconfirmed; `vigil oob mint` refuses a domain that does not resolve unless
+  `--allow-unresolved-domain` is given.
+
+### Fixed
+
+- A failed recon stage always finalizes the run and job, and `recon-status` shows the error.
+- Host-routed DNS brute force works on Docker Desktop.
+- Receipt reads report `verifier_attribution_issue`, and `block_reason` length is enforced on
+  update.
+
 ## [2.14.0] - 2026-12-15
 
 ### Added
