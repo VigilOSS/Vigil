@@ -310,6 +310,7 @@ def oob_status(
     # Reuse the already-fetched running set instead of re-querying tmux inside list_oob_clients.
     clients = sorted(set(running) | _configured_oob_clients(container_name, runner=runner))
     frpc_rejections = []
+    frpc_connection_errors: list[str] = []
     if deep:
         if frpc:
             frpc_log = _run_exec(
@@ -319,6 +320,7 @@ def oob_status(
                 check=False,
             ).stdout
             frpc_rejections = _frpc_unregistered_proxy_lines(frpc_log)
+            frpc_connection_errors = _frpc_connection_error_lines(frpc_log)
         def _registration_sweep() -> list[dict[str, object]]:
             return [
                 {"name": name, "registered": bool(client_payload_host(name, container_name, runner=runner, oob_domain=domain))}
@@ -366,6 +368,15 @@ def oob_status(
             "FRP relay rejected OOB proxy registration; compare this install's `vigil oob routing` "
             "with the relay's configured routes. frpc reported: "
             + " | ".join(frpc_rejections[:3])
+        )
+        health = "degraded"
+    if frpc_connection_errors:
+        issues.append(
+            "frpc reported connection errors since its last successful relay login, so callbacks "
+            "cannot reach this runtime while they persist. A dial error means the relay address "
+            "(`vigil config get oob.frp_host` / `oob.frp_port`) is unreachable from the runtime; an "
+            "authorization error means `oob.frp_token` does not match the relay. frpc reported:\n"
+            + _frpc_error_excerpt(frpc_connection_errors, container_name)
         )
         health = "degraded"
     active = server or frpc
@@ -477,6 +488,24 @@ def _oob_domain_resolves(container_name: str, domain: str, *, runner: docker.Run
         check=False,
     )
     return any(_looks_like_ip(line.strip()) for line in result.stdout.splitlines())
+
+
+def payload_domain_resolves(
+    domain: str,
+    container_name: str | None = None,
+    *,
+    runner: docker.Runner = docker.run_command,
+) -> bool:
+    """True if a minted payload host under ``domain`` resolves from the runtime.
+
+    The same wildcard probe ``vigil oob status`` runs, with its one retry, so a
+    single dropped query does not refuse a mint.
+    """
+    container_name = container_name or default_runtime_container()
+    if _oob_domain_resolves(container_name, domain, runner=runner):
+        return True
+    time.sleep(OOB_STATUS_RETRY_DELAY_SECONDS)
+    return _oob_domain_resolves(container_name, domain, runner=runner)
 
 
 def _oob_http_route_healthy(
@@ -1727,10 +1756,80 @@ def _check_frpc_for_conflicts(
         sleep(1.0)
     missing = sorted(_FRPC_EXPECTED_PROXY_LABELS - _frpc_registered_proxy_labels(last_log))
     missing_hint = ", ".join(_FRPC_PROXY_LABEL_HINTS[label] for label in missing)
-    target_hint = f" for {missing_hint}" if missing_hint else ""
-    print(
-        f"oob check\tfrpc did not confirm proxy registration{target_hint} within {int(timeout)}s; "
-        f"if callbacks do not land, run `docker exec {options.container_name} tail -n 200 {OOB_ROOT}/frpc.log`"
+    errors = _frpc_connection_error_lines(last_log)
+    reported = (
+        "frpc reported:\n" + _frpc_error_excerpt(errors, options.container_name)
+        if errors
+        else (
+            "frpc logged no connection error; read the full log with "
+            f"`docker exec {options.container_name} tail -n 200 {OOB_ROOT}/frpc.log`"
+        )
+    )
+    raise OobRegistrationUnconfirmed(
+        f"OOB start unconfirmed: frpc did not register {missing_hint or 'its proxies'} with the FRP "
+        f"relay within {int(timeout)}s, so callbacks cannot land.\n{reported}\n"
+        "The oob-server and frpc sessions are left running and frpc retries every 30s; "
+        "re-check with `vigil oob status`."
+    )
+
+
+class OobRegistrationUnconfirmed(SystemExit):
+    """`vigil oob start`/`restart` brought sessions up but frpc never registered.
+
+    A SystemExit so the command exits non-zero with the frpc error; its own type
+    so `vigil up`, for which OOB is one optional service, can report it without
+    failing the whole bring-up.
+    """
+
+
+# frpc's relay connect/login failures (and the dial errors it logs for them).
+# Matched on the logged message, case-insensitively, since frpc prints these at
+# [W] or [E] depending on version and `loginFailExit`.
+_FRPC_CONNECTION_ERROR_MARKERS = (
+    "connect to server error",
+    "login to server failed",
+    "login to the server failed",
+    "authorization failed",
+    "authentication failed",
+    "token in login doesn't match",
+    "dial tcp",
+    "dial udp",
+    "i/o timeout",
+)
+_FRPC_LOGIN_SUCCESS_MARKER = "login to server success"
+_FRPC_LOG_TIMESTAMP_RE = re.compile(r"^[\d/:.\- T]+")
+_FRPC_ERROR_EXCERPT_LINES = 3
+
+
+def _frpc_connection_error_lines(log_text: str) -> list[str]:
+    """frpc's connection/login error lines since its last successful relay login.
+
+    Verbatim, oldest first, one per distinct message (frpc repeats the same
+    failure every retry, so each message keeps only its latest occurrence).
+    """
+    latest: dict[str, str] = {}
+    for raw in log_text.splitlines():
+        line = raw.strip()
+        lowered = line.lower()
+        if _FRPC_LOGIN_SUCCESS_MARKER in lowered:
+            latest.clear()
+            continue
+        if any(marker in lowered for marker in _FRPC_CONNECTION_ERROR_MARKERS):
+            key = _FRPC_LOG_TIMESTAMP_RE.sub("", line)
+            latest.pop(key, None)
+            latest[key] = line
+    return list(latest.values())
+
+
+def _frpc_error_excerpt(lines: list[str], container_name: str) -> str:
+    """The latest frpc error lines, indented, saying how many older ones it left out."""
+    shown = lines[-_FRPC_ERROR_EXCERPT_LINES:]
+    text = "\n".join(f"  {line}" for line in shown)
+    omitted = len(lines) - len(shown)
+    if omitted:
+        text += f"\n  (+{omitted} older distinct error line(s))"
+    return text + (
+        f"\nFull log: `docker exec {container_name} tail -n 200 {OOB_ROOT}/frpc.log`"
     )
 
 

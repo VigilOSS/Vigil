@@ -269,22 +269,50 @@ def status_line(
     headers_val = material.get("headers")
     headers = headers_val if isinstance(headers_val, dict) else {}
     expires_at = material.get("expires_at")
-    # Honesty fix: `stale` is a claim about liveness. We can only compute it from
-    # an expiry timestamp. With no expires_at (the cookie-capture case — F5 APM /
-    # SiteMinder sessions carry none) the old code hardcoded `stale=false`, i.e.
-    # asserted the session was fresh when we had no basis to. A dead session then
-    # reads as live (a false negative). Emit `stale=unknown` instead; a live probe
-    # (`vigil assess auth status --probe`) is the only way to confirm liveness.
-    if expires_at:
+    # `stale` is a claim about expiry, computed only from `expires_at`, which the
+    # store derives from cookie expiries and a bearer JWT `exp`. Without one (a
+    # proxy-captured cookie session carries none) it is `unknown`, never `false`:
+    # only a live probe (`vigil assess auth status --probe`) confirms liveness.
+    note = ""
+    if not material:
+        stale_repr = "n/a"
+        note = _no_material_note(engagement_dir, identity)
+    elif expires_at:
         stale_repr = "true" if _is_stale(str(expires_at)) else "false"
+        if stale_repr == "true":
+            note = (
+                f"identity expired at {expires_at}; log in again and re-run "
+                f"`vigil auth import {_key(engagement_dir)} --source <file>`"
+            )
     else:
         stale_repr = "unknown"
-    return (
+    line = (
         f"{_key(engagement_dir)}\tmode={material.get('mode', 'none')}"
         f"\tstate={material.get('state', 'none')}"
         f"\tidentity={resolved_name or material.get('identity_name', '-')}"
         f"\tcookies={_pairs(cookies)}\theaders={_pairs(headers)}"
         f"\texpires_at={expires_at or '-'}\tstale={stale_repr}"
+    )
+    return f"{line}\tnote={note}" if note else line
+
+
+def _no_material_note(engagement_dir: Path, identity: str | None) -> str:
+    """Say why nothing resolved: an empty store, an unknown name, or no usable row."""
+    import_hint = f"`vigil auth import {_key(engagement_dir)} --source <file>`"
+    if identity:
+        return f"identity {identity!r} not found; import it with {import_hint} --identity {identity}"
+    listing = _api(engagement_dir, "GET", "?include_dead=true")
+    stored = listing.get("identities") if isinstance(listing, dict) else None
+    count = len(stored) if isinstance(stored, dict) else 0
+    if not count:
+        return (
+            "no identity imported; capture one through `vigil mitmproxy start` "
+            f"or run {import_hint}"
+        )
+    return (
+        f"no usable active identity among {count} stored (probe-proven dead or not "
+        "enabled for requests); inspect them with `vigil assess auth list --include-dead`, "
+        f"activate one with `vigil auth set-active`, or run {import_hint}"
     )
 
 
@@ -374,8 +402,15 @@ def import_auth(
         incoming = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise SystemExit(f"invalid JSON: {exc}") from exc
+    if isinstance(incoming, list):
+        # A bare browser cookie export (`context.cookies()`, a cookie-extension
+        # cookies.json) is the cookie list of a storageState without origins.
+        incoming = {"cookies": incoming}
     if not isinstance(incoming, dict):
-        raise SystemExit("Auth import expects a JSON object")
+        raise SystemExit(
+            "Auth import expects a JSON object (material, an identity map, or a "
+            "Playwright storageState) or a JSON array of browser-exported cookies"
+        )
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     # Legacy multi-identity shape ({"identities": {name: material}, "active_identity"}):
     # PUT each contained identity into its OWN slot. Otherwise the whole wrapper
@@ -407,7 +442,7 @@ def import_auth(
             payload.setdefault("use_for_requests", True)
             payload["updated_at"] = now
             payload["make_active"] = str(name) == active
-            _api(engagement_dir, "PUT", f"/{name}", payload)
+            _warn_if_expired(str(name), _api(engagement_dir, "PUT", f"/{name}", payload))
         return
     if not _material_keys(incoming):
         raise SystemExit(_empty_import_error(incoming, identity))
@@ -417,7 +452,24 @@ def import_auth(
         incoming["mfa_factor"] = mfa_factor
     incoming["updated_at"] = now
     incoming["make_active"] = True
-    _api(engagement_dir, "PUT", f"/{identity}", incoming)
+    _warn_if_expired(identity, _api(engagement_dir, "PUT", f"/{identity}", incoming))
+
+
+def _warn_if_expired(identity: str, stored: Any) -> None:
+    """Say so when the identity just imported is already past its expiry.
+
+    The store derives ``expires_at`` from the material when the import does not
+    give one (cookie expiries, the bearer JWT ``exp``), so an expired export is
+    caught here instead of surfacing later as unexplained 401s.
+    """
+    expires_at = stored.get("expires_at") if isinstance(stored, dict) else None
+    if expires_at and _is_stale(str(expires_at)):
+        print(
+            f"warning: imported identity {identity!r} is already expired "
+            f"(expires_at={expires_at}); its requests will not authenticate. "
+            "Log in again, re-export the session, and re-run `vigil auth import`.",
+            file=sys.stderr,
+        )
 
 
 def set_active(engagement_dir: Path, identity: str) -> None:

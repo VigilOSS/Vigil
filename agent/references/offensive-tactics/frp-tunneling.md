@@ -124,6 +124,8 @@ vigil oob mint --client vuln-ssrf-api --technique ssrf --target-url <url> --para
 client; pass `--client <name>` when several run). interactsh delivers a callback to a client's
 poll only when the host carries that client's id, so a hand-built `<nonce>.oob.example.com` lands
 only in the raw server log where `poll` never sees it. Substitute `$OOB_HOST` verbatim.
+`mint` refuses when the OOB domain does not resolve from the runtime, because such a token cannot
+receive a callback and its silence would read as a negative; `vigil oob status` names the cause.
 
 ### 3. Fire
 

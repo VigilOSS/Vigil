@@ -31,6 +31,14 @@ The JSON is the material itself — `{"cookies": {...}, "headers": {...},
 produces, it carries no replayable material at the top level, and the import
 refuses it by name rather than storing an empty identity.
 
+A browser export imports as-is: a Playwright `storageState` file
+(`{"cookies": [...], "origins": [...]}`) or a bare JSON array of cookie records
+(`context.cookies()`, a cookie-extension `cookies.json`). Each cookie lands in the
+host bucket for its `domain`, `origins` is kept verbatim, and the identity's
+`expires_at` comes from the cookies: the earliest expiry among session-named
+cookies (`sid`, `sessionid`, `JSESSIONID`, ...), otherwise the moment every cookie
+has expired. The import warns when the identity it stored is already expired.
+
 **3. Edit in place.** `vigil auth edit <key>` fetches the current identity, opens
 it in `$EDITOR`, and saves it back.
 
@@ -40,7 +48,7 @@ it in `$EDITOR`, and saves it back.
 |---|---|
 | `use_for_requests` | Whether crawling and recollection should apply the stored auth |
 | `auth_context` | The label used for authenticated request variants |
-| `expires_at` | Optional ISO8601 expiry timestamp |
+| `expires_at` | ISO8601 expiry: as imported, else derived from an imported cookie list and the bearer JWT `exp` (the later of the two) |
 | `state` | `available` / `stale` / `dead` / `expired` |
 | freshness fields | `created_at`, `last_seen_at`, `liveness_verdict`, `last_probed_at` |
 | `cookies`, `headers` | The replayable material |
@@ -84,8 +92,9 @@ vigil auth status --probe --identity <name> --probe-url <authed-url> --scope <lo
 ## Agent-facing surface
 
 Agents list every stored identity for a host — name, `auth_context`, `state`,
-liveness verdict, age, and cookie names (never raw values), with the active
-identity marked `*`:
+liveness verdict, age, `expires_at`, cookie names (never raw values), and the
+first line of its notes (a cut note names how much it omitted; `--json` has it
+all), with the active identity marked `*`:
 
 ```bash
 vigil assess auth list --host <host> [--include-dead] [--json]

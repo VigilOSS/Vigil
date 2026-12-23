@@ -153,12 +153,18 @@ registry.
 The check rides the existing frp control connection — no extra channel (SSH
 forward, dashboard tunnel) is required.
 
-If the log shows neither outcome within the timeout, the command prints a
-non-fatal hint pointing at:
+If the log shows neither outcome within the timeout, the command exits non-zero
+with frpc's relay connect/login error lines verbatim (a dial error means the
+relay address is unreachable from the runtime, an authorization error means the
+token does not match) and the command for the full log:
 
 ```bash
 docker exec vigil tail -n 200 /data/oob/frpc.log
 ```
+
+The sessions stay up and frpc keeps retrying, so `vigil oob status` re-checks
+later; it lists the same frpc errors under `issues` until frpc logs in. `vigil up`
+reports this state as `registration_unconfirmed` instead of failing the bring-up.
 
 ## Clients
 

@@ -318,13 +318,29 @@ def upsert_material(
     *,
     make_active: bool = False,
 ) -> dict[str, Any]:
-    """Insert/replace one identity's material from a full payload dict."""
+    """Insert/replace one identity's material from a full payload dict.
+
+    ``cookies`` may be a name->value map or a browser-exported cookie list
+    (see :func:`_cookie_list_material`). An explicit ``expires_at`` is stored as
+    given; without one it is derived from the material itself — the cookie
+    list's expiry and the replayed bearer JWT's ``exp`` — so staleness is known
+    whenever the material states it (:func:`_derived_expires_at`).
+    """
     existing = db.get_credential(engagement_id, identity_name) or {}
-    cookies = _as_dict(material.get("cookies"))
+    raw_cookies = material.get("cookies")
     headers = _as_dict(material.get("headers"))
     tokens = _as_dict(material.get("tokens"))
     host_cookies = material.get("host_cookies")
-    host_cookies = host_cookies if isinstance(host_cookies, list) else []
+    host_cookies = list(host_cookies) if isinstance(host_cookies, list) else []
+    cookie_expiry: datetime | None = None
+    if isinstance(raw_cookies, list):
+        cookies, imported_buckets, cookie_expiry = _cookie_list_material(raw_cookies)
+        host_cookies = _merge_host_buckets(host_cookies, imported_buckets)
+    else:
+        cookies = _as_dict(raw_cookies)
+    expires_at = material.get("expires_at") or _derived_expires_at(
+        cookie_expiry, _replayed_bearer_expiry(material)
+    )
     has_material = bool(cookies or headers or tokens)
     mode = str(material.get("mode") or "manual")
     state = str(material.get("state") or ("available" if has_material else "missing"))
@@ -350,9 +366,140 @@ def upsert_material(
         host_cookies=host_cookies,
         raw=extras,
         notes=str(material.get("notes") or ""),
-        expires_at=material.get("expires_at"),
+        expires_at=expires_at,
         make_active=make_active,
     )
+
+
+# Browser cookie exporters' expiry keys: Playwright ``expires`` (epoch seconds,
+# ``-1`` for a browser-session cookie) and extension ``expirationDate``.
+_COOKIE_EXPIRY_KEYS = ("expires", "expirationDate")
+
+
+def _cookie_list_material(
+    entries: list[Any],
+) -> tuple[dict[str, str], list[dict[str, Any]], datetime | None]:
+    """Convert a browser-exported cookie list into store material.
+
+    Returns ``(flat cookies, host buckets, expiry)``. When every cookie carries a
+    ``domain`` each lands in the host bucket for that domain (leading dot
+    stripped; buckets match subdomains at replay) and the flat view is their
+    display union; a list with any domain-less cookie keeps the flat view only,
+    because replay ignores the flat view wherever host buckets exist.
+
+    The expiry is read from the cookies that carry the session. When any cookie
+    is named like a session anchor (:data:`_SESSION_HINT_COOKIE_NAMES`), it is the
+    earliest expiry among those anchors: the session ends with the first. With
+    no anchor it is the latest expiry of all cookies, and none if any cookie is
+    browser-session scoped: without knowing which cookie carries the session,
+    only "every cookie has expired" proves the identity expired, so a
+    short-lived analytics cookie cannot mark it expired.
+    """
+    cookies = [entry for entry in entries if isinstance(entry, dict) and entry.get("name")]
+    flat: dict[str, str] = {}
+    buckets: dict[str, dict[str, str]] = {}
+    scoped = bool(cookies) and all(str(entry.get("domain") or "").strip() for entry in cookies)
+    for entry in cookies:
+        name = str(entry["name"])
+        value = str(entry.get("value") or "")
+        flat[name] = value
+        if scoped:
+            host = str(entry["domain"]).strip().lstrip(".").rstrip(".").lower()
+            buckets.setdefault(host, {})[name] = value
+    anchors = [entry for entry in cookies if _is_session_hint_cookie(str(entry["name"]))]
+    if anchors:
+        known = [expiry for entry in anchors if (expiry := _cookie_expiry(entry)) is not None]
+        expiry = min(known) if known else None
+    else:
+        expiries = [_cookie_expiry(entry) for entry in cookies]
+        bounded = [item for item in expiries if item is not None]
+        expiry = max(bounded) if bounded and len(bounded) == len(expiries) else None
+    return flat, [{"host": host, "cookies": jar} for host, jar in buckets.items()], expiry
+
+
+def _cookie_expiry(entry: dict[str, Any]) -> datetime | None:
+    """One exported cookie's expiry, or ``None`` for a browser-session cookie."""
+    if entry.get("session") is True:
+        return None
+    for key in _COOKIE_EXPIRY_KEYS:
+        value = entry.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            continue
+        try:
+            return datetime.fromtimestamp(float(value), timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    return None
+
+
+def _merge_host_buckets(
+    existing: list[Any], incoming: list[dict[str, Any]]
+) -> list[Any]:
+    """Overlay imported host buckets onto supplied ones, matching by host."""
+    merged = list(existing)
+    index = {
+        str(bucket.get("host", "")).lower(): position
+        for position, bucket in enumerate(merged)
+        if isinstance(bucket, dict) and bucket.get("host")
+    }
+    for bucket in incoming:
+        position = index.get(bucket["host"])
+        if position is None:
+            index[bucket["host"]] = len(merged)
+            merged.append(bucket)
+        else:
+            jar = dict(merged[position].get("cookies") or {})
+            jar.update(bucket["cookies"])
+            merged[position] = {**merged[position], "cookies": jar}
+    return merged
+
+
+def _replayed_bearer(material: dict[str, Any]) -> str:
+    """The bearer replay injects for this material.
+
+    Mirrors replay precedence (``assess.lib.kali._identity_header_pairs``): an
+    ``Authorization: Bearer`` header first, then ``_identity_bearer_token``'s
+    legacy top-level fields and ``tokens`` keys.
+    """
+    for name, value in _as_dict(material.get("headers")).items():
+        if str(name).lower() == "authorization" and isinstance(value, str):
+            stripped = value.strip()
+            return stripped[7:].strip() if stripped.lower().startswith("bearer ") else ""
+    for value in (material.get("token"), material.get("bearer")):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    tokens = _as_dict(material.get("tokens"))
+    for key in ("access_token", "accessToken", "bearer", "token", "id_token", "idToken"):
+        value = tokens.get(key)
+        if isinstance(value, str) and value.strip():
+            stripped = value.strip()
+            return stripped[7:].strip() if stripped.lower().startswith("bearer ") else stripped
+    return ""
+
+
+def _replayed_bearer_expiry(material: dict[str, Any]) -> datetime | None:
+    """The replayed bearer JWT's ``exp`` (decoded, never verified), if any."""
+    bearer = _replayed_bearer(material)
+    claims = _jwt_payload(bearer) if bearer else None
+    exp = claims.get("exp") if claims else None
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+        return None
+    try:
+        return datetime.fromtimestamp(float(exp), timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _derived_expires_at(*candidates: datetime | None) -> str | None:
+    """The later of the expiries the material states, as the stored ISO form.
+
+    Either the cookie session or the bearer may be what authenticates, so the
+    identity is not called expired while one of them is still valid.
+    """
+    known = [candidate for candidate in candidates if candidate is not None]
+    if not known:
+        return None
+    return max(known).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def derive_capture_identity(
@@ -745,7 +892,11 @@ def capture_material(
         # typed overlay), so the non-modeled keys ARE the preserved extras.
         raw={k: v for k, v in existing.items() if k not in _MODELED_KEYS},
         notes=str(existing.get("notes") or ""),
-        expires_at=existing.get("expires_at"),
+        # A captured bearer states its own end; a refresh moves it forward.
+        expires_at=_derived_expires_at(
+            _replayed_bearer_expiry({"headers": headers or {}, "tokens": tokens or {}})
+        )
+        or existing.get("expires_at"),
         make_active=db.get_active_credential(engagement_id) is None,
     )
 

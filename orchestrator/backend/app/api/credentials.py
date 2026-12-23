@@ -34,6 +34,23 @@ router = APIRouter(
 )
 
 
+class ImportedCookie(BaseModel):
+    """One browser-exported cookie: a Playwright ``storageState`` / ``context.cookies()``
+    record or a cookie-extension export. Only ``name`` and ``value`` are required;
+    ``domain`` scopes it to a host bucket and ``expires`` (Playwright, ``-1`` for a
+    browser-session cookie) or ``expirationDate`` (extension exports) carry its
+    expiry. Every other attribute is accepted and ignored for replay."""
+
+    model_config = ConfigDict(extra="allow")
+
+    name: str = Field(..., min_length=1, max_length=4096)
+    value: str = Field(..., max_length=65536)
+    domain: str = Field(default="", max_length=512)
+    expires: float | None = None
+    expirationDate: float | None = None  # noqa: N815 - the exporters' own key
+    session: bool | None = None
+
+
 class CredentialUpsertRequest(BaseModel):
     # extra="allow" so an operator can import a session with fields we don't
     # model (custom token shapes, vendor-specific keys). Unknown fields flow
@@ -45,7 +62,10 @@ class CredentialUpsertRequest(BaseModel):
     state: str | None = Field(default=None, max_length=64)
     use_for_requests: bool = True
     auth_context: str = Field(default="authenticated", min_length=1, max_length=128)
-    cookies: dict[str, Any] = Field(default_factory=dict)
+    # A name->value map, or a browser-exported cookie list (Playwright
+    # storageState's ``cookies``) that the store converts into host buckets, a
+    # flat view and a derived ``expires_at``.
+    cookies: dict[str, Any] | list[ImportedCookie] = Field(default_factory=dict)
     headers: dict[str, Any] = Field(default_factory=dict)
     tokens: dict[str, Any] = Field(default_factory=dict)
     host_cookies: list[Any] = Field(default_factory=list)

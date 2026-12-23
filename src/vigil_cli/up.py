@@ -22,6 +22,7 @@ from .oob import (
     OOB_CONFIGURATION_FIELDS,
     OOB_UNRESERVED_SLOT_HELP,
     OobOptions,
+    OobRegistrationUnconfirmed,
     oob_options as _oob_options,
     oob_status,
     requires_relay_slot_reservation,
@@ -334,7 +335,14 @@ def _start_oob_if_needed(install_root: Path, *, runner: docker.Runner) -> str:
             return "skipped_missing_token"
 
     _progress("Callbacks", "starting…")
-    start_oob(options, runner=runner)
+    try:
+        start_oob(options, runner=runner)
+    except OobRegistrationUnconfirmed as exc:
+        # The sessions are up and frpc keeps retrying; OOB is one optional
+        # service, so the bring-up reports it rather than failing on it.
+        _progress("Callbacks", "started; frpc relay registration unconfirmed")
+        print(str(exc), file=sys.stderr)
+        return "registration_unconfirmed"
     return "active"
 
 

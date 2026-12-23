@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import HTTPException, status
 
 from ..db import get_connection
-from . import artifact_index, code_analysis, intel, operator_checkpoints, state_manager
+from . import artifact_index, code_analysis, credentials, intel, operator_checkpoints, state_manager
 from .events import _engagement_or_404
 from .engagement_tracks import track_phases
 from .search import canonical_finding_alias
@@ -1057,6 +1057,47 @@ def _credential_needs_section(connection, engagement_id: int) -> dict[str, Any]:
     return {"count": int(count), "items": items[:10]}
 
 
+def _auth_store_section(engagement_id: int, engagement_key: str) -> dict[str, Any]:
+    """Whether the credential store holds an identity requests can use.
+
+    An absolute snapshot: an empty store, or one whose every identity is past
+    its ``expires_at`` or probe-proven dead, means authenticated surfaces are
+    being exercised anonymously, so the brief names the import command.
+    """
+    identities = credentials.load_identities(engagement_id, include_dead=True)["identities"]
+    expired = dead = missing = 0
+    for material in identities.values():
+        if material.get("liveness_verdict") == "dead" or material.get("state") == "dead":
+            dead += 1
+        elif material.get("liveness_verdict") == "expired":
+            expired += 1
+        elif material.get("state") == "missing":
+            missing += 1
+    usable = len(identities) - expired - dead - missing
+    import_command = f"vigil auth import {engagement_key} --source <file> --identity <name>"
+    notice = ""
+    if not identities:
+        notice = (
+            "No identity stored, so authenticated surfaces are tested anonymously; capture "
+            f"one through `vigil mitmproxy start` or run `{import_command}`."
+        )
+    elif not usable:
+        notice = (
+            f"None of the {len(identities)} stored identities is usable ({expired} expired, "
+            f"{dead} dead, {missing} without material); log in again and run "
+            f"`{import_command}`."
+        )
+    return {
+        "identity_count": len(identities),
+        "usable_count": usable,
+        "expired_count": expired,
+        "dead_count": dead,
+        "missing_count": missing,
+        "notice": notice,
+        "read_command": "vigil assess auth list --include-dead",
+    }
+
+
 def _proof_work_section(engagement_id: int) -> dict[str, Any]:
     """Owed runtime proof and its derived queue readiness, as counts only.
 
@@ -1281,6 +1322,7 @@ def build_resume_brief(
     }
     dispatch_picture = _recent_dispatch_picture(engagement_id, max_age_hours=max_age_hours, mode=mode)
     proof_work_section = _proof_work_section(engagement_id)
+    auth_store_section = _auth_store_section(engagement_id, engagement.key) if web_view else {}
     current_code_phase = phases.get("code", "")
     code_analysis_section = (
         _code_analysis_section(engagement_id, "code" in phases, current_code_phase)
@@ -1325,6 +1367,7 @@ def build_resume_brief(
         "work_buffer": work_buffer_section,
         "attempts": attempts_section,
         "credential_needs": credential_needs,
+        "auth_store": auth_store_section,
         "contradiction_reviews": contradiction_reviews,
         "proof_work": proof_work_section,
         "per_input_coverage": per_input_coverage_section,

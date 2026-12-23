@@ -6224,6 +6224,45 @@ def test_oob_start_post_flight_waits_for_all_frpc_proxy_successes(tmp_path: Path
     assert any("tmux kill-session -t frpc" in c for c in kill_commands)
 
 
+def test_oob_start_post_flight_fails_when_registration_never_confirms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil_cli.docker import DockerResult
+    from vigil_cli.oob import OobOptions, OobRegistrationUnconfirmed, _check_frpc_for_conflicts
+
+    dial_error = (
+        "2026-05-19 10:00:03.118 [W] [client/service.go:295] connect to server error: "
+        "dial tcp 203.0.113.10:7000: i/o timeout"
+    )
+    log = (
+        "2026-05-19 10:00:00.001 [I] [client/service.go:287] try to connect to server...\n"
+        f"{dial_error}\n"
+    )
+
+    def runner(argv: list[str], **_: object) -> DockerResult:
+        command = argv[-1]
+        if "tail -n 200 /data/oob/frpc.log" in command:
+            return DockerResult(0, log, "")
+        raise AssertionError(f"unexpected command: {command}")
+
+    clock = iter(range(0, 100))
+    monkeypatch.setattr("vigil_cli.oob.time.monotonic", lambda: float(next(clock)))
+    with pytest.raises(OobRegistrationUnconfirmed) as excinfo:
+        _check_frpc_for_conflicts(
+            OobOptions(install_root=tmp_path, container_name="vigil", oob_domain="slot.oob.example.com"),
+            runner=runner,
+            timeout=3.0,
+            sleep=lambda _seconds: None,
+        )
+
+    assert isinstance(excinfo.value, SystemExit)
+    assert excinfo.value.code not in (None, 0)
+    message = str(excinfo.value)
+    assert dial_error in message
+    assert "docker exec vigil tail -n 200 /data/oob/frpc.log" in message
+    assert "*-oob-dns" in message
+
+
 def test_oob_start_post_flight_resets_frpc_log_before_scan(tmp_path: Path) -> None:
     from vigil_cli.docker import DockerResult
     from vigil_cli.oob import OobOptions, start_oob

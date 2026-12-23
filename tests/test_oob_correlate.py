@@ -459,6 +459,7 @@ def _mint_args(key, **over):
         request_hash="abc",
         notes="",
         json=False,
+        allow_unresolved_domain=False,
     )
     base.update(over)
     return argparse.Namespace(**base)
@@ -477,6 +478,7 @@ def test_oob_mint_cli_binds_nonce_under_running_client(monkeypatch, tmp_path, ca
     monkeypatch.setattr(main_module, "_build_assessment_client", lambda ir, ek: fake_client)
     monkeypatch.setattr(main_module, "list_running_oob_clients", lambda **_: ["agent-1"])
     monkeypatch.setattr(main_module, "client_payload_host", lambda name, **_: payload_host)
+    monkeypatch.setattr(main_module, "payload_domain_resolves", lambda domain, **_: True)
 
     options = main_module._oob_options(install_root)
     main_module._oob_mint(_mint_args(key), install_root, options)
@@ -517,6 +519,7 @@ def test_oob_mint_cli_honors_explicit_client(monkeypatch, tmp_path, capsys):
         return payload_host
 
     monkeypatch.setattr(main_module, "client_payload_host", fake_payload_host)
+    monkeypatch.setattr(main_module, "payload_domain_resolves", lambda domain, **_: True)
 
     options = main_module._oob_options(install_root)
     main_module._oob_mint(_mint_args(key, client="agent-2"), install_root, options)
@@ -581,6 +584,75 @@ def test_oob_mint_cli_errors_when_client_unregistered(monkeypatch, tmp_path):
     with pytest.raises(SystemExit) as exc:
         main_module._oob_mint(_mint_args(key), install_root, options)
     assert "register" in str(exc.value).lower()
+
+
+def test_payload_domain_resolves_retries_once_before_reporting_unresolved(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(oob.time, "sleep", sleeps.append)
+    queried = []
+
+    def runner(argv, **_):
+        queried.append(argv[-1])
+        return DockerResult(0, "", "")
+
+    assert oob.payload_domain_resolves("oob.example.com", "vigil", runner=runner) is False
+    assert len(queried) == 2
+    assert all("healthcheck.client-probe.oob.example.com" in command for command in queried)
+    assert sleeps == [oob.OOB_STATUS_RETRY_DELAY_SECONDS]
+
+    answers = iter(["", "198.51.100.81\n"])
+    assert oob.payload_domain_resolves(
+        "oob.example.com", "vigil", runner=lambda argv, **_: DockerResult(0, next(answers), "")
+    ) is True
+
+
+def _unresolved_mint(monkeypatch, tmp_path):
+    install_root = tmp_path
+    monkeypatch.setenv("VIGIL_OOB_DOMAIN", "oob.example.com")
+    key = "2026-05-30-120000-shop"
+    _seed_engagement_dir(install_root, key)
+    fake_client = _FakeAssessmentClient()
+    probed = []
+    monkeypatch.setattr(main_module, "_build_assessment_client", lambda ir, ek: fake_client)
+    monkeypatch.setattr(main_module, "list_running_oob_clients", lambda **_: ["agent-1"])
+    monkeypatch.setattr(
+        main_module, "client_payload_host", lambda name, **_: "cid1.oob.example.com"
+    )
+    monkeypatch.setattr(
+        main_module, "payload_domain_resolves", lambda domain, **_: probed.append(domain) or False
+    )
+    return install_root, key, fake_client, probed
+
+
+def test_oob_mint_refuses_when_the_payload_domain_does_not_resolve(monkeypatch, tmp_path):
+    install_root, key, fake_client, probed = _unresolved_mint(monkeypatch, tmp_path)
+    options = main_module._oob_options(install_root)
+
+    with pytest.raises(SystemExit) as exc:
+        main_module._oob_mint(_mint_args(key), install_root, options)
+
+    message = str(exc.value)
+    assert probed == ["oob.example.com"]
+    assert "oob.example.com" in message and "does not resolve" in message
+    assert "--allow-unresolved-domain" in message
+    assert "vigil oob status" in message
+    assert fake_client.posts == []  # no probe recorded for an undeliverable token
+
+
+def test_oob_mint_override_mints_and_warns_when_the_domain_does_not_resolve(
+    monkeypatch, tmp_path, capsys
+):
+    install_root, key, fake_client, _ = _unresolved_mint(monkeypatch, tmp_path)
+    options = main_module._oob_options(install_root)
+
+    main_module._oob_mint(
+        _mint_args(key, allow_unresolved_domain=True, json=True), install_root, options
+    )
+
+    captured = capsys.readouterr()
+    assert len(fake_client.posts) == 1
+    assert "does not resolve" in captured.err
+    assert json.loads(captured.out)["domain_resolves"] is False
 
 
 def test_oob_poll_cli_correlates_matched_and_unmatched(monkeypatch, tmp_path, capsys):
@@ -905,6 +977,64 @@ def test_oob_status_clears_relay_rejection_after_proxy_registers(monkeypatch):
 
     assert payload["health"] == "ok"
     assert not any("not registered" in issue for issue in payload["issues"])
+
+
+_FRPC_DIAL_ERROR = (
+    "2026-05-19 10:00:03.118 [W] [client/service.go:295] connect to server error: "
+    "dial tcp 203.0.113.10:7000: connect: connection refused"
+)
+_FRPC_LOGIN_ERROR = (
+    "2026-05-19 10:00:33.402 [W] [client/service.go:295] login to server failed: "
+    "authorization failed"
+)
+
+
+def test_oob_status_surfaces_frpc_dial_and_login_errors_verbatim(monkeypatch):
+    monkeypatch.setattr(oob.docker, "container_running", lambda *a, **k: True)
+    scenario = {
+        "server": True,
+        "frpc": True,
+        "running": [],
+        "configured": [],
+        "dig": "203.0.113.120\n",
+        "http": "HTTP/1.1 200 OK\nServer: slot.oob.example.com\n",
+        "frpc_log": (
+            "2026-05-19 10:00:03.001 [I] [client/service.go:287] try to connect to server...\n"
+            f"{_FRPC_DIAL_ERROR}\n"
+            "2026-05-19 10:00:33.300 [I] [client/service.go:287] try to connect to server...\n"
+            f"{_FRPC_LOGIN_ERROR}\n"
+        ),
+    }
+
+    payload = oob.oob_status(oob_domain="slot.oob.example.com", runner=_status_runner(scenario))
+
+    assert payload["health"] == "degraded"
+    joined = "\n".join(payload["issues"])
+    assert _FRPC_DIAL_ERROR in joined
+    assert _FRPC_LOGIN_ERROR in joined
+    assert "tail -n 200 /data/oob/frpc.log" in joined
+
+
+def test_oob_status_ignores_frpc_errors_before_the_last_successful_login(monkeypatch):
+    monkeypatch.setattr(oob.docker, "container_running", lambda *a, **k: True)
+    scenario = {
+        "server": True,
+        "frpc": True,
+        "running": [],
+        "configured": [],
+        "dig": "203.0.113.120\n",
+        "http": "HTTP/1.1 200 OK\nServer: slot.oob.example.com\n",
+        "frpc_log": (
+            f"{_FRPC_DIAL_ERROR}\n"
+            "2026-05-19 10:01:03.500 [I] [client/service.go:301] [a1b2] login to server success, get run id [a1b2]\n"
+            "2026-05-19 10:01:03.600 [I] [client/control.go:172] [a1b2] [host-oob] start proxy success\n"
+        ),
+    }
+
+    payload = oob.oob_status(oob_domain="slot.oob.example.com", runner=_status_runner(scenario))
+
+    assert payload["health"] == "ok"
+    assert payload["issues"] == []
 
 
 def test_oob_status_shallow_skips_probes_and_does_not_false_degrade(monkeypatch):

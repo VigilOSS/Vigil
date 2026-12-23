@@ -10,8 +10,9 @@ Subverbs (subparser-with-subverbs pattern, mirrors ``http`` / ``artifact``):
   auth list          GET /credentials[?host=&include_dead=] — one row per identity
 
 The table view carries metadata (auth_context, state, liveness_verdict, age,
-last_probed_at) plus the cookie NAME set + hosts, so one row stays scannable;
-``--json`` emits the ``/credentials`` response verbatim, live values included.
+last_probed_at, expires_at) plus the cookie NAME set + hosts and a notes preview,
+so one row stays scannable; ``--json`` emits the ``/credentials`` response
+verbatim, full notes and live values included.
 
 Read-only. Per-session liveness is verified/persisted by
 ``vigil assess auth status --probe --identity <name>``, not here.
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from datetime import datetime, timezone
 from urllib.parse import quote, urlencode
 
@@ -153,6 +155,25 @@ def _cookie_hosts(material: dict) -> str:
     return shown
 
 
+_NOTES_PREVIEW_CHARS = 60
+_LINE_BREAK = re.compile(r"\r\n|[\n\r\t\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
+
+
+def _notes_preview(notes: object) -> str:
+    """First line of the identity's notes, at most 60 characters.
+
+    One row per identity keeps the table scannable, so a longer or multi-line
+    note is cut and says how much it omitted and where the full text is."""
+    text = str(notes or "")
+    if not text:
+        return "-"
+    first = _LINE_BREAK.split(text, 1)[0][:_NOTES_PREVIEW_CHARS]
+    omitted = len(text) - len(first)
+    if not omitted:
+        return first
+    return f"{first}…(+{omitted} chars; full notes: --json)"
+
+
 def _render_identities(listing: dict) -> str:
     identities = listing.get("identities") if isinstance(listing, dict) else None
     identities = identities if isinstance(identities, dict) else {}
@@ -166,8 +187,10 @@ def _render_identities(listing: dict) -> str:
         "liveness",
         "age",
         "last_probed",
+        "expires_at",
         "cookies",
         "hosts",
+        "notes",
     ]
     lines = ["\t".join(header)]
     for name, material in identities.items():
@@ -182,8 +205,10 @@ def _render_identities(listing: dict) -> str:
                     str(material.get("liveness_verdict") or "-"),
                     _humanize_age(material.get("last_seen_at")),
                     str(material.get("last_probed_at") or "-"),
+                    str(material.get("expires_at") or "-"),
                     _cookie_names(material),
                     _cookie_hosts(material),
+                    _notes_preview(material.get("notes")),
                 ]
             )
         )

@@ -141,6 +141,7 @@ if TYPE_CHECKING or _loads_operator_commands(sys.argv):
         mint_nonce,
         oob_status,
         parse_interactsh_log,
+        payload_domain_resolves,
         poll_client_payload_host,
         read_client_log,
         sanitize_name,
@@ -1100,6 +1101,14 @@ def _main(argv: list[str], *, project_mode: str | None = None) -> None:
         description=(
             "Import credential material into the engagement's centralized store from a "
             "JSON file (or '-'/stdin).\n\n"
+            "Accepted shapes: the material itself "
+            '({"cookies": {...}, "headers": {...}, "tokens": {...}}), an identity map '
+            '({"identities": {name: material}, "active_identity": name}), a Playwright '
+            'storageState ({"cookies": [...], "origins": [...]}), or a JSON array of '
+            "browser-exported cookie records. Cookie lists land in per-domain host "
+            "buckets; without an explicit expires_at the store derives it from the "
+            "cookie expiries and the bearer JWT `exp`, and the import warns when the "
+            "stored identity is already expired.\n\n"
             "The JSON MAY also include a `material.liveness` block —\n"
             '  {"expect_status": 200, "authed_marker": "...", "dead_marker": "sessionExpired"}\n'
             "(every key optional) — which is stored via the backend's extra-keys "
@@ -1338,6 +1347,12 @@ def _main(argv: list[str], *, project_mode: str | None = None) -> None:
     oob_mint.add_argument("--request-hash", default="", help="Hash of the request that carries the payload.")
     oob_mint.add_argument("--notes", default="")
     oob_mint.add_argument("--json", action="store_true", help="Emit the minted probe + URLs as JSON.")
+    oob_mint.add_argument(
+        "--allow-unresolved-domain",
+        action="store_true",
+        help="Mint even when the OOB payload domain does not resolve from the runtime. Such a token "
+        "cannot receive a callback, so a missing hit proves nothing; the mint warns on stderr.",
+    )
     oob_poll = oob_sub.add_parser(
         "poll",
         help="Parse the interactsh-client log and correlate callbacks to recorded probes.",
@@ -3379,6 +3394,19 @@ def _oob_mint(args: argparse.Namespace, install_root: Path, options: OobOptions)
     engagement_path = _resolve_command_engagement(install_root, args)
     engagement_key = engagement_path.name
     client_name, payload_host = _resolve_mint_client(args, options)
+    domain_resolves = payload_domain_resolves(options.oob_domain, runner=docker_run_command)
+    if not domain_resolves:
+        problem = (
+            f"OOB payload domain '{options.oob_domain}' does not resolve from the runtime (two probes "
+            f"of healthcheck.client-probe.{options.oob_domain}), so a target cannot deliver a callback "
+            "to a minted token and a missing hit would read as a false negative."
+        )
+        if not getattr(args, "allow_unresolved_domain", False):
+            raise SystemExit(
+                f"OOB mint refused: {problem}\n"
+                "Diagnose with `vigil oob status`; to mint anyway, pass --allow-unresolved-domain."
+            )
+        print(f"warning: {problem} Minting anyway (--allow-unresolved-domain).", file=sys.stderr)
     nonce = mint_nonce(prefix=sanitize_name(engagement_key), token_factory=_oob_nonce_token_factory)
     urls = callback_urls(nonce, payload_host)
     with _build_assessment_client(install_root, engagement_key) as client:
@@ -3399,7 +3427,14 @@ def _oob_mint(args: argparse.Namespace, install_root: Path, options: OobOptions)
         )
     if args.json:
         print(json.dumps(
-            {"nonce": nonce, "client": client_name, "payload_host": payload_host, "urls": urls, "probe": record},
+            {
+                "nonce": nonce,
+                "client": client_name,
+                "payload_host": payload_host,
+                "domain_resolves": domain_resolves,
+                "urls": urls,
+                "probe": record,
+            },
             indent=2,
         ))
         return

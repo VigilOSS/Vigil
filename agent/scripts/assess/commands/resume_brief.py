@@ -288,6 +288,7 @@ def _render_markdown(brief: dict) -> str:
         f"- scope_status: {engagement.get('scope_status', 'unknown')}",
         f"- hosts: {engagement.get('host_count', 0)}",
     ]
+    _render_auth_store(lines, brief.get("auth_store") or {})
     if query.get("q") or query.get("finding") or query.get("agent_id") or query.get("since"):
         lines.append(contain_separators(
             f"- query: q={query.get('q') or '-'} finding={query.get('finding') or '-'} "
@@ -807,6 +808,16 @@ def _render_work_buffer(lines: list, work_buffer: dict) -> None:
 
 
 _ATTEMPTS_RENDER_LIMIT = 8
+
+
+def _render_auth_store(lines: list[str], section: dict) -> None:
+    """One line when the credential store holds no usable identity."""
+    notice = str(section.get("notice") or "")
+    if not notice:
+        return
+    read_command = section.get("read_command")
+    suffix = f" Inspect: `{read_command}`" if read_command else ""
+    lines.append(contain_separators(f"- auth: {notice}{suffix}"))
 
 
 def _render_credential_needs(lines: list[str], section: dict) -> None:

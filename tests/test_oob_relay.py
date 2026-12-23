@@ -1380,6 +1380,38 @@ def test_up_skips_oob_for_an_install_that_never_reserved_a_relay_slot(
     assert "vigil install" in out
 
 
+def test_up_reports_unconfirmed_frpc_registration_without_failing_the_bring_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from vigil_cli.oob import OobRegistrationUnconfirmed
+
+    monkeypatch.setattr(
+        up,
+        "_oob_options",
+        lambda _root: OobOptions(
+            install_root=tmp_path,
+            frp_host="frp.example.test",
+            frp_token="secret",
+            oob_domain="oob.example.test",
+        ),
+    )
+    monkeypatch.setattr(up, "requires_relay_slot_reservation", lambda _root: False)
+    monkeypatch.setattr(up, "oob_status", lambda **_kwargs: {"server": False, "frpc": False})
+    message = (
+        "OOB start unconfirmed: frpc did not register *-oob-dns with the FRP relay within 15s\n"
+        "  [W] connect to server error: dial tcp 203.0.113.10:7000: i/o timeout"
+    )
+
+    def unconfirmed(*_args, **_kwargs):
+        raise OobRegistrationUnconfirmed(message)
+
+    monkeypatch.setattr(up, "start_oob", unconfirmed)
+
+    assert up._start_oob_if_needed(tmp_path, runner=lambda _argv: None) == "registration_unconfirmed"
+    captured = capsys.readouterr()
+    assert "dial tcp 203.0.113.10:7000: i/o timeout" in captured.err
+
+
 def test_doctor_names_the_real_remedy_when_oob_domain_is_unset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

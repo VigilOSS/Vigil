@@ -674,3 +674,43 @@ def test_identity_probe_argv_suppresses_the_proxy_connect_block(tmp_path, monkey
     # The identity still goes to kali_exec, which resolves it for replay — the
     # probe is where the USE gets recorded.
     assert seen["identity"] == "cap-target"
+
+
+def test_list_shows_expiry_and_notes_with_a_truncation_marker(tmp_path, monkeypatch, capsys):
+    long_note = "Acme tenant admin; MFA via TOTP seed in vault. " + "x" * 200
+    listing = {
+        "active_identity": "user_a",
+        "identities": {
+            "user_a": {
+                "auth_context": "authenticated",
+                "state": "available",
+                "liveness_verdict": "expired",
+                "expires_at": "2026-07-03T12:00:00Z",
+                "notes": long_note,
+                "cookies": {"sid": "v"},
+            },
+            "user_b": {
+                "auth_context": "authenticated",
+                "state": "available",
+                "notes": "line one\nline two",
+                "cookies": {"sid": "w"},
+            },
+        },
+    }
+    _install(monkeypatch, tmp_path, _FakeClient(listing=listing))
+    args = _parse(["auth", "list"], str(tmp_path))
+    args.func(args)
+    lines = capsys.readouterr().out.splitlines()
+
+    header = lines[0].split("\t")
+    assert "expires_at" in header and "notes" in header
+    assert len(lines) == 3  # one row per identity, even with a multi-line note
+    row_a = dict(zip(header, lines[1].split("\t")))
+    row_b = dict(zip(header, lines[2].split("\t")))
+    assert row_a["expires_at"] == "2026-07-03T12:00:00Z"
+    assert row_a["notes"].startswith("Acme tenant admin; MFA via TOTP")
+    omitted = len(long_note) - len(row_a["notes"].split("…", 1)[0])
+    assert f"+{omitted} chars" in row_a["notes"] and "--json" in row_a["notes"]
+    assert row_b["expires_at"] == "-"
+    assert row_b["notes"].startswith("line one")
+    assert "--json" in row_b["notes"]

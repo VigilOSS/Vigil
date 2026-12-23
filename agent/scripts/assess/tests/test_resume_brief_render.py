@@ -1692,3 +1692,23 @@ def test_finding_bucket_names_its_true_total_and_the_complete_listing() -> None:
         "`vigil assess finding list --verification-status confirmed` and "
         "`vigil assess finding list --verification-status downgraded`"
     ) in bucket
+
+
+def test_unusable_auth_store_renders_its_notice_with_the_import_command():
+    notice = (
+        "None of the 2 stored identities is usable (2 expired, 0 dead, 0 without material); "
+        "log in again and run `vigil auth import eng --source <file> --identity <name>`."
+    )
+    out = resume_brief._render_markdown({
+        "engagement": {"key": "eng"},
+        "auth_store": {"identity_count": 2, "usable_count": 0, "notice": notice,
+                       "read_command": "vigil assess auth list --include-dead"},
+    })
+    assert notice in out
+    assert "`vigil assess auth list --include-dead`" in out
+
+    usable = resume_brief._render_markdown({
+        "engagement": {"key": "eng"},
+        "auth_store": {"identity_count": 1, "usable_count": 1, "notice": ""},
+    })
+    assert "vigil auth import" not in usable
