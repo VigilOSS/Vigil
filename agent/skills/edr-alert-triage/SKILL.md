@@ -50,6 +50,14 @@ VT) go through `vigil assess host-exec` with `--technique IOC-ENRICH` (TI)
 or `--technique TRIAGE-PULL` (vendor audit). The audit pipeline records
 the full envelope so the verifier can cite the exact query.
 
+For a `curl` call to a vendor API, the host must be in `scope.json`
+`tenant_api_hosts` (EDR gets no defaults; operator: `vigil blue tenant-api add <host>`),
+the call starts `curl -q` with the query string in the URL, and host-exec admits
+only GET/HEAD — the MDE Advanced Hunting `run` query is a
+POST and is refused through `curl`, so use the vendor CLI/SDK route the tenant
+ref documents or record the gap in `coverage_gaps`. VirusTotal lookups follow the enrichment path in
+`agent/skills/ioc-enrichment/SKILL.md`.
+
 ### Cross-vendor (shared)
 
 | Tool | What it covers | Notes |
@@ -63,7 +71,7 @@ the full envelope so the verifier can cite the exact query.
 
 | Tool | What it covers | Notes |
 |------|----------------|-------|
-| Advanced Hunting KQL via Graph | Query against `DeviceProcessEvents`, `DeviceNetworkEvents`, `DeviceFileEvents`, `DeviceRegistryEvents`, `DeviceImageLoadEvents`, `DeviceLogonEvents` | `POST https://api.security.microsoft.com/api/advancedhunting/run` with body `{ "Query": "<KQL>" }`; OAuth token in `MDE_TOKEN` env var |
+| Advanced Hunting KQL via Graph | Query against `DeviceProcessEvents`, `DeviceNetworkEvents`, `DeviceFileEvents`, `DeviceRegistryEvents`, `DeviceImageLoadEvents`, `DeviceLogonEvents` | `POST https://api.security.microsoft.com/api/advancedhunting/run` with body `{ "Query": "<KQL>" }` — a POST, so not admitted through host-exec `curl`; run it in the Defender portal as an operator step and register the export, or record the gap |
 | Machine lookup | Device ID, OS, last-seen, exposure score | `GET /api/machines/{id}` |
 | Live Response (containment, L4 only) | Run-script / get-file on the host | Graph API; out of scope for L2 — record as an L4-required step |
 | Isolation (containment, L4 only) | `POST /api/machines/{id}/isolate` | L4 / `incident-containment` skill — do NOT call from L2 |
@@ -313,7 +321,7 @@ Match `documented_internal_binaries`.
 
 Each vendor has a small set of recurring false-positive shapes the L2
 must screen before raising severity above what L1 emitted. These gates
-are NOT mechanical-FP auto-closes (L1's domain) — they are L2
+are NOT mechanical-FP proposals (L1's domain) — they are L2
 investigator judgment calls applied AFTER the audit pull.
 
 #### MDE-specific gates
@@ -393,24 +401,29 @@ The tenant ref derived from `_template-edr.md` should enumerate:
 
 ## Disposition heuristics
 
-Map Step 1-6 evidence into a `triage.md` rule 3 disposition. The verifier
-confirms; L2 seeds honestly.
+Map Step 1-6 evidence into the disposition you recommend
+(`disposition_proposed` in the handoff) in `triage.md` rule 3's vocabulary.
+L3 records the verdict; L2 seeds honestly.
 
-| Disposition | Evidence shape |
+| Recommendation | Evidence shape |
 |-------------|----------------|
 | `confirmed` | Unsigned-binary + LOLBin chain + Step 2 C2 with adversarial TI + Step 4 persistence. Multi-signal corroboration. |
 | `false_positive` | Every signal explained by tenant baseline: chain matches `documented_admin_lolbin`, destinations match `vendor_telemetry_baseline`, no Step 4 persistence, no Step 5 adversarial TI. |
-| `downgraded` | Single suspicious indicator without corroboration: LOLBin alone, OR S1 `confidenceLevel=suspicious` only, OR ML-detect on packed installer with clean Step 2-5. |
+| `downgraded` | The adversarial primitive is confirmed but the proved impact is narrower than the alert claims: e.g. the LOLBin chain ran under an attacker-controlled parent, but Steps 2-5 show no C2, persistence or data access. |
+| no verdict yet | A single suspicious indicator without corroboration: LOLBin alone, OR S1 `confidenceLevel=suspicious` only, OR an ML detect on a packed installer with clean Steps 2-5. The finding stays `unreviewed`; name the missing corroboration as a `coverage_gaps` entry. |
 | `disputed` | Vendor `confidenceLevel=suspicious` only AND tenant ref doesn't cover the pattern, OR the chain crosses into another EDR's host — L3 voting needed. |
 
-L2 severity recompute: take the L1 ceiling, confirm or downgrade based on
-Step 6 outcomes. Raising above L1 ceiling requires verifier confirmation.
+L2 severity recompute: L1's severity is the alert's claimed impact; reset it
+to the impact Steps 1-6 prove, in either direction (`triage.md` rule 2). L3
+finalizes it.
 
 ## Activity Log Convention
 
-Every L2 EDR triage pass produces activity entries via `vigil assess log`.
-`metadata_json` carries vendor-specific identifiers so FTS and the
-verifier can join across activity entries and audit pulls:
+The dispatch's one closing activity entry (the investigator's closing verbs)
+carries vendor-specific identifiers in its metadata so the verifier can join it
+to the host-exec pulls in `vigil assess command-run list`. Metadata is not
+full-text indexed; it is read by filtering a paginated
+`vigil assess fetch 'activity-entries' --paginate`:
 
 ```json
 {
@@ -426,7 +439,7 @@ verifier can join across activity entries and audit pulls:
   "persistence_mechanisms_found": <int>,
   "iocs_enriched": <int>,
   "vendor_fp_gates_triggered": ["<gate-name>", "..."],
-  "disposition_proposed": "confirmed | false_positive | downgraded | disputed"
+  "disposition_proposed": "confirmed | false_positive | downgraded | disputed | null"
 }
 ```
 
@@ -469,7 +482,7 @@ schema. Required fields, EDR-specific:
     "mitre_techniques": ["<refined list from Step 6>"],
     "severity": "<L2-recomputed>",
     "confidence_rationale": "<one sentence: which corroborating sources>",
-    "disposition_proposed": "confirmed | false_positive | downgraded | disputed",
+    "disposition_proposed": "confirmed | false_positive | downgraded | disputed | null",
     "tenant_ref_paths_consulted": ["tenant-references/<customer>-edr.md"],
     "evidence_refs": [<artifact-ids: process-tree dump, network correlation dump, persistence inventory, IOC dumps, OverWatch annotation export>],
     "vendor_fp_gates_outcome": {"<gate>": "<hit | miss | n/a>"},
@@ -537,13 +550,16 @@ schema. Required fields, EDR-specific:
   trees.
 - **Treating EDR ML score as ground truth** — ML is one signal.
   Corroborate via Step 2/3/4/5. A finding whose only adversarial
-  signal is the vendor ML score is `downgraded` by default.
+  signal is the vendor ML score stays `unreviewed` with the missing
+  corroboration named in `coverage_gaps`.
 - **Missing the OverWatch annotation on CrowdStrike** — Falcon's
   human-analyst layer may have already graded the alert. Skipping it
   skips L3-equivalent evidence.
 - **Acting on SentinelOne `confidenceLevel=suspicious` without
   escalating** — `suspicious` is the vendor's "needs human eyes" band,
-  not a positive identification. Default to `downgraded` / `disputed`.
+  not a positive identification. Recommend no verdict and name the gap, or
+  `disputed` when the evidence conflicts; `downgraded` needs a confirmed
+  primitive.
 - **Skipping `vendor_telemetry_baseline` in Step 2** — the EDR's own
   telemetry endpoints (or MDM / SIEM forwarder) routinely trigger
   "outbound to unfamiliar IP" alerts; check the baseline first.

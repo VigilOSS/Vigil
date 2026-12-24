@@ -74,7 +74,11 @@ from the operator host, and never ask a third party to fetch, scan, or
 detonate it on your behalf.
 A blue engagement's `scope.json` declares no `hosts`, so `vigil assess
 host-exec` refuses `curl` / `wget` except for a passive read of a third party
-that already holds data about the IOC. The gate (`agent/scripts/assess/lib/scope.py`)
+that already holds data about the IOC, and a read of the customer's own
+tenant API at an exact `scope.json` `tenant_api_hosts` entry (the platform
+skills carry those recipes; the GET and no-redirect, no-config, no-reroute
+rules below apply to both). Never add an IOC or a reputation service to
+`tenant_api_hosts`. The gate (`agent/scripts/assess/lib/scope.py`)
 owns the host and path lists, and its refusal message names them. A command is
 admitted only when it is:
 
@@ -363,10 +367,11 @@ merges the new ids (dedupe + preserve order), and PATCHes the finding.
      "IOC enrichment for <finding-slug>" \
      "Enriched <N> IOCs via VT/AbuseIPDB/OTX/WHOIS; <M> matched tenant-ref allowlist; <K> recorded as adversarial intel" \
      "intel-ids: <id-1>,<id-2>,<id-3>" \
-     --actor-kind agent
+     --actor-kind agent \
+     --metadata-file <path-to-the-object-in-Activity-Log-Convention>
    ```
 
-   `metadata_json` carries `ioc_kind` (the kinds enriched in this
+   The metadata carries `ioc_kind` (the kinds enriched in this
    pass), `enrichment_source` (the reputation sources queried),
    `intel_ids` (the recorded intel rows), `tenant_ref_allowlist_hits`,
    `finding_slug`.
@@ -378,7 +383,7 @@ merges the new ids (dedupe + preserve order), and PATCHes the finding.
 
 ## Activity Log Convention
 
-Every IOC enrichment pass produces activity entries with `metadata_json`:
+Every IOC enrichment pass closes with one activity row whose metadata is:
 
 ```json
 {

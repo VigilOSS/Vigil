@@ -74,18 +74,16 @@ investigator's annotations are inputs, never trusted on their own.
   verification status. Terminal decisions cite proof receipts from one completed
   independent verifier run; `false_positive` additionally supplies a completed
   structured counter-check.
-- `vigil assess log` — every check outcome is recorded as an
-  activity entry with `metadata_json.check_number`,
-  `metadata_json.outcome`, `metadata_json.evidence_refs`, and
-  `metadata_json.confidence`. The activity log is the verifier's audit
-  trail; FTS over `metadata_json` is what the report-writer queries to
-  produce the per-finding verification narrative.
+- `vigil assess log` — one closing activity entry per dispatch (see
+  Closing Sequence). Per-check outcomes live in the verification
+  payload's `details.checks[]`, and every pull is already a host-exec
+  row in `vigil assess command-run list`.
 - `vigil assess artifact register` — register devil's-advocate research
   notes, voting-request artifacts, and any new evidence the verifier
   pulled with `kind=ir_evidence`.
 - `vigil assess agent handoff --agent-id <agent-id> --from-json <path>` — close the verifier
-  dispatch with `disposition`, `evidence_refs`, `coverage_gaps`, and the
-  voting outcome (if any).
+  dispatch with top-level `coverage_gaps` and, under `extras`, `disposition`,
+  `evidence_refs`, and the voting outcome (if any).
 
 ## Methodology — Five-Check Protocol
 
@@ -161,20 +159,11 @@ target at the alleged time?
   ambiguous (commercial VPN exit serving both legitimate and abusive
   traffic), the session continuity question cannot be answered from
   the registered artifacts alone. Record the specific ambiguity in
-  the check's activity entry and route to voting.
+  the check's `details.checks[]` entry and route to voting.
 
-**Activity log entry shape:**
-
-```bash
-vigil assess log <agent-id> \
-  "Check 1: Reachability for <finding-slug>" \
-  "Read artifact <id>; matched actor <email> sign-in at <UTC>; IP <a.b.c.d> outside 30d ASN baseline" \
-  "Outcome: PASS — supporting evidence cited" \
-  --actor-kind agent
-```
-
-`metadata_json` carries `check_number: 1`, `outcome: PASS|KILL|DOWNGRADE|ESCALATE`,
-`evidence_refs: [<artifact-ids>]`, `confidence: low|medium|high`.
+**Recorded as** a `details.checks[]` entry, e.g. `{"check": 1, "result": "PASS",
+"evidence_ref": <artifact-id>, "rationale": "matched actor <email> sign-in at <UTC>;
+IP <a.b.c.d> outside 30d ASN baseline"}` (see "Activity Log Convention").
 
 ### Check 2: Detection-control corroboration (upstream guards)
 
@@ -514,15 +503,16 @@ vigil assess finding verify <slug> --status false_positive \
     "kill_check": 2,
     "evidence_refs": [<id-delegate-list>, <id-tenant-ref>],
     "devils_advocate": [
-      {"hypothesis": "delegated_mailbox_owner", "counter_evidence_ref": <id-delegate-list>, "discharged": false}
+      {"hypothesis": "delegated_mailbox_owner", "counter_evidence_ref": <id-delegate-list>, "outcome": "holds"}
     ]
   }'
 ```
 
 Record the rationale in `details.kill_reason` and, when a numbered verification check (1-5)
 produced the kill, its number in `details.kill_check` (optional); without a kill_reason the backend
-stores your `--reason`. `discharged: false` on
-the devil's-advocate entry is what records that the benign hypothesis held. When the structured
+stores your `--reason`. Each `devils_advocate[]` entry records its `outcome`: `ruled_out` (cited
+evidence disproves the benign explanation), `holds` (same-bar evidence supports it, as here), or
+`unresolved` (neither, which makes the status `disputed`). When the structured
 counter-check cannot be completed at all, `disputed` is the cheap withdrawal — only `--reason` is
 required, and it survives a later sweep the same way `false_positive` does.
 
@@ -628,30 +618,15 @@ without re-deriving the framing.
 
 ## Activity Log Convention
 
-Every check outcome produces one `activity_entries` row with the
-following `metadata_json` shape:
-
-```json
-{
-  "check_number": 4,
-  "outcome": "PASS",
-  "outcome_subtype": "reproduce",
-  "evidence_refs": [<artifact-ids>],
-  "confidence": "high",
-  "confidence_rationale": "<one sentence>",
-  "tier": "L3",
-  "finding_slug": "<slug>",
-  "alert_external_id": "<id>",
-  "mitre_techniques": ["T1078.004", "T1098.001"]
-}
-```
-
-The FTS index on `activity_entries` searches the structured metadata
-fields. The report-writer queries
-`metadata_json.check_number` and `metadata_json.outcome` to render the
-per-finding verification narrative section. Skipping the check-level
-activity entries makes the verifier's work invisible to the report;
-include them for every check, including ones that PASS quickly.
+Per-check outcomes are recorded once, in the verification payload's
+`details.checks[]` (`check`, `result`, `evidence_ref`, `rationale`), including
+checks that PASS quickly; the report-writer renders the per-finding
+verification narrative from there. Every pull is already a host-exec row in
+`vigil assess command-run list`. The dispatch writes one closing activity entry
+(Closing Sequence step 5), whose metadata the role's closing verbs in
+`agent/agents/incident-verifier.md` define. Activity full-text search covers
+title, action, result and body, not metadata, so put the finding slug and
+disposition in the title.
 
 ## Closing Sequence
 
@@ -674,19 +649,20 @@ handoff schema.
    reads `T1486` ransomware), update the finding via
    `finding update <slug> --details-inline '{"mitre_techniques": [...],
    "severity_rationale": "..."}'`.
-5. **Record the closing activity entry:**
+5. **Record the closing activity entry** (metadata per the role's closing verbs):
 
    ```bash
    vigil assess log <agent-id> \
      "Verification closed: <finding-slug> → <disposition>" \
      "Five-check complete; <N> PASS, <M> KILL, <K> DOWNGRADE, <L> ESCALATE" \
      "Disposition: <confirmed|false_positive|downgraded|disputed>" \
-     --actor-kind agent
+     --actor-kind agent --metadata-inline '{"tier":"L3","finding_slug":"<slug>","disposition":"<status>","confidence":"<low|medium|high>"}'
    ```
 
-6. **Emit the handoff JSON** with `disposition`, `evidence_refs`
-   (artifact IDs, NEVER local paths), `coverage_gaps` (open items the
-   verifier could not close), `mitre_techniques`,
+6. **Emit the handoff JSON** with top-level `coverage_gaps` (open items
+   the verifier could not close, as `{area, reason, recommended_followup}`
+   objects) and, under `extras`, `disposition`, `evidence_refs` (artifact
+   IDs, NEVER local paths), `mitre_techniques`,
    `tenant_ref_paths_consulted`, and a one-paragraph
    `cross_platform_correlation_notes` if `scope.json.platforms` has
    more than one entry. `agent handoff` refuses an unregistered
@@ -694,9 +670,9 @@ handoff schema.
 
 ## Common Failure Modes
 
-- **Skipping the activity-entry-per-check.** The verifier's work is
-  invisible to FTS and the report-writer if every check outcome is not
-  logged. One activity entry per check is the floor, not the ceiling.
+- **Leaving a check out of `details.checks[]`.** The report renders the
+  verification narrative from it; a check missing there reads as a check
+  never run.
 - **Writing a second vocabulary into `details.disposition`.** The shared
   `verification_status` field is the only lifecycle truth; narrative may explain
   the decision but must not shadow it with `verified` or `escalated` aliases.
@@ -730,9 +706,9 @@ handoff schema.
 - `agent/skills/ioc-enrichment/SKILL.md` — support skill the verifier
   invokes when an IP, hash, or domain in the evidence needs
   reputation lookup before Check 1 or Check 2 lands.
-- `agent/skills/incident-containment/SKILL.md` — downstream L4 skill
-  that activates only on `confirmed` ≥ `high` (or operator-forced
-  containment on `downgraded`).
+- `agent/skills/incident-containment/SKILL.md` — downstream L4 skill;
+  which findings reach it is the Eligibility rule in
+  `agent/agents/ir-lead.md`.
 - `tenant-references/<customer>-<tenant-suffix>.md` — the tenant
   ref whose Known-benign register, documented egress, and configured
   policies the five checks read against.

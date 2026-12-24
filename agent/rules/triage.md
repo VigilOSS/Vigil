@@ -8,7 +8,7 @@ The triage rule is outcome-first: a `confirmed` finding requires concrete reprod
 or cross-source corroboration of the alleged adversarial activity; a `false_positive`
 disposition requires cited benign-pattern evidence at the same rigor bar. Theoretical
 alerts (the rule fired, but the activity was not reproduced and no cross-source signal
-corroborates it) stay `unreviewed` or become `disputed`. No mechanical auto-close without a
+corroborates it) stay `unreviewed` or become `disputed`. No mechanical false-positive proposal without a
 cited tenant-ref pattern. 30-day default look-back, measured from the earliest
 plausible trigger — not from "when the user noticed." UTC throughout; convert to
 local only when writing narrative for a human reader.
@@ -36,6 +36,9 @@ the attribution gate.
 
 The alert source's `severity_hint` is advisory only. Severity on the finding is set
 from the MITRE technique and the proved impact, not the SIEM rule's authored label.
+Before any impact is proved (L1), map the impact the alert claims through this table and
+say in `details.severity_rationale` that it is the claimed impact; L2 resets severity to
+the proved impact in either direction, and L3 finalizes it.
 
 | Severity | Required impact evidence |
 |----------|--------------------------|
@@ -72,8 +75,12 @@ finding linked from `details.chain_required=true`.
 
 `vigil assess contract "finding verify"` prints the live enum and which of its
 values are transition targets — that contract, not this list, is the authority.
-A value it does not print (`verified`, `escalated`, `partially_verified`,
-`pending`, `under_review`) breaks downstream queries.
+`vigil blue verify --disposition` takes its own input words (`verified`, `escalated`)
+and stores the canonical status they map to (`confirmed`, `disputed`). Everywhere
+else — `finding verify --status`, `details.disposition`, handoff `extras.disposition`,
+activity metadata — write the contract's values only: `finding verify` refuses any
+other value, and free-text fields carrying one (`verified`, `partially_verified`,
+`pending`, `under_review`) break downstream queries.
 
 ## 4. Symmetric evidence bar — verify and FP are the same cost
 
@@ -88,7 +95,7 @@ status — cite the tenant-ref pattern, the change ticket, the on-call calendar
 entry, the VPN/MDM log, or the user's confirmation. A vague "this looks like normal
 admin behavior" is not a false_positive; it is `disputed` until a citation lands.
 
-## 5. No mechanical auto-close without a cited tenant-ref pattern
+## 5. No mechanical false-positive proposal without a cited tenant-ref pattern
 
 L1 may propose a mechanical `false_positive` only when the alert matches a pattern
 already documented in the tenant ref's known-benign register (the "Known benign
@@ -118,7 +125,8 @@ Trigger sources in priority order:
 1. The earliest log event the alert cites
 2. The earliest related event in the same actor's session timeline
 3. The earliest related event in the same target's session timeline
-4. The user-reported observation timestamp (lower bound only — never the upper bound)
+4. The user-reported observation time — the latest the compromise can have started,
+   so it anchors the window only when none of the above exists
 
 A short look-back is how the initial-access event gets missed and the attack chain
 gets reconstructed without its entry point.
@@ -153,9 +161,13 @@ than in a specialist-only layer:
 
 | Label | Meaning | Required corroboration |
 |-------|---------|------------------------|
-| `high` | Multi-signal corroboration; legitimate-actor hypothesis excluded; reproduction available | Two IR-evidence gates pass (see `agent/rules/ir-evidence.md`) + reproduction or cross-source signal |
-| `medium` | Two of three IR-evidence gates pass; one gate incomplete | IP outside baseline + corroborating anomaly, user not yet asked |
-| `low` | Single signal; suggestive but not corroborated | Unfamiliar IP only, or timing suggestive but no second control fired |
+| `high` | Attribution verified; legitimate-actor hypothesis excluded | All three IR-evidence gates pass (`agent/rules/ir-evidence.md` §1: IP outside baseline + corroborating anomaly + user confirmed not them), or two gates plus reproduction or an independent cross-source signal |
+| `medium` | Strong signals; one gate incomplete | Two of the three gates pass — e.g. IP outside baseline + corroborating anomaly, user not yet asked |
+| `low` | Single signal, ambiguous corroboration, or not attributable yet | One gate at most — unfamiliar IP only, timing suggestive but no second control fired, IP null, or the actor could plausibly be legitimate |
+
+This is the one confidence scale for blue work: `details.confidence`,
+`metadata.confidence`, handoff `confidence`, and the confidence tag on attribution
+claims in evidence files and reports (`agent/rules/ir-evidence.md` §9) all use it.
 
 The rationale is one sentence naming what makes this `high` vs `medium` vs `low`.
 "Looks suspicious" is not a rationale; "IP outside user's 30-day ASN baseline +
@@ -309,8 +321,10 @@ Every containment proposal (recorded via `vigil blue propose-contain` from L4
   rollback is appropriate (e.g., "if user confirms legitimate session by
   out-of-band channel within 30m, re-enable via `gam user <email> suspended off`")
 
-Vague proposals ("lock down the user," "investigate the host," "contain the
-incident") fail the proposal recording. Operator approval is per-action and
+`vigil blue propose-contain` validates only `--blast-radius`; it stores the action,
+target and rollback as given. Specificity is the operator's approval bar: a vague
+proposal ("lock down the user," "investigate the host," "contain the incident")
+records, then gets rejected at approval. Operator approval is per-action and
 per-target — a broad "contain the BEC" approval is not specific enough to
 execute.
 
@@ -329,23 +343,27 @@ suppressed) but excludes it from resume briefs and report rendering. Never
 `rm` raw IR pulls from `ir/reports/` and never `rm -rf` a finding's evidence
 directory. False-positive disposition is not a license to destroy evidence.
 
-## 20. Phase exit requires DoD checklist clean
+## 20. Phase exit: transition-phase checks part of each DoD
 
-Each blue phase has a Definition-of-Done checklist enforced by
-`vigil assess transition-phase`. Phase
-exit is gated on:
+`vigil assess transition-phase <next>` refuses a blue edge on the gaps it checks
+and prints each one with its fix:
 
-- All dispatched specialists returned a `ready` or `blocked` handoff (no
-  in-flight dispatches without a recorded handoff)
-- Every finding produced in the phase has the required fields for that phase
-  (triage: severity, MITRE techniques, draft summary; investigate: timeline,
-  evidence_refs, coverage_gaps; verify: disposition with cited evidence)
-- All durable artifacts produced in the phase are registered in
-  `assessment_artifacts` with producer-agent linkage
-- Resume-brief renders cleanly for the next phase's specialists
+- **→ triage:** tenant refs declared in `scope.json`; an `alert_intake` artifact
+  and its `alert_intake` activity row
+- **→ investigate:** at least one finding recorded; a completed L1 dispatch
+- **→ verify:** no finding still `draft`; every active finding has a linked
+  artifact; a completed L2 dispatch (missing `details.mitre_techniques` is
+  advisory)
+- **→ respond:** no active finding still `unreviewed`; a completed L3 dispatch
+- **→ report:** containment closure for every `confirmed` high/critical finding
+- **→ complete:** a registered `report.md` (`ir_evidence`) or closeout
+  (`ir_closeout`) artifact; every finding in a terminal workflow status
 
-`vigil assess transition-phase <next>` reports the DoD gaps; do not force-
-transition without resolving them.
+The rest of each phase's Definition of Done — returned handoffs for every
+dispatch, per-phase finding fields (timeline, coverage gaps, cited dispositions),
+producer linkage on artifacts, a clean resume-brief — is yours to confirm before
+transitioning. Resolve what it prints; an override is `--force --reason "<why>"`,
+recorded as a `forced_transition_override` decision naming each blocker.
 
 ## 21. Writing discipline (anti-slop)
 

@@ -153,8 +153,8 @@ LIMIT: Unbounded but TABULAR ONLY — no narrative between rows.
 Chronological oldest-first. UTC with `Z` or `+00:00`. One row per load-bearing
 event (drop keep-alives, heartbeats, routine refreshes unless they bracket the
 attacker session). Cite an artifact_id under "Evidence ref" — never inline log
-lines. Pull from `activity_entries` (`metadata.kind='timeline'`) plus
-L2-handoff rows via the parsed finding field `details.timeline`.
+lines. Pull from each finding's parsed `details.timeline` (the L2 rows, with
+their `source_file` and `command_run_id` citations).
 -->
 
 | UTC timestamp | Observed-via | Evidence ref | MITRE | Event description | Confidence |
@@ -185,7 +185,7 @@ LIMIT: 400 words PER finding. Split if longer.
 
 | Field | Value |
 |-------|-------|
-| Disposition / Severity / Confidence | `<verified | downgraded | escalated>` / `<critical | high | medium | low>` / `HIGH | MEDIUM | LOW` |
+| Disposition / Severity / Confidence | `<confirmed | downgraded | disputed>` (the stored `verification_status`) / `<critical | high | medium | low>` / `HIGH | MEDIUM | LOW` (`details.confidence`) |
 | MITRE techniques | `<T1078.004>`, `<T1098.002>`, ... |
 | Actor / Target | `<identity>@<tenant>` (human owner → Appendix B) / `<mailbox | host | principal | resource>` |
 | Time window (UTC) | `<UTC-start> — <UTC-end>` |
@@ -453,13 +453,15 @@ BACKEND QUERIES (run from the engagement directory)
 
 Findings (§5 + §6):   vigil assess finding report --mode final --json
                       vigil assess fetch findings/<finding-slug>
-Timeline (§4):        vigil assess fetch 'activity-entries?limit=1000'
-                        # filter by metadata.kind / check_number post-pull
+Timeline (§4):        vigil assess fetch findings/<finding-slug>
+                        # details.timeline rows
 Artifacts (App. A):   vigil assess artifact search --finding <finding-slug>
                       vigil assess artifact get <artifact-id>
 Containment (§7):     vigil assess command-run list --phase respond
                       vigil assess command-run get <command-run-id>
-Verification (§5):    vigil assess agent list
+Verification (§5):    vigil assess fetch findings/<finding-slug>
+                        # details.checks[] and details.devils_advocate[]
+                      vigil assess command-run list --phase verify
                       vigil assess agent render-handoff <agent-id>
 Readiness gate:       operator ran `vigil assess transition-phase report`
 

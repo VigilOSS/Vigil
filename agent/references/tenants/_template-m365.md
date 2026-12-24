@@ -20,7 +20,8 @@ skill: m365-signin-investigation
 >    cause the L1 `alert-triage-specialist` to halt with a `blocked`
 >    handoff.
 > 2. Populate the "Known benign patterns" register. Empty/placeholder rows
->    mean L1 cannot auto-close anything — every alert escalates to L2.
+>    mean L1 has no mechanical false positive to propose — every alert
+>    escalates to L2.
 >    Promote rows from L3-verified `false_positive` findings only
 >    (`agent/rules/triage.md` rule 5).
 > 3. The tenant ref is operator-curated and authoritative. If the tenant
@@ -105,6 +106,9 @@ Profile:  m365 status   # confirms signed-in identity + tenant
 Endpoint: https://api.security.microsoft.com/api/advancedhunting/run
 Auth:     OAuth2 bearer (app registration above; scope `ThreatHunting.Read.All`)
 ```
+
+`run` is a POST, which host-exec refuses; investigators run hunting queries
+through `Start-MgSecurityHuntingQuery` (Microsoft.Graph.Security) instead.
 
 ---
 
@@ -232,15 +236,16 @@ not let them drive an alert's disposition by themselves.
 ## Known benign patterns (false-positive register)
 
 > **The L1 `alert-triage-specialist` reads this table to decide whether an
-> alert may be auto-closed without an L2 pull.** Schema is fixed — do not
+> alert may be proposed as a mechanical false positive for L3 review instead
+> of going to L2.** Schema is fixed — do not
 > rename columns; the consumers (`agent/skills/alert-triage/SKILL.md`
 > Mechanical-FP screen and the `alert-triage-specialist` agent prompt)
 > match on these exact field names.
 
 Column schema:
 
-| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | rationale |
-|---|---|---|---|---|---|---|
+| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | last_reviewed | rationale |
+|---|---|---|---|---|---|---|---|
 
 Conventions follow `_template-gws.md`. Highlights:
 
@@ -252,21 +257,23 @@ Conventions follow `_template-gws.md`. Highlights:
 - `time_pattern` — concrete schedule (e.g.
   `every Tuesday 02:00 UTC ± 5 minutes`).
 - `source_signal` — Defender / Sentinel / Sign-in rule identity.
-- `mechanical` — `true` when L1 may auto-close.
+- `mechanical` — `true` when L1 may propose a false positive for L3 review
+  on an exact match; L1 never records the status (`agent/rules/triage.md` §5).
+- `last_reviewed` — UTC date (`YYYY-MM-DD`) the entry was last confirmed.
 - `rationale` — one sentence + citation of the L3 finding that promoted
   the entry.
 
 Example rows — **replace with real entries before use; remove or comment
 out the examples once real entries exist**:
 
-| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | rationale |
-|---|---|---|---|---|---|---|
-| `<ca-policy-expected-fail>` | `<service-account@tenant>` | `User sign-in failed - CA policy` | `business hours, weekdays only` | `defender-xdr / Sign-in failure / rule-id <rid>` | `true` | `Service account intentionally blocked by CA policy "Block service accounts from interactive sign-in"; promoted from finding <slug>` |
-| `<traveling-user-pattern>` | `<sales-vp@tenant>` | `Atypical travel` | `monthly EMEA → US round-trip week 1 of month` | `entra-id-protection / Atypical travel / rule-id <rid>` | `false` | `Documented travel pattern; L2 must verify city pair each time, NEVER auto-close` |
-| `<oauth-app-approved>` | `<expense-app-sp>` | `Consent to application` | `any (one-shot consent expected once per upgrade)` | `defender-xdr / Suspicious OAuth consent / rule-id <rid>` | `true` | `Approved OAuth integration; appId pinned in row; consent re-prompts on app version upgrade` |
-| `<transport-rule-documented>` | `<exchange-admin@tenant>` | `New-TransportRule` | `change window 1st Sat of month 06:00-10:00 UTC` | `purview / Exchange admin audit / rule-id <rid>` | `true` | `Documented mail-flow change window; cross-check ticket ID in audit description` |
-| `<inbox-rule-user-owned>` | `<wildcard — see note>` | `New-InboxRule` | `any` | `defender-xdr / Suspicious inbox rule / rule-id <rid>` | `false` | `Users create their own inbox rules; L2 verifies rule target + content keywords each time` |
-| `<service-principal-baseline>` | `<svc-backup-sp>` | `Add service principal` | `any (one-shot at app onboarding)` | `defender-xdr / Service principal added / rule-id <rid>` | `false` | `Manual review — backup SP onboarding is rare; confirm change ticket exists before closing` |
+| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | last_reviewed | rationale |
+|---|---|---|---|---|---|---|---|
+| `<ca-policy-expected-fail>` | `<service-account@tenant>` | `User sign-in failed - CA policy` | `business hours, weekdays only` | `defender-xdr / Sign-in failure / rule-id <rid>` | `true` | `<YYYY-MM-DD>` | `Service account intentionally blocked by CA policy "Block service accounts from interactive sign-in"; promoted from finding <slug>` |
+| `<traveling-user-pattern>` | `<sales-vp@tenant>` | `Atypical travel` | `monthly EMEA → US round-trip week 1 of month` | `entra-id-protection / Atypical travel / rule-id <rid>` | `false` | `<YYYY-MM-DD>` | `Documented travel pattern; L2 verifies city pair each time` |
+| `<oauth-app-approved>` | `<expense-app-sp>` | `Consent to application` | `any (one-shot consent expected once per upgrade)` | `defender-xdr / Suspicious OAuth consent / rule-id <rid>` | `true` | `<YYYY-MM-DD>` | `Approved OAuth integration; appId pinned in row; consent re-prompts on app version upgrade` |
+| `<transport-rule-documented>` | `<exchange-admin@tenant>` | `New-TransportRule` | `change window 1st Sat of month 06:00-10:00 UTC` | `purview / Exchange admin audit / rule-id <rid>` | `true` | `<YYYY-MM-DD>` | `Documented mail-flow change window; cross-check ticket ID in audit description` |
+| `<inbox-rule-user-owned>` | `<wildcard — see note>` | `New-InboxRule` | `any` | `defender-xdr / Suspicious inbox rule / rule-id <rid>` | `false` | `<YYYY-MM-DD>` | `Users create their own inbox rules; L2 verifies rule target + content keywords each time` |
+| `<service-principal-baseline>` | `<svc-backup-sp>` | `Add service principal` | `any (one-shot at app onboarding)` | `defender-xdr / Service principal added / rule-id <rid>` | `false` | `<YYYY-MM-DD>` | `Manual review — backup SP onboarding is rare; confirm change ticket exists before closing` |
 
 **Promotion rule** — only an L3 verifier who has confirmed
 `false_positive` with cited evidence may seed a new mechanical row. New
@@ -305,10 +312,10 @@ Get-MgIdentityConditionalAccessPolicy | Select-Object DisplayName,State,Conditio
 ```
 
 ```kql
-// Defender XDR Advanced Hunting — sign-in events for a user (30 days)
+// Defender XDR Advanced Hunting — sign-in events for a user over the look-back window
 IdentityLogonEvents
 | where AccountUpn == "<upn>"
-| where Timestamp > ago(30d)
+| where Timestamp between (datetime(<window_start>) .. datetime(<window_end>))
 | project Timestamp, ActionType, LogonType, IPAddress, DeviceName, Application, AccountUpn, ISP, Location
 | order by Timestamp desc
 ```

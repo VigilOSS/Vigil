@@ -48,8 +48,8 @@ does not restate or replace them.
 | Gmail Mailbox Settings (filters, forwarding, vacation, IMAP/POP, S/MIME) per user | **GAM** (DWD), or direct Gmail API `GET`s with a `gmail.readonly` DWD token | Per-user impersonation; gcloud ADC cannot impersonate other users. GAM's Gmail verbs need GAM's broader Gmail scopes (see §6) |
 | Gmail message content (subject, body, headers, attachments) | **GAM** (DWD) or the direct Gmail API fallback in §3 (DWD + `gmail.readonly`), or Google Vault | The Admin Reports Gmail feed carries event metadata only, never content; message access requires impersonation or Vault |
 | Admin Console → Reporting → Email Log Search | UI only | Envelope-level metadata (sender, recipient, subject, spam verdict), last 30 days; no API equivalent |
-| List / revoke a user's OAuth tokens | GAM or `curl` Directory API (`tokens.list`, `tokens.delete`) | Equivalent; GAM is shorter |
-| signOut a user (invalidate every refresh token + session cookie) | `curl` Directory API (`/users/{key}/signOut`) | Atomic one-liner with ADC |
+| List / revoke a user's OAuth tokens | GAM or `curl -q` GET Directory API `tokens.list`; revoke (`tokens.delete`) is a WRITE the operator runs after approval | Equivalent reads; GAM is shorter |
+| signOut a user (invalidate every refresh token + session cookie) | GAM `user <u> signout`, or Directory API `/users/{key}/signOut` (POST) | A WRITE: proposed through containment and run by the operator; host-exec refuses tenant-API POSTs |
 | Reset password / suspend / un-suspend / create user | GAM or Admin Console | GAM for scripted / bulk |
 | SQL-style queries over pulled JSON | `jq` + `python3` | Read-only, fast, no tenant calls |
 
@@ -211,7 +211,7 @@ The first 30 minutes of any Workspace IR determine whether the rest of the inves
 
 **Step 1 — Frame the compromise.** Ask the user three questions: (a) when did you first notice something wrong, (b) which account(s), (c) what did you see that was wrong. Write the answers verbatim into `ir/evidence/initial-report.md`. These are the only statements of fact at this point.
 
-**Step 2 — Set the look-back window to 30 days minimum.** Compromise dates reported by users are lower bounds, not ground truth. Initial-access phishing routinely precedes user-visible symptoms by 7–14 days; one engagement here observed a 9-day gap between the phish and the first fraudulent email. Pull audit data from T-30d → now on the first pass; extend if any event anchors near T-30d.
+**Step 2 — Set the look-back window.** `agent/rules/triage.md` §6 owns it: T-30d from the earliest plausible trigger, extended to T-60d when anomalous events cluster near the edge. The user-reported time is the latest the compromise can have started; initial-access phishing routinely precedes user-visible symptoms by 7–14 days.
 
 **Step 3 — Pull the four primary feeds for the affected users and for `all`.** `login`, `token`, `admin`, `user_accounts`. These are always in scope.
 
@@ -229,6 +229,12 @@ Output convention: raw JSON/CSV in `$ENGAGEMENT_DIR/ir/reports/` named `<feed>_<
 
 Applications worth pulling during BEC or AiTM IR: `login`, `token`, `admin`, `user_accounts`, `drive`, `gmail`, `saml`, `groups_enterprise`, `mobile`, `rules`, `context_aware_access`, `access_transparency`.
 
+Host-exec admits an https GET/HEAD to an exact `scope.json` `tenant_api_hosts`
+entry: `curl -q` first, query string in the URL, no `-G`, body, `-X` or
+redirect following. `vigil blue engage` writes `admin.googleapis.com`,
+`gmail.googleapis.com` and `oauth2.googleapis.com` for gws; the operator adds
+any other host with `vigil blue tenant-api add <host>`.
+
 ```bash
 DIR="$ENGAGEMENT_DIR/ir/reports"
 TOKEN=$(gcloud auth application-default print-access-token)
@@ -237,19 +243,21 @@ APP=login
 USER=all
 START=2026-04-01T00:00:00Z
 END=2026-04-23T23:59:59Z
+BASE="https://admin.googleapis.com/admin/reports/v1/activity/users/$USER/applications/$APP"
 
 pageToken=""
 OUT="$DIR/activity_${APP}_${USER//[^a-zA-Z0-9]/_}.json"
 : > "$OUT"
 while :; do
-  resp=$(curl -s -G \
-    -H "Authorization: Bearer $TOKEN" \
-    -H "x-goog-user-project: $QUOTA_PROJECT" \
-    --data-urlencode "startTime=$START" \
-    --data-urlencode "endTime=$END" \
-    --data-urlencode "maxResults=1000" \
-    ${pageToken:+--data-urlencode "pageToken=$pageToken"} \
-    "https://admin.googleapis.com/admin/reports/v1/activity/users/$USER/applications/$APP")
+  URL="$BASE?startTime=$START&endTime=$END&maxResults=1000${pageToken:+&pageToken=$pageToken}"
+  resp=$(vigil assess host-exec --tool curl \
+    --intent "Admin Reports $APP pull for <finding-slug>" \
+    --technique AUDIT-PULL --phase investigate \
+    --scope-host <customer-slug> --target-host admin.googleapis.com \
+    -- curl -q -s \
+      -H "Authorization: Bearer $TOKEN" \
+      -H "x-goog-user-project: $QUOTA_PROJECT" \
+      "$URL")
   echo "$resp" >> "$OUT"
   pageToken=$(echo "$resp" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("nextPageToken",""))')
   [ -z "$pageToken" ] && break
@@ -260,11 +268,11 @@ done
 and refuses a span longer than 30 days (HTTP 400). Pull a 60-day look-back (`agent/rules/triage.md`
 §6 boundary extension) as consecutive ≤30-day chunks, one output file per chunk, and register each.
 
-Narrow with `filters` when hunting a specific IP or event name:
+Narrow with a URL-encoded `filters` query parameter when hunting a specific IP or event name:
 
 ```
---data-urlencode "filters=ip_address==<ip>"
---data-urlencode "filters=ip_address==<ip>,event_name==login_success"
+&filters=ip_address%3D%3D<ip>
+&filters=ip_address%3D%3D<ip>%2Cevent_name%3D%3Dlogin_success
 ```
 
 ### 2. Pull Alert Center
@@ -392,8 +400,11 @@ After recovering a lure message, parse the full headers from the `format=raw` or
 ```bash
 # READ
 gam user <user> show tokens
-# equivalent:
-curl -sS -H "Authorization: Bearer $(gcloud auth application-default print-access-token)" \
+# equivalent (GET through host-exec):
+vigil assess host-exec --tool curl --intent "list OAuth tokens for <user>" \
+  --technique AUDIT-PULL --phase investigate --scope-host <customer-slug> \
+  --target-host admin.googleapis.com \
+  -- curl -q -sS -H "Authorization: Bearer $(gcloud auth application-default print-access-token)" \
   "https://admin.googleapis.com/admin/directory/v1/users/<user>/tokens" | python3 -m json.tool
 
 # WRITE (requires user approval)
@@ -411,16 +422,16 @@ The `client_id` values to understand before treating a token as adversarial:
 
 Password reset does not invalidate existing OAuth refresh tokens. A thief who captured a refresh token or session cookie keeps access after a password change; `signOut` is the endpoint that ends it.
 
-```bash
-# WRITE — requires user approval
-TOKEN=$(gcloud auth application-default print-access-token)
-curl -sS -X POST \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "x-goog-user-project: <gcp-project-id>" \
-  "https://admin.googleapis.com/admin/directory/v1/users/<user@domain>/signOut"
-```
+This is a WRITE: it is proposed through `vigil blue propose-contain`, and after
+approval the operator runs it through audited host-exec with GAM (host-exec
+refuses a `curl` POST to the Directory API `signOut` endpoint):
 
-`x-goog-user-project` is required on user-quota routes; set it to any GCP project the caller has access to.
+```bash
+# WRITE — operator-run after approval
+vigil assess host-exec --tool gam --phase respond --technique CONTAINMENT \
+  --finding <finding-slug> --intent "containment proposal=<id> action=revoke_session" \
+  --scope-host <customer-slug> --require-audit -- gam user <user@domain> signout
+```
 
 ### 6. Inspect Gmail filters, forwarding, delegates (read-only, DWD)
 

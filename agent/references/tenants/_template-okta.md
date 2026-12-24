@@ -20,7 +20,8 @@ skill: okta-investigation
 >    cause the L1 `alert-triage-specialist` to halt with a `blocked`
 >    handoff.
 > 2. Populate the "Known benign patterns" register. Empty/placeholder rows
->    mean L1 cannot auto-close anything — every alert escalates to L2.
+>    mean L1 has no mechanical false positive to propose — every alert
+>    escalates to L2.
 >    Promote rows from L3-verified `false_positive` findings only
 >    (`agent/rules/triage.md` rule 5).
 > 3. The tenant ref is operator-curated and authoritative. If the tenant
@@ -88,6 +89,10 @@ Scopes:      okta.users.read, okta.logs.read, okta.policies.read,
 ```
 Base URL: https://<okta-org>.okta.com/api/v1
 ```
+
+Add the org host to the engagement with
+`vigil blue tenant-api add <okta-org>.okta.com`; host-exec admits https
+GET/HEAD (`curl -q` first) only to exact `tenant_api_hosts` entries.
 
 `api.okta.com` is NOT the right base — every API call goes through the
 org-specific subdomain. If you see `400 Bad Request — invalid host`,
@@ -193,15 +198,16 @@ above with `Notes: SMS factor enrolled` for follow-up.
 ## Known benign patterns (false-positive register)
 
 > **The L1 `alert-triage-specialist` reads this table to decide whether an
-> alert may be auto-closed without an L2 pull.** Schema is fixed — do not
+> alert may be proposed as a mechanical false positive for L3 review instead
+> of going to L2.** Schema is fixed — do not
 > rename columns; the consumers (`agent/skills/alert-triage/SKILL.md`
 > Mechanical-FP screen and the `alert-triage-specialist` agent prompt)
 > match on these exact field names.
 
 Column schema:
 
-| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | rationale |
-|---|---|---|---|---|---|---|
+| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | last_reviewed | rationale |
+|---|---|---|---|---|---|---|---|
 
 Conventions follow `_template-gws.md`. Highlights:
 
@@ -213,20 +219,22 @@ Conventions follow `_template-gws.md`. Highlights:
   `system.api_token.create`).
 - `time_pattern` — concrete schedule.
 - `source_signal` — System Log rule, ThreatInsight, or SIEM rule ID.
-- `mechanical` — `true` when L1 may auto-close.
+- `mechanical` — `true` when L1 may propose a false positive for L3 review
+  on an exact match; L1 never records the status (`agent/rules/triage.md` §5).
+- `last_reviewed` — UTC date (`YYYY-MM-DD`) the entry was last confirmed.
 - `rationale` — one sentence + citation of the L3 finding that promoted
   the entry.
 
 Example rows — **replace with real entries before use; remove or comment
 out the examples once real entries exist**:
 
-| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | rationale |
-|---|---|---|---|---|---|---|
-| `<documented-push-test>` | `<00u1adminxxxxxxxxxx>` | `user.authentication.auth_via_mfa` | `quarterly drill week 1 of Mar/Jun/Sep/Dec, business hours` | `okta-threatinsight / Suspicious MFA push / rule-id <rid>` | `true` | `Documented MFA fatigue drill; cross-check on-call calendar before auto-close; promoted from finding <slug>` |
-| `<factor-reset-helpdesk-pattern>` | `<00u1helpdesk-xxx>` | `user.mfa.factor.reset_all` | `business hours, weekdays only` | `okta-system-log / Admin factor reset / rule-id <rid>` | `false` | `Help-desk resets factors as part of normal onboarding/offboarding; L2 verifies ticket ID each time` |
-| `<api-token-baseline>` | `<00u1svc-siemxxxxx>` | `system.api_token.create` | `annually, last week of January` | `okta-system-log / API token created / rule-id <rid>` | `true` | `SIEM integration token rotation; service account pinned; annual schedule documented` |
-| `<traveling-user-pattern>` | `<00u1sales-vp-xxx>` | `user.session.start` (new geo) | `monthly EMEA → US round-trip week 1 of month` | `okta-threatinsight / New geo location / rule-id <rid>` | `false` | `Documented travel pattern; L2 verifies city pair each time, NEVER auto-close` |
-| `<ad-sync-lag-window>` | `<00u1ad-agent-xxxx>` | `user.lifecycle.update` | `business hours, weekdays, sync cadence` | `okta-system-log / Bulk user update / rule-id <rid>` | `true` | `On-prem AD → Okta sync; recurring lifecycle updates from AD agent identity; promoted from finding <slug>` |
+| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | last_reviewed | rationale |
+|---|---|---|---|---|---|---|---|
+| `<documented-push-test>` | `<00u1adminxxxxxxxxxx>` | `user.authentication.auth_via_mfa` | `quarterly drill week 1 of Mar/Jun/Sep/Dec, business hours` | `okta-threatinsight / Suspicious MFA push / rule-id <rid>` | `true` | `<YYYY-MM-DD>` | `Documented MFA fatigue drill; cross-check on-call calendar before proposing; promoted from finding <slug>` |
+| `<factor-reset-helpdesk-pattern>` | `<00u1helpdesk-xxx>` | `user.mfa.factor.reset_all` | `business hours, weekdays only` | `okta-system-log / Admin factor reset / rule-id <rid>` | `false` | `<YYYY-MM-DD>` | `Help-desk resets factors as part of normal onboarding/offboarding; L2 verifies ticket ID each time` |
+| `<api-token-baseline>` | `<00u1svc-siemxxxxx>` | `system.api_token.create` | `annually, last week of January` | `okta-system-log / API token created / rule-id <rid>` | `true` | `<YYYY-MM-DD>` | `SIEM integration token rotation; service account pinned; annual schedule documented` |
+| `<traveling-user-pattern>` | `<00u1sales-vp-xxx>` | `user.session.start` (new geo) | `monthly EMEA → US round-trip week 1 of month` | `okta-threatinsight / New geo location / rule-id <rid>` | `false` | `<YYYY-MM-DD>` | `Documented travel pattern; L2 verifies city pair each time` |
+| `<ad-sync-lag-window>` | `<00u1ad-agent-xxxx>` | `user.lifecycle.update` | `business hours, weekdays, sync cadence` | `okta-system-log / Bulk user update / rule-id <rid>` | `true` | `<YYYY-MM-DD>` | `On-prem AD → Okta sync; recurring lifecycle updates from AD agent identity; promoted from finding <slug>` |
 
 **Promotion rule** — only an L3 verifier who has confirmed
 `false_positive` with cited evidence may seed a new mechanical row. New
@@ -242,29 +250,29 @@ rationale. Record changes in the **Tenant change log reference** below.
 
 ```bash
 # System Log — events for a specific actor (paginated; follow next-link header)
-curl -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
+curl -q -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
   "https://<okta-org>.okta.com/api/v1/logs?since=<YYYY-MM-DDTHH:MM:SSZ>&filter=actor.id+eq+%22<00u1...>%22&limit=1000"
 
 # Factors enrolled by a user
-curl -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
+curl -q -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
   "https://<okta-org>.okta.com/api/v1/users/<00u1...>/factors"
 
 # All admin SSWS tokens (super admin only)
-curl -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
+curl -q -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
   "https://<okta-org>.okta.com/api/v1/api/tokens"
 
 # Sign-on / MFA enrollment policies
-curl -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
+curl -q -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
   "https://<okta-org>.okta.com/api/v1/policies?type=MFA_ENROLL"
-curl -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
+curl -q -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
   "https://<okta-org>.okta.com/api/v1/policies?type=OKTA_SIGN_ON"
 
 # Apps with active assignments to the actor
-curl -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
+curl -q -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
   "https://<okta-org>.okta.com/api/v1/apps?filter=user.id+eq+%22<00u1...>%22"
 
 # Active sessions for a user (use to gather evidence before kill)
-curl -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
+curl -q -s -H "Authorization: SSWS $OKTA_API_TOKEN" \
   "https://<okta-org>.okta.com/api/v1/users/<00u1...>/sessions"
 ```
 

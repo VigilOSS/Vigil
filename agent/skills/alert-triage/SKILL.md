@@ -66,8 +66,9 @@ pulls) are L2 verbs.
 - `vigil assess artifact search --kind alert_intake` — confirm the operator
   registered the raw alert intake artifact so the chain of custody survives audit.
 - `vigil assess log` — record the triage decision (dispatched or
-  false-positive proposed) in `activity_entries` with the actor/target/platform fields
-  pulled out so FTS can find them later.
+  false-positive proposed) in `activity_entries`. Put the actor, target and platform
+  in the title or result text: activity full-text search covers title, action,
+  result and body, not metadata.
 - `vigil assess agent handoff --agent-id <agent-id> --from-json <path>` — close the L1 dispatch
   with a handoff JSON that names the downstream skill, tenant refs
   consulted, mechanical-FP screen result, and confidence on the
@@ -94,10 +95,11 @@ fields yourself before the classification step. Do NOT modify
 `alert_metadata` in place — it is a read-only record of what the operator
 received.
 
-A copy of the raw alert text is written to
+The operator's `vigil blue alert record` wrote the raw alert text to
 `$ENGAGEMENT_DIR/ir/alerts/<external_id>.txt` (where `<external_id>` is the
-SIEM rule ID, alert UUID, or a short slug the operator assigned), and
-registered as an artifact in Step 7's closing sequence.
+SIEM rule ID, alert UUID, or a short slug the operator assigned) and registered
+it as the `alert_intake` artifact; the closing sequence confirms it exists and
+never re-registers it.
 
 ### Step 2 — Normalize the alert fields
 
@@ -139,11 +141,11 @@ The dispatch decision in Step 6 reads this tag. If the platform is `other`,
 the dispatch handoff is `blocked` with `next_steps` naming the platform the
 operator needs to add.
 
-**Severity classification** — recomputed from MITRE impact per
-`agent/rules/triage.md` rule 2's severity table, NOT from the SIEM's
-authored `severity_hint`. L1 rarely has reproduction evidence yet, so the
-recomputed severity is the **ceiling** the L2 investigator will refine.
-Record it with a rationale sentence in `details.severity_rationale`.
+**Severity classification** — the impact the alert claims, mapped through
+`agent/rules/triage.md` rule 2's severity table, NOT the SIEM's authored
+`severity_hint`. L1 has no proved impact yet, so say in
+`details.severity_rationale` that this is the claimed impact; L2 resets it to
+the proved impact in either direction, and L3 finalizes it.
 
 **MITRE techniques** — best-effort list of MITRE ATT&CK technique IDs the
 alert pattern suggests, preferring the sub-technique over the parent when
@@ -166,10 +168,9 @@ register entry already carries the rigor of a previous five-check pass.
 
 **A match counts only when ALL of these hold:**
 
-1. The register entry is tagged `mechanical: true`. Register entries
-   tagged `manual_review: true` (or any tag other than `mechanical`) escalate
-   to L2 even if the pattern matches — they exist precisely because a human
-   needs to confirm them each time.
+1. The register row's `mechanical` column is `true`. A `false` row escalates
+   to L2 even if the pattern matches — it exists precisely because a human
+   needs to confirm it each time.
 2. The actor in the alert matches an **explicit identity** named in the
    register (e.g., `vendor-sync@acme.example`). Wildcard identities
    (`*@acme.example`) in the register do NOT satisfy the match
@@ -183,10 +184,10 @@ register entry already carries the rigor of a previous five-check pass.
    schedule; "every Tuesday 02:00 UTC ± 5 minutes" IS. Mismatched-by-day,
    mismatched-by-hour-of-day, or mismatched-by-month-end-vs-mid-month all
    escalate.
-5. The alert's severity hint did not escalate since the register entry was
-   last updated. If the SIEM bumped the rule severity from `medium` to
-   `high` after the register entry landed, treat the register entry as
-   stale and escalate — the verifier needs to refresh it.
+5. The alert's severity hint did not escalate since the row's
+   `last_reviewed` date. If the SIEM bumped the rule severity from `medium`
+   to `high` after that date, treat the row as stale and escalate — the
+   verifier needs to refresh it.
 
 If all five hold, record a mechanical `false_positive` proposal for L3 review:
 
@@ -237,32 +238,31 @@ The blue-specific `details` keys this skill fills:
 Capture the returned finding slug for the handoff (Step 6) and the activity
 entry (Step 7).
 
-Confidence at L1 is almost always `low` — L1 has not pulled audit data,
-has not corroborated cross-source, and has not reproduced the alert. The
-exceptions are: (a) the alert payload itself contains corroboration (e.g., the
-SIEM bundled two independent rule fires), in which case `medium` is
-defensible; (b) the alert's actor or target is already named in a prior
-`confirmed` finding on this engagement, in which case `medium` is again
-defensible with a citation. `high` confidence at L1 is never correct —
-that label is the verifier's to grant.
+Confidence at L1 uses the scale in `agent/rules/triage.md` §9 and is almost
+always `low` — L1 has not pulled audit data, has not corroborated cross-source,
+and has not reproduced the alert. `medium` is defensible only when the payload
+itself carries an independent second signal: (a) the SIEM bundled two
+independent controls' fires, or (b) the alert's actor or target is already
+named in a prior `confirmed` finding on this engagement (cite the slug). `high`
+is never correct at L1.
 
 ### Step 6 — Pick the downstream skill
 
 Map the platform tag from Step 3 to a skill name:
 
-| Platform tag | Skill (status) |
-|--------------|----------------|
-| `gws` | `google-workspaces` (dispatchable; reference template: `_template-gws.md`) |
-| `m365` | `m365-signin-investigation` (dispatchable; requires tenant ref with conditional-access / sign-in policy snapshot) |
-| `aws` | `aws-cloudtrail-investigation` (dispatchable; requires tenant ref with account inventory + privileged-role list) |
-| `okta` | `okta-investigation` (dispatchable; requires tenant ref with policy / factor enrollment snapshot) |
-| `edr` | `edr-alert-triage` (dispatchable; requires tenant ref with EDR product fingerprint + known-quiet host register) |
-| `network` | `network-threat-hunt` (dispatchable; requires tenant ref with netflow source inventory + egress allowlist) |
-| phishing pattern observed in alert body | `phishing-triage` (dispatchable; requires tenant ref with mail-gateway product + DMARC/SPF/DKIM posture) |
-| `other` | no skill — dispatch is `blocked` |
+| Platform tag | Skill | Tenant-ref prerequisite |
+|--------------|-------|-------------------------|
+| `gws` | `google-workspaces` | reference template `_template-gws.md` |
+| `m365` | `m365-signin-investigation` | conditional-access / sign-in policy snapshot |
+| `aws` | `aws-cloudtrail-investigation` | account inventory + privileged-role list |
+| `okta` | `okta-investigation` | policy / factor enrollment snapshot |
+| `edr` | `edr-alert-triage` | EDR product fingerprint + known-quiet host register |
+| `network` | `network-threat-hunt` | netflow source inventory + egress allowlist |
+| phishing pattern observed in alert body | `phishing-triage` (pair with the tenant platform skill when sign-in or token evidence is needed) | mail-gateway product + DMARC/SPF/DKIM posture |
+| `other` | no skill — dispatch is `blocked` | — |
 
-All platform investigation skills are now built and dispatchable. The hard
-prerequisite for L2 is a populated tenant ref at
+Every skill above is dispatchable. The hard prerequisite for L2 is a populated
+tenant ref at
 `tenant-references/<customer>-<suffix>.md` — without it, the L2
 specialist has no policy / inventory / known-quiet baseline to read against
 and degrades to a blind pull. If the tenant ref is missing or stale, L1's
@@ -273,51 +273,13 @@ platform and its tenant ref, otherwise keep the L2 dispatch blocked.
 
 ### Step 7 — Closing sequence
 
-Run all four in order:
-
-1. **Confirm the raw alert intake artifact exists:**
-
-   ```bash
-   vigil assess artifact search --kind alert_intake --limit 10
-   ```
-
-   Raw alert recording is operator-owned and happens before L1 dispatch via
-   `vigil blue alert record --body-file <path>`. If no `alert_intake` artifact
-   exists, return a `blocked` handoff naming the missing intake record instead
-   of re-registering the raw alert yourself.
-
-2. **Record the triage activity entry:**
-
-   ```bash
-   vigil assess log \
-     <runtime-agent-id> \
-     "Triaged alert <alert_external_id> as <platform>/<severity>" \
-     "Read alert body; normalized fields; classified platform=<x> severity=<y> mitre=<list>; mechanical-FP screen: <hit|miss>" \
-     "Dispatched to <downstream-skill>" \
-     --actor-kind agent \
-     --metadata-file /tmp/alert-triage-metadata.json
-   ```
-
-   The JSON object passed through `--metadata-file` and stored in
-   `metadata_json` carries:
-
-   - `tier: L1`
-   - `alert_external_id: <id>`
-   - `platform: <tag>`
-   - `disposition: dispatched | false-positive-proposed`
-   - `mechanical_fp_checked: true | false`
-   - `confidence: low | medium | high`
-   - `mitre_techniques: [...]`
-
-3. **Emit the dispatch handoff JSON** (see Handoff Template below) and
-   record it:
-
-   ```bash
-   vigil assess agent handoff --agent-id <agent-id> --from-json /tmp/handoff-<agent-id>.json
-   ```
-
-4. **One-screen TSV summary** to stdout for the operator (see Output
-   Format below).
+The closing sequence is the role's `### Closing verbs` in
+`agent/agents/alert-triage-specialist.md`: confirm the operator's `alert_intake`
+artifact (block if it is missing; never re-register it), register the tenant-ref
+citation artifact when a mechanical-FP proposal fired, mark scratch, record the
+finding, record one `alert_triaged` activity entry, and emit the handoff (see
+Handoff Template below). After the handoff lands, print the one-screen TSV
+summary (see Output Format below).
 
 ## Mechanical-FP Bar — citation requirements
 
@@ -329,8 +291,7 @@ The register entry citation must include:
 
 - `tenant_ref_path` — full repo path
 - `tenant_ref_section` — exact section header
-- `pattern_id` — the register's per-entry slug (if the register has slugs;
-  otherwise the section header)
+- `pattern_id` — the register row's slug
 - `matched_fields` — actor/action_verb/time_pattern/source_signal that the
   alert produced and the register expected
 
@@ -421,7 +382,7 @@ durable backend record.
 ```
 alert_id        actor                       target                      severity  platform  mitre               downstream_skill        disposition
 ALERT-12345     joe@acme.example       joe@acme.example       high      gws       T1078.004,T1098.001 google-workspaces       dispatched
-ALERT-12346     vendor@acme.example    drive.googleapis.com        info      gws       T1078.004           alert-fp-verification   fp-proposed
+ALERT-12346     vendor@acme.example    drive.googleapis.com        info      gws       T1078.004           alert-fp-verification   false_positive_proposed
 ```
 
 Columns:
@@ -433,7 +394,7 @@ Columns:
 - `platform` — Step 3 platform tag
 - `mitre` — comma-separated MITRE technique IDs
 - `downstream_skill` — Step 6 skill name
-- `disposition` — `dispatched | false-positive-proposed | blocked`
+- `disposition` — `dispatched | false_positive_proposed | blocked`
 
 Do NOT echo the Runtime Identity banner above this TSV. The banner is
 already at the top of the dispatch prompt; re-emitting it wastes context.
@@ -443,10 +404,9 @@ already at the top of the dispatch prompt; re-emitting it wastes context.
 - **Severity inherited from SIEM hint.** Recompute every time. The SIEM's
   `severity_hint` is advisory only (`triage.md` rule 2). A SIEM marked
   `high` does not mean the L1 finding is `high`.
-- **Auto-close on a `manual_review: true` register entry.** Read the
-  register tag, not just the section header. Many "Known benign patterns"
-  sections mix mechanical and manual-review entries; the tag is the
-  discriminator.
+- **Proposing a false positive on a `mechanical: false` register row.** Read
+  the row's `mechanical` column, not just the section header. Registers mix
+  mechanical and manual-review rows; the column is the discriminator.
 - **Wildcard identity passed as mechanical match.** A register entry with
   `actor: "*@acme.example"` is NOT mechanical-eligible — it is a
   pattern the operator wrote for L2 to filter against, not for L1 to

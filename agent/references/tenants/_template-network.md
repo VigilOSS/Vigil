@@ -20,7 +20,8 @@ skill: network-threat-hunt
 >    cause the L1 `alert-triage-specialist` to halt with a `blocked`
 >    handoff.
 > 2. Populate the "Known benign patterns" register. Empty/placeholder rows
->    mean L1 cannot auto-close anything — every alert escalates to L2.
+>    mean L1 has no mechanical false positive to propose — every alert
+>    escalates to L2.
 >    Promote rows from L3-verified `false_positive` findings only
 >    (`agent/rules/triage.md` rule 5).
 > 3. The tenant ref is operator-curated and authoritative. If the tenant
@@ -72,11 +73,13 @@ Indexes / tables:
 Retention:       <hot 30d / warm 90d / cold 1y>
 ```
 
-REST entry points:
+REST entry points (GET only; add each host with
+`vigil blue tenant-api add <host>` — host-exec admits https GET/HEAD with
+`curl -q` first to exact `tenant_api_hosts` entries and refuses request bodies):
 
 ```
-Splunk:   curl -k -u <user>:<pass> https://<sh>:8089/services/search/jobs/...
-Elastic:  curl -H "Authorization: ApiKey $ES_API_KEY" https://<es>:9200/_search
+Splunk:   curl -q -k -u <user>:<pass> "https://<sh>:8089/services/search/jobs/export?output_mode=json&search=<url-encoded-spl>"
+Elastic:  curl -q -H "Authorization: ApiKey $ES_API_KEY" "https://<es>:9200/<index>/_search?q=<url-encoded-lucene>&size=1000"
 Sentinel: az monitor log-analytics query --workspace <ws-id> --analytics-query '<KQL>'
 ```
 
@@ -223,15 +226,16 @@ reuse, and an IP at 14:00 UTC may belong to a different user at
 ## Known benign patterns (false-positive register)
 
 > **The L1 `alert-triage-specialist` reads this table to decide whether an
-> alert may be auto-closed without an L2 pull.** Schema is fixed — do not
+> alert may be proposed as a mechanical false positive for L3 review instead
+> of going to L2.** Schema is fixed — do not
 > rename columns; the consumers (`agent/skills/alert-triage/SKILL.md`
 > Mechanical-FP screen and the `alert-triage-specialist` agent prompt)
 > match on these exact field names.
 
 Column schema:
 
-| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | rationale |
-|---|---|---|---|---|---|---|
+| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | last_reviewed | rationale |
+|---|---|---|---|---|---|---|---|
 
 Conventions follow `_template-gws.md`. Highlights:
 
@@ -244,20 +248,22 @@ Conventions follow `_template-gws.md`. Highlights:
 - `time_pattern` — concrete schedule.
 - `source_signal` — SIEM rule + ID, IDS signature + revision, RPZ
   feed name + rule.
-- `mechanical` — `true` when L1 may auto-close.
+- `mechanical` — `true` when L1 may propose a false positive for L3 review
+  on an exact match; L1 never records the status (`agent/rules/triage.md` §5).
+- `last_reviewed` — UTC date (`YYYY-MM-DD`) the entry was last confirmed.
 - `rationale` — one sentence + citation of the L3 finding that promoted
   the entry.
 
 Example rows — **replace with real entries before use; remove or comment
 out the examples once real entries exist**:
 
-| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | rationale |
-|---|---|---|---|---|---|---|
-| `<documented-outbound-jobs>` | `<10.0.5.42>` (build server) | `Outbound TLS to github.com:443` | `every 10 minutes (CI pull cadence)` | `pan-threat / Suspicious outbound / rule-id <rid>` | `true` | `CI build server polling GitHub; promoted from finding <slug>` |
-| `<internal-ja3-baseline>` | `<10.0.10.0/24>` (engineering subnet) | `JA3 hash <abc...> not seen before` | `any` | `zeek / JA3-anomaly / rule-id <rid>` | `false` | `Engineering machines run many TLS-stack tools (curl variants, language SDKs); L2 verifies destination, not auto-close` |
-| `<dns-high-entropy-allowlist>` | `<*.cloudfront.net, *.akamaihd.net, *.cdn.cloudflare.net>` | `High-entropy domain` | `any` | `dns-fw / DGA-like / rule-id <rid>` | `true` | `Known CDN naming patterns trigger DGA heuristic; promoted from finding <slug>` |
-| `<partner-vpn-egress>` | `<198.51.100.42>` (partner VPN concentrator) | `Outbound to suspicious geo` | `business hours, weekdays only` | `fw-threat / Suspicious geo / rule-id <rid>` | `true` | `Partner VPN tunnel; geo destination is the partner's HQ; promoted from finding <slug>` |
-| `<siem-query-baseline>` | `<siem-search-head IP>` | `Suspicious outbound API call` | `continuous (data export jobs)` | `proxy / API endpoint access / rule-id <rid>` | `false` | `SIEM data-export jobs hit external SaaS APIs; L2 verifies destination matches export config, not auto-close` |
+| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | last_reviewed | rationale |
+|---|---|---|---|---|---|---|---|
+| `<documented-outbound-jobs>` | `<10.0.5.42>` (build server) | `Outbound TLS to github.com:443` | `every 10 minutes (CI pull cadence)` | `pan-threat / Suspicious outbound / rule-id <rid>` | `true` | `<YYYY-MM-DD>` | `CI build server polling GitHub; promoted from finding <slug>` |
+| `<internal-ja3-baseline>` | `<10.0.10.0/24>` (engineering subnet) | `JA3 hash <abc...> not seen before` | `any` | `zeek / JA3-anomaly / rule-id <rid>` | `false` | `<YYYY-MM-DD>` | `Engineering machines run many TLS-stack tools (curl variants, language SDKs); L2 verifies destination each time` |
+| `<dns-high-entropy-allowlist>` | `<*.cloudfront.net, *.akamaihd.net, *.cdn.cloudflare.net>` | `High-entropy domain` | `any` | `dns-fw / DGA-like / rule-id <rid>` | `true` | `<YYYY-MM-DD>` | `Known CDN naming patterns trigger DGA heuristic; promoted from finding <slug>` |
+| `<partner-vpn-egress>` | `<198.51.100.42>` (partner VPN concentrator) | `Outbound to suspicious geo` | `business hours, weekdays only` | `fw-threat / Suspicious geo / rule-id <rid>` | `true` | `<YYYY-MM-DD>` | `Partner VPN tunnel; geo destination is the partner's HQ; promoted from finding <slug>` |
+| `<siem-query-baseline>` | `<siem-search-head IP>` | `Suspicious outbound API call` | `continuous (data export jobs)` | `proxy / API endpoint access / rule-id <rid>` | `false` | `<YYYY-MM-DD>` | `SIEM data-export jobs hit external SaaS APIs; L2 verifies destination matches export config each time` |
 
 **Promotion rule** — only an L3 verifier who has confirmed
 `false_positive` with cited evidence may seed a new mechanical row. New
@@ -271,10 +277,10 @@ rationale. Record changes in the **Tenant change log reference** below.
 > Placeholders only — replace before running. UTC timestamps; look-back is
 > 30 days from earliest plausible trigger (`agent/rules/triage.md` rule 6).
 
-### Splunk (firewall traffic for a host, 30-day window)
+### Splunk (firewall traffic for a host over the look-back window)
 
 ```spl
-index=fw earliest=-30d@d latest=now src=<ip>
+index=fw earliest=<window_start> latest=<window_end> src=<ip>
 | stats count by dest_ip, dest_port, app
 | sort -count
 ```
@@ -283,7 +289,7 @@ index=fw earliest=-30d@d latest=now src=<ip>
 
 ```kql
 CommonSecurityLog
-| where TimeGenerated > ago(30d)
+| where TimeGenerated between (datetime(<window_start>) .. datetime(<window_end>))
 | where SourceIP == "<ip>"
 | summarize count() by DestinationIP, DestinationPort, ApplicationProtocol
 | order by count_ desc

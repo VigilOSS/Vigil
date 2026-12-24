@@ -35,7 +35,7 @@ agent must separate the three layers cleanly:
 |---|---|---|
 | **Fact** | `2030-01-02T03:04:05Z delivery from IP 198.51.100.42, subject "Re: Invoice status", destination payments@example.invalid` | Evidence files, timelines, raw citations |
 | **Attribution** | "The attacker sent this email" — supported by: IP matches the persistent attacker node across the synthetic incident window, IP is not in the user's baseline, action occurred during an active attacker session window | Evidence files with explicit reasoning |
-| **Interpretation** | "The attacker was attempting payment manipulation" — supported by: subject is a reply into a financial thread, content unknown without body inspection, classification is SUSPICIOUS until body/recipient confirmation | Report sections, clearly marked as inference |
+| **Interpretation** | "The attacker was attempting payment manipulation" — supported by: subject is a reply into a financial thread, content unknown without body inspection, confidence stays `low` until body/recipient confirmation | Report sections, clearly marked as inference |
 
 Keep these layers separate. "The attacker sent a fraudulent payment email" packs
 a fact, an attribution, and an interpretation into one sentence — and the interpretation
@@ -144,14 +144,10 @@ stolen session" rather than "attacker-composed fraud email."
 
 ## 9. Confidence labels are mandatory on attribution claims
 
-Every attribution claim in evidence files and reports must carry a confidence tag:
-
-| Label | Meaning | When to use |
-|---|---|---|
-| **CONFIRMED** | Multi-signal attribution verified; legitimate-actor hypothesis excluded | IP outside baseline + corroborating anomaly + user confirmed not them |
-| **HIGH CONFIDENCE** | Strong signals but one gate incomplete | IP outside baseline + corroborating anomaly, user not yet asked |
-| **SUSPICIOUS** | Single signal or ambiguous corroboration | Unfamiliar IP but no corroborating anomaly yet, or timing is suggestive but not conclusive |
-| **UNCLASSIFIED** | Insufficient evidence to attribute | IP is null, event lacks context, or the actor could plausibly be legitimate |
+Every attribution claim in evidence files and reports carries a confidence tag from the
+one blue scale, `high | medium | low`, defined against the three gates in §1 by
+`agent/rules/triage.md` §9. The same evidence earns the same label on the claim and on
+the finding's `details.confidence`.
 
 An agent that writes "the attacker did X" without a confidence label has skipped the
 attribution protocol. Rework the claim.
@@ -216,15 +212,12 @@ Raw audit JSON and CSV live in `ir/reports/` and are never edited. Evidence file
 An evidence file that contains conclusions without reproducible extraction commands is
 a liability, not an asset.
 
-## 14. Look-back window starts at 30 days minimum
+## 14. Look-back window
 
-User-reported compromise dates are lower bounds. Initial access routinely precedes
-visible symptoms by 7–30 days. Set the initial audit pull window to T-30d from the
-reported date; extend if anomalous events cluster near the boundary.
-
-A short look-back window is how initial-access events get missed entirely. The
-downstream cost — reconstructing the attack chain without the entry point — is far
-higher than the cost of pulling 30 days of audit data upfront.
+`agent/rules/triage.md` §6 owns the look-back: T-30d from the earliest plausible
+trigger, extended to T-60d when anomalous events cluster near the edge. A short
+look-back is how the initial-access event gets missed and the attack chain gets
+reconstructed without its entry point.
 
 ## 15. Platform-specific event routing is treacherous
 

@@ -1,6 +1,6 @@
 ---
 name: phishing-triage
-description: L2 email-content forensics. Header chain, sender authentication state, URL+attachment detonation, BEC pattern detection. Use after L1 dispatches a phishing-class alert.
+description: L2 email-content forensics. Header chain, sender authentication state, URL and attachment analysis from existing reports, BEC pattern detection. Use after L1 dispatches a phishing-class alert.
 origin: Vigil
 ---
 
@@ -13,8 +13,8 @@ Microsoft 365 / Exchange Online; the Google Workspace analog lives in
 shape, MITRE mapping, and disposition vocabulary; only the platform CLIs
 differ.
 
-L2 pulls audit data, parses raw `.eml`, detonates URLs, hashes
-attachments, and writes a `disposition_recommendation`. L2 does NOT
+L2 pulls audit data, parses raw `.eml`, reads existing URL and file
+reports, hashes attachments, and writes a `disposition_recommendation`. L2 does NOT
 write the final disposition (L3 `alert-fp-verification`) and does NOT
 propose containment (L4 `incident-containment`). L2's deliverable is a
 registered evidence trail and a handoff JSON shaped for the verifier.
@@ -64,7 +64,7 @@ Load before the first command runs. Do not restate linked content.
 
 | Task | Tool | Why |
 |------|------|-----|
-| Pull raw `.eml` from M365 mailbox | `curl` against Graph `users/{id}/messages/{id}/$value` | Graph returns the exact RFC 822 bytes the recipient received; preserves chain of custody. Authenticate via Azure AD app with `Mail.ReadBasic.All` (read) or `Mail.Read` if body access is required. |
+| Pull raw `.eml` from M365 mailbox | `curl -q` GET against Graph `users/{id}/messages/{id}/$value` | Graph returns the exact RFC 822 bytes the recipient received; preserves chain of custody. Authenticate via Azure AD app with `Mail.ReadBasic.All` (read) or `Mail.Read` if body access is required. |
 | Pull raw `.eml` from GWS mailbox | `gam user <u> show message <gmail-internal-id> format raw` | GAM with DWD; mirror the pattern in `google-workspaces/SKILL.md` §3. |
 | Parse RFC 5322 headers (Received chain, Auth-Results, Reply-To, From) | `eml-parser` (pypi) via `vigil assess host-exec --tool python3` | Pure-Python parser; deterministic JSON output; handles multipart MIME, attachments, header folding. |
 | Office attachment triage (macros, OLE, embedded URLs) | `oletools` (`oleid`, `olevba`, `oledump.py`) via host-exec | Standard malicious-document toolkit; surfaces VBA macros, AutoExec triggers, suspicious URL fragments. |
@@ -73,7 +73,7 @@ Load before the first command runs. Do not restate linked content.
 | Lookalike-domain check (homoglyph, IDN, character swap) | `dnstwist <domain>` via host-exec | Generates and resolves permutations of a target domain; flags the ones that resolve and serve mail (`--mxcheck`). |
 | Existing URL scans | `curl -q` GET `https://urlscan.io/api/v1/search/?q=...` and `https://urlscan.io/api/v1/result/{uuid}/` via host-exec | Reads scans urlscan already holds: response chain, DOM, verdicts. **Submitting a scan (`POST /api/v1/scan/`) is refused** — it makes urlscan fetch the attacker URL; see `ioc-enrichment/SKILL.md` "Gate rules". |
 | File / URL / domain reputation | `curl -q` GET against VirusTotal v3 (`/files/{sha256}`, `/urls/{id}`, `/domains/{d}`) via host-exec | Existing reports only; URL submission and rescans are refused. Auth via `-H @"$VT_HEADER_FILE"`. URL IDs are base64url of the URL (see `ioc-enrichment/SKILL.md` §3). |
-| M365 Defender Advanced Hunting (delivery, click-through, post-delivery rules) | `curl` POST `https://api.security.microsoft.com/api/advancedhunting/run` with KQL body | Tables: `EmailEvents`, `EmailUrlInfo`, `EmailAttachmentInfo`, `EmailPostDeliveryEvents`, `UrlClickEvents`. Auth via Azure AD app with `ThreatHunting.Read.All`. |
+| M365 Defender Advanced Hunting (delivery, click-through, post-delivery rules) | `Start-MgSecurityHuntingQuery -Query <kql>` (Microsoft.Graph.Security) via host-exec `--tool pwsh` | Tables: `EmailEvents`, `EmailUrlInfo`, `EmailAttachmentInfo`, `EmailPostDeliveryEvents`, `UrlClickEvents`. Auth via Azure AD app with `ThreatHunting.Read.All`. |
 | GWS Gmail mailflow pivot | `gam`, `gcloud` Reports API (`gmail`, `rules`) | Cross-link `agent/skills/google-workspaces/SKILL.md` §3 (content search) and §Gmail content for full message access via DWD. |
 | Offline JSON / header analysis | `jq`, `python3 -c '...'` | Read-only, no host-exec needed; manipulate already-pulled artifacts. |
 | Intel record + linkage | `vigil assess intel record`, `vigil assess finding link --intel <id>` | Records each IOC (sender domain, sender IP, lookalike domain, URL, attachment hash) and links it to the finding. |
@@ -106,15 +106,21 @@ headers, not the attacker's; the verifier rejects findings backed only
 by screenshots.
 
 **Action (M365).** Pull the raw `.eml` from Graph using the recipient's
-mailbox ID and the message ID from the alert:
+mailbox ID and the message ID from the alert. Host-exec admits an https
+GET/HEAD (`curl -q` first, query string in the URL) to an exact
+`scope.json` `tenant_api_hosts` entry; `graph.microsoft.com` is an m365
+default `vigil blue engage` writes, and the operator adds others with
+`vigil blue tenant-api add <host>`.
 
 ```bash
 TENANT=<tenant-slug>
 USER_ID=<recipient-upn-or-objectid>
 MSG_ID=<message-graph-id-from-alert>
-TOKEN=$(curl -s -X POST "https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token" \
-  -d "client_id=$AAD_CLIENT_ID&client_secret=$AAD_CLIENT_SECRET&grant_type=client_credentials&scope=https://graph.microsoft.com/.default" \
-  | jq -r '.access_token')
+TOKEN=$(vigil assess host-exec --tool az \
+  --intent "Graph token for phish triage on <finding-slug>" \
+  --technique IR-EVIDENCE --phase investigate --scope-host "$TENANT" \
+  -- az account get-access-token --resource-type ms-graph \
+     --query accessToken -o tsv)
 
 vigil assess host-exec \
   --tool curl \
@@ -123,11 +129,9 @@ vigil assess host-exec \
   --phase investigate \
   --scope-host "$TENANT" \
   --target-host graph.microsoft.com \
-  -- curl -s -H "Authorization: Bearer $TOKEN" \
+  -- curl -q -s -H "Authorization: Bearer $TOKEN" \
     -o "$ENGAGEMENT_DIR/ir/evidence/email-${MSG_ID:0:12}.eml" \
     "https://graph.microsoft.com/v1.0/users/$USER_ID/messages/$MSG_ID/\$value"
-
-/usr/bin/shasum -a 256 "$ENGAGEMENT_DIR/ir/evidence/email-${MSG_ID:0:12}.eml"
 ```
 
 **Action (GWS).** GAM with DWD + `gmail.readonly`:
@@ -167,8 +171,8 @@ and rendered verbatim.
 **Evidence collected.**
 
 - The raw `.eml` at `$ENGAGEMENT_DIR/ir/evidence/email-<short>.eml`
-- SHA-256 in `$ENGAGEMENT_DIR/ir/evidence/SHA256SUMS.txt`
-- A registered artifact ID pointing at the file
+- A registered artifact ID pointing at the file (`artifact register`
+  computes and stores its SHA-256)
 - The Graph or GAM command in the activity log
 
 **Common false positives.**
@@ -231,16 +235,15 @@ via `mx.google.com`.
 **Common false positives.**
 
 - Mailing-list rewriting (`lists.example.com`, IETF, GitHub
-  notifications). DMARC fails by design; tag
-  `mailflow_rule_matched: list-rewrite` per the tenant ref and
-  downgrade.
+  notifications). DMARC fails by design; cite the
+  tenant ref's `mailflow-rule-matched` register row and downgrade.
 - ARC-sealed forwarded mail — read `ARC-Authentication-Results`
   alongside the current `Authentication-Results`; the originating hop
   may have passed.
 - M365 SafeLinks rewriting wraps URLs in
   `https://*.safelinks.protection.outlook.com/?url=...`. Decode the
-  `url=` param to recover the attacker link before submitting to
-  urlscan.
+  `url=` param to recover the attacker link before searching existing
+  urlscan and VirusTotal reports.
 
 ### Step 3 — SPF/DKIM/DMARC verification
 
@@ -304,7 +307,7 @@ dkim_consistent, dmarc_consistent}, notes}`. Register as
   only. Message may have been delivered legitimately by a
   misconfigured forwarder.
 
-### Step 4 — URL + attachment detonation
+### Step 4 — URL and attachment analysis (existing reports only)
 
 **Purpose.** Identify the payload — URL clicked or attachment opened.
 The most disposition-driving step: a malicious payload moves the
@@ -342,8 +345,9 @@ attachment analysis below.
 **Action (attachments).** Re-run `eml_parser` with
 `include_attachment_data=True`, iterate over `parsed['attachment']`,
 base64-decode each `raw` field, write to
-`$ENGAGEMENT_DIR/ir/evidence/attachments-<short>/<filename>`, then
-`shasum -a 256` everything into a SHA256SUMS.txt sibling.
+`$ENGAGEMENT_DIR/ir/evidence/attachments-<short>/<filename>`, and register
+each file; the SHA-256 `artifact register` stores is the hash for the
+reputation lookups below.
 
 For each Office attachment, run `python3 -m oletools.oleid <f>` and
 `python3 -m oletools.olevba --decode <f>` under host-exec
@@ -352,7 +356,7 @@ For each Office attachment, run `python3 -m oletools.oleid <f>` and
 VirusTotal:
 
 ```bash
-HASH=<sha256-from-SHA256SUMS>
+HASH=<sha256-of-the-registered-attachment>
 vigil assess host-exec --tool curl \
   --intent "VT file reputation for <finding-slug>" \
   --technique IOC-ENRICH --phase investigate \
@@ -371,7 +375,7 @@ that skill records `intel_*` rows and returns intel IDs for
 
 - `email-<short>.urls.decoded.txt` — extracted, SafeLinks-decoded URLs
 - `urlscan-<uuid>.json` — an existing urlscan scan of the URL, when one exists
-- `attachments-<short>/*` — each attachment + SHA-256
+- `attachments-<short>/*` — each attachment, registered (SHA-256 on the artifact row)
 - `vt-file-<hash>.json`, `vt-url-<id>.json`, `vt-domain-<d>.json` — VT
   reputation responses, one per IOC
 - Intel IDs from `intel record` (per IOC, recorded via ioc-enrichment)
@@ -473,29 +477,29 @@ vs. 200 recipients with 30 clicks and 4 post-delivery inbox rules
 are materially different incidents.
 
 **Action (M365 Defender Advanced Hunting).** Query `EmailEvents` for the
-sender + subject combination across the tenant in a wide window:
+sender + subject combination across the tenant in a wide window.
+Host-exec refuses the Advanced Hunting `run` POST to
+`api.security.microsoft.com`, so the query runs through the Graph PowerShell
+hunting cmdlet (`ThreatHunting.Read.All`):
 
 ```bash
-DEFENDER_TOKEN=$(curl -s -X POST "https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token" \
-  -d "client_id=$AAD_CLIENT_ID&client_secret=$AAD_CLIENT_SECRET&grant_type=client_credentials&scope=https://api.security.microsoft.com/.default" \
-  | jq -r '.access_token')
-
-KQL='EmailEvents
+export KQL='EmailEvents
 | where Timestamp between (datetime(2026-05-05T00:00:00Z) .. datetime(2026-05-19T23:59:59Z))
 | where SenderFromAddress =~ "no-reply@invoice-vendor.example"
   or Subject =~ "Invoice 2034 - Payment overdue"
 | project Timestamp, NetworkMessageId, RecipientEmailAddress, DeliveryAction, DeliveryLocation, ThreatTypes, DetectionMethods'
 
-vigil assess host-exec --tool curl \
+vigil assess host-exec --tool pwsh \
   --intent "Defender EmailEvents pivot for <finding-slug>" \
   --technique IR-EVIDENCE --phase investigate \
-  --scope-host "$TENANT" --target-host api.security.microsoft.com \
-  -- curl -s -X POST -H "Authorization: Bearer $DEFENDER_TOKEN" \
-       -H "Content-Type: application/json" \
-       -d "$(jq -n --arg q "$KQL" '{Query:$q}')" \
-       "https://api.security.microsoft.com/api/advancedhunting/run" \
+  --scope-host "$TENANT" --target-host <recipient-upn> \
+  -- pwsh -NoProfile -Command \
+     'Connect-MgGraph -NoWelcome; Start-MgSecurityHuntingQuery -Query $env:KQL | ConvertTo-Json -Depth 10' \
   > "$ENGAGEMENT_DIR/ir/evidence/defender-emailevents-${MSG_ID:0:12}.json"
 ```
+
+When the Graph PowerShell session is unavailable, record the delivery pivot
+as a `coverage_gaps` entry.
 
 Pivot on `EmailUrlInfo` joined left-outer to `UrlClickEvents` on
 `Url` to capture click-through per `NetworkMessageId` — project
@@ -559,23 +563,24 @@ sub-technique applies.
 
 ## Known-benign Register Additions
 
-When this skill confirms a recurring benign pattern, seed the tenant
-ref's known-benign register with:
+When this skill confirms a recurring benign pattern, propose a row for the
+tenant ref's Known-benign register in its fixed schema (`pattern_id | actor |
+action_verb | time_pattern | source_signal | mechanical | last_reviewed |
+rationale`). Phishing rows usually start their `pattern_id` with one of:
 
-- `sender_domain_allowlist` — vendor domains that consistently
-  DMARC-fail due to mailing-list rewriting or DKIM rotation. Include
-  rotation cadence + the verifier pass that promoted the entry.
-- `mailflow_rule_matched` — internal transport rules known to fire
-  noisily (legal-hold copy-on-send, DLP fingerprint mismatch).
-- `sender_authentication_state` — explicit (spf=fail, dkim=pass,
-  dmarc=fail) verdict triples for documented cases.
-- `quarantine_release_pattern` — known FP-release SOPs (helpdesk
+- `sender-domain-allowlist` — a vendor domain that consistently DMARC-fails
+  from mailing-list rewriting or DKIM rotation; `rationale` names the
+  rotation cadence and the verifier pass that promoted it.
+- `mailflow-rule-matched` — an internal transport rule known to fire noisily
+  (legal-hold copy-on-send, DLP fingerprint mismatch).
+- `sender-authentication-state` — a documented (spf, dkim, dmarc) verdict
+  triple for a named sender.
+- `quarantine-release-pattern` — a documented FP-release SOP (helpdesk
   releases marketing; M&A counterparty allowlist release).
 
-`alert-triage` consumes these entries in its mechanical-FP screen
-(`alert-triage/SKILL.md` §Mechanical-FP Bar). Entries must be tagged
-`mechanical: true` to be auto-close eligible; otherwise the next fire
-escalates here for human-confirmed FP.
+`alert-triage` reads these rows in its mechanical-FP screen. A
+`mechanical: true` row lets L1 propose a false positive for L3 review on an
+exact match; a `mechanical: false` row escalates the next fire here.
 
 ## Disposition Heuristics
 
@@ -589,7 +594,7 @@ based on the six steps; the verifier confirms or overturns.
 | DMARC fail + adversarial URL but `DeliveryAction == "Blocked"` / `Quarantine` (Step 6) | `downgraded` | Threat real, blast radius zero; IOCs still record to intel |
 | Sender on tenant allowlist + no malicious URL (Step 4 clean) + no payload + Step 5 BEC checklist all-negative | `false_positive` | Tenant-ref-documented benign pattern with multi-step corroboration |
 | Reply-To divergent + homoglyph match in dnstwist + wire/invoice keywords + no payload | `disputed` | Pure BEC pattern; requires out-of-band caller verification — not an automatic verdict |
-| Mailing-list rewriting (Step 2 FP) + tenant-ref `sender_domain_allowlist` hit | `false_positive` | Documented benign DMARC-fail pattern |
+| Mailing-list rewriting (Step 2 FP) + tenant-ref `sender-domain-allowlist` register row | `false_positive` | Documented benign DMARC-fail pattern |
 | Step 1 evidence missing (only screenshot, not raw `.eml`) | (do not dispose; return `blocked`) | Chain of custody cannot be established; the verifier rejects on intake |
 | Step 3 verdict misalignment (header says pass, live DNS says fail — or vice versa) | `disputed` | Possible header replay or sender-side DNS compromise; needs verifier judgment |
 
@@ -598,45 +603,14 @@ on the finding; the verifier reads it but is not bound by it.
 
 ## Activity Log Convention
 
-Every L2 pass writes one activity row per methodology step plus one
-closing handoff row. The closing row is the durable record the
-verifier and report-writer consume; per-step rows are the audit
-trail. Closing-row signature uses `vigil assess log`:
-
-```bash
-vigil assess log \
-  <runtime-agent-id> \
-  "phishing-triage-handoff for <finding-slug>" \
-  handoff \
-  "Disposition recommendation=<value>; sender_auth=<spf/dkim/dmarc>; payload=<url|attachment|none>; bec_indicators=<list>; blast_radius=<delivery_count>" \
-  --actor-kind agent
-```
-
-`metadata_json` on the closing row carries:
-
-```json
-{
-  "tier": "L2",
-  "alert_external_id": "...",
-  "platform": "m365|gws",
-  "skill_loaded": "phishing-triage",
-  "disposition": "confirmed|false_positive|downgraded|disputed|pending_runtime_proof",
-  "confidence": "high|medium|low",
-  "mitre_techniques": ["T1566.002"],
-  "sender_auth_state": {"spf":"fail","dkim":"pass","dmarc":"fail"},
-  "bec_indicators": ["reply_to_divergent","homoglyph"],
-  "delivery_count": 12,
-  "click_count": 0,
-  "post_delivery_rule_count": 0,
-  "attachment_count": 1,
-  "url_count": 3
-}
-```
-
-Per-step rows use the same verb with step-specific titles
-(`phishing-triage-step-1-preserve`,
-`phishing-triage-step-3-dns-verify`, …) so FTS can narrow on a
-specific step during the verifier's reproduction pass.
+The dispatch writes one closing `vigil assess log` row (Closing Sequence
+step 3); the investigator role's closing verbs own its exact shape.
+`vigil assess host-exec` records every pull, so
+`vigil assess command-run list --route host_exec` is the step-by-step
+record. Row metadata is filterable after
+`vigil assess fetch 'activity-entries' --paginate`, not full-text searchable;
+the disposition recommendation, sender-auth state and blast radius belong in
+the finding's `details` and the handoff.
 
 ## Output Contract
 
@@ -647,7 +621,7 @@ The specialist returns this JSON from the dispatch:
   "agent_id": "<runtime-agent-id>",
   "agent_role": "investigator",
   "phase": "investigate",
-  "summary": "<what the header chain, sender-authentication state, URL/attachment detonation and BEC checks establish, and what the recommendation rests on>",
+  "summary": "<what the header chain, sender-authentication state, existing URL/attachment reports and BEC checks establish, and what the recommendation rests on>",
   "confidence": "high|medium|low",
   "handoff_status": "ready",
   "finding_slugs": ["..."],
@@ -687,7 +661,7 @@ Run these four steps in order before returning the handoff JSON:
    `vigil assess artifact register <path> --kind <ir_evidence|ioc_dump>
    --finding <slug> --agent-id <runtime-agent-id>`.
    Durables: raw `.eml`, parsed JSON, headers JSON, DNS-verify JSON,
-   urlscan JSON + screenshot, attachments + SHA256SUMS, oletools /
+   urlscan JSON + screenshot, attachments, oletools /
    pdfid outputs, VT responses, BEC-check JSON, dnstwist JSON,
    Defender hunting JSONs.
 
@@ -697,23 +671,18 @@ Run these four steps in order before returning the handoff JSON:
    timelines, paste-buffer screenshots are not chain-of-custody and
    must not appear in `evidence_refs`.
 
-3. **Write the activity-log handoff row** with `vigil assess log`
-   (positional args: `<agent-id> <title> <action> <result>`). The
-   verb is `log` — the `log` + `entry` compound does NOT exist; see
-   `src/vigil_cli/blue.py:15`. Signature:
+3. **Write the closing activity row** with `vigil assess log`
+   (positional args: `<agent-id> <title> <action> <result>`):
 
    ```bash
    vigil assess log \
      <runtime-agent-id> \
-     "phishing-triage-handoff for <finding-slug>" \
-     handoff \
-     "<one-line disposition + key signals + blast radius>" \
+     "investigation pass completed" \
+     investigation_pass_completed \
+     "<one-line disposition recommendation + key signals + blast radius>" \
      --actor-kind agent \
-     --metadata-inline '{"finding_slug":"<finding-slug>","disposition":"<recommended-disposition>"}'
+     --metadata-inline '{"tier":"L2","finding_slug":"<finding-slug>","platform":"m365|gws","confidence":"<low|medium|high>"}'
    ```
-
-   Use `--metadata-file <path>` instead when the metadata is already in a
-   JSON object file.
 
 4. **Link IOCs to the finding** for the intel rows that
    `ioc-enrichment` created during Step 4:

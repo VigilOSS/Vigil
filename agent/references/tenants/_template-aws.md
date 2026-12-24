@@ -20,7 +20,8 @@ skill: aws-cloudtrail-investigation
 >    cause the L1 `alert-triage-specialist` to halt with a `blocked`
 >    handoff.
 > 2. Populate the "Known benign patterns" register. Empty/placeholder rows
->    mean L1 cannot auto-close anything — every alert escalates to L2.
+>    mean L1 has no mechanical false positive to propose — every alert
+>    escalates to L2.
 >    Promote rows from L3-verified `false_positive` findings only
 >    (`agent/rules/triage.md` rule 5).
 > 3. The tenant ref is operator-curated and authoritative. If the tenant
@@ -219,15 +220,16 @@ specific alert*. Document them in the IR report posture section.
 ## Known benign patterns (false-positive register)
 
 > **The L1 `alert-triage-specialist` reads this table to decide whether an
-> alert may be auto-closed without an L2 pull.** Schema is fixed — do not
+> alert may be proposed as a mechanical false positive for L3 review instead
+> of going to L2.** Schema is fixed — do not
 > rename columns; the consumers (`agent/skills/alert-triage/SKILL.md`
 > Mechanical-FP screen and the `alert-triage-specialist` agent prompt)
 > match on these exact field names.
 
 Column schema:
 
-| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | rationale |
-|---|---|---|---|---|---|---|
+| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | last_reviewed | rationale |
+|---|---|---|---|---|---|---|---|
 
 Conventions follow `_template-gws.md`. Highlights:
 
@@ -239,20 +241,22 @@ Conventions follow `_template-gws.md`. Highlights:
 - `time_pattern` — concrete schedule.
 - `source_signal` — GuardDuty finding type, Security Hub finding type,
   or custom SIEM rule identity.
-- `mechanical` — `true` when L1 may auto-close.
+- `mechanical` — `true` when L1 may propose a false positive for L3 review
+  on an exact match; L1 never records the status (`agent/rules/triage.md` §5).
+- `last_reviewed` — UTC date (`YYYY-MM-DD`) the entry was last confirmed.
 - `rationale` — one sentence + citation of the L3 finding that promoted
   the entry.
 
 Example rows — **replace with real entries before use; remove or comment
 out the examples once real entries exist**:
 
-| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | rationale |
-|---|---|---|---|---|---|---|
-| `<expected-role-assumers>` | `<arn:aws:sts::123456789015:assumed-role/CI/github-actions>` | `AssumeRole` | `weekdays 14:00-22:00 UTC, deploy cadence` | `guardduty / Recon:IAMUser/AnomalousBehavior / rule-id <rid>` | `true` | `CI deploy role; promoted from finding <slug> after L3 verified benign` |
-| `<cloudformation-stack-roles>` | `<arn:aws:iam::123456789015:role/cloudformation-execution>` | `CreateRole` | `business hours during change windows` | `guardduty / IAMUser/ConsoleLogin / rule-id <rid>` | `false` | `CFN execution role creates other roles; L2 must verify stack name + template each time` |
-| `<ecs-task-role-baseline>` | `<arn:aws:iam::123456789015:role/ecs-task-payments>` | `AssumeRole` | `continuous, container lifecycle` | `cloudtrail-siem / Anomalous AssumeRole / rule-id <rid>` | `true` | `ECS task role baseline; appears thousands of times per day during normal operation` |
-| `<imdsv1-legacy-hosts>` | `<arn:aws:iam::123456789015:role/legacy-app-ec2>` | `GetInstanceMetadata` (v1) | `any` | `guardduty / UnauthorizedAccess:EC2/MetadataDNSRebind / rule-id <rid>` | `false` | `Known IMDSv1 legacy hosts pending migration; L2 verifies instance-id is on the allowlist, not auto-close` |
-| `<external-account-trusted>` | `<arn:aws:iam::987654321098:role/partner-data-feed>` | `AssumeRole` | `daily 06:00 UTC ± 30 min` | `cloudtrail-siem / Cross-account access / rule-id <rid>` | `true` | `Documented partner cross-account role (acct 987654321098); trust policy pinned; promoted from finding <slug>` |
+| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | last_reviewed | rationale |
+|---|---|---|---|---|---|---|---|
+| `<expected-role-assumers>` | `<arn:aws:sts::123456789015:assumed-role/CI/github-actions>` | `AssumeRole` | `weekdays 14:00-22:00 UTC, deploy cadence` | `guardduty / Recon:IAMUser/AnomalousBehavior / rule-id <rid>` | `true` | `<YYYY-MM-DD>` | `CI deploy role; promoted from finding <slug> after L3 verified benign` |
+| `<cloudformation-stack-roles>` | `<arn:aws:iam::123456789015:role/cloudformation-execution>` | `CreateRole` | `business hours during change windows` | `guardduty / IAMUser/ConsoleLogin / rule-id <rid>` | `false` | `<YYYY-MM-DD>` | `CFN execution role creates other roles; L2 must verify stack name + template each time` |
+| `<ecs-task-role-baseline>` | `<arn:aws:iam::123456789015:role/ecs-task-payments>` | `AssumeRole` | `continuous, container lifecycle` | `cloudtrail-siem / Anomalous AssumeRole / rule-id <rid>` | `true` | `<YYYY-MM-DD>` | `ECS task role baseline; appears thousands of times per day during normal operation` |
+| `<imdsv1-legacy-hosts>` | `<arn:aws:iam::123456789015:role/legacy-app-ec2>` | `GetInstanceMetadata` (v1) | `any` | `guardduty / UnauthorizedAccess:EC2/MetadataDNSRebind / rule-id <rid>` | `false` | `<YYYY-MM-DD>` | `Known IMDSv1 legacy hosts pending migration; L2 verifies instance-id is on the allowlist each time` |
+| `<external-account-trusted>` | `<arn:aws:iam::987654321098:role/partner-data-feed>` | `AssumeRole` | `daily 06:00 UTC ± 30 min` | `cloudtrail-siem / Cross-account access / rule-id <rid>` | `true` | `<YYYY-MM-DD>` | `Documented partner cross-account role (acct 987654321098); trust policy pinned; promoted from finding <slug>` |
 
 **Promotion rule** — only an L3 verifier who has confirmed
 `false_positive` with cited evidence may seed a new mechanical row. New

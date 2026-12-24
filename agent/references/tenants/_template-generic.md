@@ -62,9 +62,23 @@ tokens, secrets, or raw credential material into this file.
 
 ## Known Benign Patterns
 
-| Pattern id | Condition | Evidence | Last reviewed |
-|---|---|---|---|
-| `<pattern-id>` | `<specific condition>` | `<artifact / ticket / owner>` | `<YYYY-MM-DD>` |
+The L1 `alert-triage-specialist` reads this table to decide whether an alert
+may be proposed as a mechanical false positive for L3 review instead of going
+to L2. Schema is fixed — do not rename columns.
+
+| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | last_reviewed | rationale |
+|---|---|---|---|---|---|---|---|
+| `<pattern-id>` | `<explicit identity>` | `<platform-native event name>` | `<concrete schedule>` | `<alert rule identity>` | `false` | `<YYYY-MM-DD>` | `<why benign; artifact / ticket / owner; promoting finding slug>` |
+
+- `pattern_id` — short kebab-case slug, unique within this file.
+- `actor` — explicit identity; wildcards are not mechanical-eligible.
+- `action_verb` — the platform's native event name, matched exactly.
+- `time_pattern` — concrete schedule; "approximately business hours" is not one.
+- `mechanical` — `true` when L1 may propose a false positive for L3 review
+  on an exact match; L1 never records the status (`agent/rules/triage.md` §5).
+- `last_reviewed` — UTC date (`YYYY-MM-DD`) the entry was last confirmed.
+
+Promote rows from L3-verified `false_positive` findings only.
 
 ---
 

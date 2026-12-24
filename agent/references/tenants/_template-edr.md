@@ -20,7 +20,8 @@ skill: edr-alert-triage
 >    cause the L1 `alert-triage-specialist` to halt with a `blocked`
 >    handoff.
 > 2. Populate the "Known benign patterns" register. Empty/placeholder rows
->    mean L1 cannot auto-close anything — every alert escalates to L2.
+>    mean L1 has no mechanical false positive to propose — every alert
+>    escalates to L2.
 >    Promote rows from L3-verified `false_positive` findings only
 >    (`agent/rules/triage.md` rule 5).
 > 3. The tenant ref is operator-curated and authoritative. If the tenant
@@ -91,7 +92,7 @@ Mark `N/A` for any vendor not deployed.
 
 ```
 On-host CLI:    mdatp                                        (macOS / Linux endpoints)
-Cloud CLI:      Microsoft Graph PowerShell SDK, Defender XDR Advanced Hunting via REST
+Cloud CLI:      Microsoft Graph PowerShell SDK (Advanced Hunting via Start-MgSecurityHuntingQuery; host-exec refuses the REST run POST)
 Auth:           OAuth2 bearer, app registration <ir-graph-app-name> (see m365 tenant ref)
 Required scope: ThreatHunting.Read.All, DeviceManagementManagedDevices.Read.All
 ```
@@ -211,15 +212,16 @@ investigations cross-reference sessions to change-management tickets.
 ## Known benign patterns (false-positive register)
 
 > **The L1 `alert-triage-specialist` reads this table to decide whether an
-> alert may be auto-closed without an L2 pull.** Schema is fixed — do not
+> alert may be proposed as a mechanical false positive for L3 review instead
+> of going to L2.** Schema is fixed — do not
 > rename columns; the consumers (`agent/skills/alert-triage/SKILL.md`
 > Mechanical-FP screen and the `alert-triage-specialist` agent prompt)
 > match on these exact field names.
 
 Column schema:
 
-| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | rationale |
-|---|---|---|---|---|---|---|
+| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | last_reviewed | rationale |
+|---|---|---|---|---|---|---|---|
 
 Conventions follow `_template-gws.md`. Highlights:
 
@@ -233,20 +235,22 @@ Conventions follow `_template-gws.md`. Highlights:
 - `time_pattern` — concrete schedule.
 - `source_signal` — Defender XDR alert title + ID, Falcon detection
   pattern, S1 detection rule ID.
-- `mechanical` — `true` when L1 may auto-close.
+- `mechanical` — `true` when L1 may propose a false positive for L3 review
+  on an exact match; L1 never records the status (`agent/rules/triage.md` §5).
+- `last_reviewed` — UTC date (`YYYY-MM-DD`) the entry was last confirmed.
 - `rationale` — one sentence + citation of the L3 finding that promoted
   the entry.
 
 Example rows — **replace with real entries before use; remove or comment
 out the examples once real entries exist**:
 
-| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | rationale |
-|---|---|---|---|---|---|---|
-| `<documented-admin-lolbin>` | `<DeviceId:0123abc...>` (jump host) | `Suspicious PowerShell parent chain` | `weekdays 14:00-22:00 UTC, IT patching window` | `mde / Suspicious PowerShell parent / rule-id <rid>` | `true` | `Documented IT patching jump host; promoted from finding <slug>` |
-| `<dev-tool-path-allowlist>` | `<aid:falcon-host-xyz>` (engineering laptops) | `Suspicious script interpreter` | `any (developer workstations)` | `falcon / Suspicious interpreter / pattern-id <pid>` | `false` | `Dev tools (python, node, ts-node) trip this; L2 verifies host is in engineering group, NEVER auto-close` |
-| `<vendor-av-quarantine-pattern>` | `<agentUuid:...>` (file servers) | `File quarantined` | `nightly 02:00-04:00 UTC scheduled scan` | `s1 / Static AI / rule-id <rid>` | `true` | `Scheduled scan quarantines stale signatures on file servers; promoted from finding <slug>` |
-| `<pua-dev-machines>` | `<DeviceId:eng-laptop-...>` | `PUA detected` | `any (engineering laptops)` | `mde / PUA detection / rule-id <rid>` | `false` | `Engineers install pentest / red-team tooling on dev laptops; L2 verifies tool vs target host` |
-| `<vendor-telemetry-baseline>` | `<aid:datadog-agent-host>` | `Persistent service installation` | `change window 1st Sat of month` | `falcon / Service installation / pattern-id <pid>` | `true` | `Datadog agent updates create new services on patch days; promoted from finding <slug>` |
+| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | last_reviewed | rationale |
+|---|---|---|---|---|---|---|---|
+| `<documented-admin-lolbin>` | `<DeviceId:0123abc...>` (jump host) | `Suspicious PowerShell parent chain` | `weekdays 14:00-22:00 UTC, IT patching window` | `mde / Suspicious PowerShell parent / rule-id <rid>` | `true` | `<YYYY-MM-DD>` | `Documented IT patching jump host; promoted from finding <slug>` |
+| `<dev-tool-path-allowlist>` | `<aid:falcon-host-xyz>` (engineering laptops) | `Suspicious script interpreter` | `any (developer workstations)` | `falcon / Suspicious interpreter / pattern-id <pid>` | `false` | `<YYYY-MM-DD>` | `Dev tools (python, node, ts-node) trip this; L2 verifies host is in engineering group each time` |
+| `<vendor-av-quarantine-pattern>` | `<agentUuid:...>` (file servers) | `File quarantined` | `nightly 02:00-04:00 UTC scheduled scan` | `s1 / Static AI / rule-id <rid>` | `true` | `<YYYY-MM-DD>` | `Scheduled scan quarantines stale signatures on file servers; promoted from finding <slug>` |
+| `<pua-dev-machines>` | `<DeviceId:eng-laptop-...>` | `PUA detected` | `any (engineering laptops)` | `mde / PUA detection / rule-id <rid>` | `false` | `<YYYY-MM-DD>` | `Engineers install pentest / red-team tooling on dev laptops; L2 verifies tool vs target host` |
+| `<vendor-telemetry-baseline>` | `<aid:datadog-agent-host>` | `Persistent service installation` | `change window 1st Sat of month` | `falcon / Service installation / pattern-id <pid>` | `true` | `<YYYY-MM-DD>` | `Datadog agent updates create new services on patch days; promoted from finding <slug>` |
 
 **Promotion rule** — only an L3 verifier who has confirmed
 `false_positive` with cited evidence may seed a new mechanical row. New
@@ -263,10 +267,10 @@ rationale. Record changes in the **Tenant change log reference** below.
 ### MDE — Defender XDR Advanced Hunting
 
 ```kql
-// Process tree for a device over 30 days
+// Process tree for a device over the look-back window
 DeviceProcessEvents
 | where DeviceId == "<DeviceId>"
-| where Timestamp > ago(30d)
+| where Timestamp between (datetime(<window_start>) .. datetime(<window_end>))
 | project Timestamp, ProcessId, FileName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine, AccountUpn, AccountDomain
 | order by Timestamp desc
 ```
@@ -291,17 +295,21 @@ d = Detects(client_id=..., client_secret=...).get_detect_summaries(ids=["<detect
 
 ### SentinelOne — REST
 
+Add the console host with `vigil blue tenant-api add <region>.sentinelone.net`;
+host-exec admits https GET/HEAD (`curl -q` first) only to exact
+`tenant_api_hosts` entries.
+
 ```bash
 # Deep Visibility event query (queryId from a saved hunt or fresh /init query)
-curl -s -H "Authorization: ApiToken $S1_API_TOKEN" \
+curl -q -s -H "Authorization: ApiToken $S1_API_TOKEN" \
   "https://<region>.sentinelone.net/web/api/v2.1/dv/events?queryId=<queryId>&limit=1000"
 
 # Threats / detections for an agent
-curl -s -H "Authorization: ApiToken $S1_API_TOKEN" \
+curl -q -s -H "Authorization: ApiToken $S1_API_TOKEN" \
   "https://<region>.sentinelone.net/web/api/v2.1/threats?agentIds=<agentUuid>&limit=200"
 
 # Agent metadata + last-seen
-curl -s -H "Authorization: ApiToken $S1_API_TOKEN" \
+curl -q -s -H "Authorization: ApiToken $S1_API_TOKEN" \
   "https://<region>.sentinelone.net/web/api/v2.1/agents?ids=<agentUuid>"
 ```
 

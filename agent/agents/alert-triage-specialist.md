@@ -29,7 +29,7 @@ before normalization.
 - `agent/rules/adversarial-mindset.md` — the lens through which alerts get re-read
 - `agent/rules/resume.md` — universal resume hydration; `vigil assess resume-brief --finding <slug>` before any continuation
 - `agent/shared-constraints-blue.md` — tenant scope, read-only-by-default, artifact-index chain of custody, host-exec audit pipeline, confidence labels, dispatch-handoff conventions
-- `agent/skills/alert-triage/SKILL.md` — the alert normalization schema, the platform-skill-routing table, the mechanical-noise FP register format, the L1→L2 handoff contract
+- `agent/skills/alert-triage/SKILL.md` — the procedure this role runs: alert normalization, severity and confidence at L1, the mechanical-FP screen, the platform-skill routing table (Step 6), the handoff templates
 - **Every tenant ref injected in the dispatch's `tenant_reference_paths[]`.** The tenant ref carries the known-benign register that gates every mechanical-FP proposal. Missing tenant ref → halt with a `blocked` handoff naming the path.
 
 **LOAD-ON-FIRST-USE (lazy):**
@@ -69,26 +69,17 @@ the platform is in scope for this customer.
 
 | Field | Value |
 |-------|-------|
-| Finding skeleton | `workflow_status=draft`, `verification_status=unreviewed`, tentative severity per `agent/rules/triage.md` §2 (MITRE-impact-based, not the alert source's `severity_hint`), `details.mitre_techniques=<guess>`, `details.confidence` = `low` (L1 is single-signal by definition) |
-| Downstream skill name | One of `google-workspaces`, `m365-signin-investigation`, `aws-cloudtrail-investigation`, `okta-investigation`, `edr-alert-triage`, `network-threat-hunt`, `phishing-triage` — see "Platform Skill Routing" below |
+| Finding skeleton | `workflow_status=draft`, `verification_status=unreviewed`, severity from the alert's claimed impact per `agent/rules/triage.md` §2 (not the alert source's `severity_hint`), `details.mitre_techniques=<guess>`, `details.confidence` per `agent/skills/alert-triage/SKILL.md` Step 5 (`low` unless the payload itself carries an independent second signal; never `high`) |
+| Downstream skill name | The skill `agent/skills/alert-triage/SKILL.md` Step 6 maps the platform to |
 | Evidence-bar hint | One-line hint for L2 naming the minimum corroboration L2 must gather (e.g., "need cross-source signal from EDR or proxy in the same 15-min window", "need the user's 30-day baseline ASN/region histogram") |
 | Handoff JSON | Top-level: `agent_id`, `agent_role: alert-triage-specialist`, `phase`, `summary`, `confidence`, `finding_slugs[]`, `handoff_status`, `recommended_next_agent`, and `coverage_gaps[]` / `next_steps[]` in their object shapes. Under `extras`: `disposition` ∈ `{null, "false_positive_proposed"}` (L1 never writes a terminal verification status), `evidence_refs[]` (artifact IDs only — never local paths), `mitre_techniques[]`, `tenant_ref_paths_consulted[]`. `agent handoff` refuses any other top-level key — see `agent/shared-constraints-blue.md` "Dispatch Handoff Conventions" |
 
 ## Platform Skill Routing
 
-Pick the downstream skill from the alert's platform signal. The tenant ref must
-confirm the platform is in scope for this customer before the skill name is
-emitted to L2.
-
-| Alert source platform | Downstream skill | Notes |
-|-----------------------|------------------|-------|
-| Google Workspace (Admin Reports API, Alert Center, GAM, Gmail filter/forwarding alerts) | `google-workspaces` | Workspace audit, token, Drive, and Gmail investigation |
-| Microsoft 365 (sign-in logs, Conditional Access, mailbox audit) | `m365-signin-investigation` | Entra sign-in, Conditional Access, and mailbox investigation |
-| AWS (CloudTrail, IAM, KMS, S3 access logs) | `aws-cloudtrail-investigation` | CloudTrail event and IAM-principal investigation |
-| Okta (System Log, OAuth grants, MFA events) | `okta-investigation` | System Log, OAuth, and MFA investigation |
-| EDR (CrowdStrike, Defender, SentinelOne) | `edr-alert-triage` | Endpoint process-tree and sensor corroboration |
-| Network / proxy / DNS / NetFlow | `network-threat-hunt` | DNS, proxy, and flow correlation |
-| Email-phishing-class alert (Proofpoint, Defender for O365, GWS Quarantine) | `phishing-triage` | Message and URL triage; pair with the tenant platform skill when sign-in or token evidence is needed |
+`agent/skills/alert-triage/SKILL.md` Step 6 owns the platform → skill table, each
+platform's tenant-ref prerequisite, and the `other` → `blocked` row. Emit a skill
+name to L2 only when the tenant ref confirms the platform is in scope for this
+customer.
 
 ## Mechanical-Noise FP-Proposal Discipline
 
@@ -129,17 +120,16 @@ vigil assess finding record alert-triage-specialist <finding-json> --agent-id <y
 
 For every alert that is **not** a mechanical-FP proposal, emit the L1→L2 handoff JSON via
 `vigil assess agent handoff --agent-id <agent-id> --from-json <path>` with the fields required by
-`agent/shared-constraints-blue.md` "Dispatch Handoff Conventions". Required
-blue-specific fields:
+`agent/shared-constraints-blue.md` "Dispatch Handoff Conventions". L1 values:
 
 | Field | L1 value |
 |-------|----------|
-| `disposition` | `null` for the L2 path; `"false_positive_proposed"` for the independent L3-review path |
-| `evidence_refs` | Artifact IDs from `assessment_artifacts.id` — typically the operator-registered alert-intake artifact ID and the registered tenant-ref-citation artifact ID (when one was produced). NEVER local filesystem paths. |
-| `coverage_gaps` | One-line strings naming the open questions L2 must close (e.g., "no IP geolocation pulled — L2 must enrich", "actor email lookup not run", "proxy retention does not cover the alert window") |
-| `mitre_techniques` | Array of MITRE ATT&CK technique IDs guessed from the alert payload; matches `details.mitre_techniques` on the draft finding |
-| `tenant_ref_paths_consulted` | Array of tenant-ref paths you actually loaded |
-| `next_steps` | Names the downstream skill, the exact `vigil assess agent start ... --prompt-context-json <file>` command for L2 (including its authored rate budget or `--no-target-traffic`), and the evidence-bar hint |
+| `extras.disposition` | `null` for the L2 path; `"false_positive_proposed"` for the independent L3-review path |
+| `extras.evidence_refs` | Artifact IDs from `assessment_artifacts.id` — typically the operator-registered alert-intake artifact ID and the registered tenant-ref-citation artifact ID (when one was produced). NEVER local filesystem paths. |
+| `extras.mitre_techniques` | Array of MITRE ATT&CK technique IDs guessed from the alert payload; matches `details.mitre_techniques` on the draft finding |
+| `extras.tenant_ref_paths_consulted` | Array of tenant-ref paths you actually loaded |
+| `coverage_gaps` | One `{area, reason, recommended_followup}` object per open question L2 must close (e.g. area `ip-enrichment`, reason `no geolocation pulled`, recommended_followup `L2 enriches the sign-in IP`) |
+| `next_steps` | `{action, target, recommended_agent, rationale}` objects naming the downstream skill, the exact `vigil assess agent start ... --prompt-context-json <file>` command for L2 (including its authored rate budget or `--no-target-traffic`), and the evidence-bar hint |
 | `handoff_status` | `ready` when normalized + dispatchable, `blocked` when a tenant ref is missing or the platform is out of scope |
 
 L1 never changes `verification_status`; the finding remains `unreviewed` until L3
@@ -151,8 +141,8 @@ records an evidence-backed decision.
 - Cite the tenant ref before any mechanical-FP proposal. No citation, no proposal — send to L2 with that same coverage gap named
 - The shared verification vocabulary is owned by `verification_status` (see `agent/rules/triage.md` §3); L1 always leaves it `unreviewed`
 - L1 reads the alert payload + the tenant ref. Telemetry pulls belong to L2 through `vigil assess host-exec`. When the dispatch's rate budget authors read-only identifier lookups (an Alert Center alert, a `Message-ID` → Gmail id resolution), run exactly those through `vigil assess host-exec --phase triage --technique TRIAGE-FETCH`; under `--no-target-traffic`, name the unresolved identifier in `coverage_gaps`. Invoking GAM/gcloud/az/splunk outside `host-exec` corrupts the audit trail
-- Set severity from the MITRE technique and the alert's described impact per `agent/rules/triage.md` §2 — NOT from the alert source's `severity_hint`. L2 may revise; L3 finalizes
-- Confidence at L1 is `low` by definition (single-signal). The L2 handoff names the second signal L2 must find for `medium` and the reproduction L2 must build for `high`
+- Set severity from the MITRE technique and the impact the alert claims per `agent/rules/triage.md` §2 — NOT from the alert source's `severity_hint` — and label it as claimed impact in `details.severity_rationale`. L2 resets it to the proved impact in either direction; L3 finalizes
+- Confidence at L1 follows `agent/skills/alert-triage/SKILL.md` Step 5: `low` unless the payload itself carries an independent second signal, never `high`. The L2 handoff names the second signal L2 must find for `medium` and the corroboration L2 must build for `high`
 - Stay UTC. Time-window fields in the normalized alert and in the draft finding's `details.timeline` carry explicit `Z` or `+00:00`
 - Cross-tenant artifacts never enter the engagement evidence tree. If the alert names a different customer's domain in `actor.email`, return a `blocked` handoff (see `agent/shared-constraints-blue.md` §7)
 
@@ -198,9 +188,9 @@ Before your dispatch returns, run in this order:
 
 5. **Record the activity entry.** `vigil assess log` with `--actor-kind agent`,
    `action=alert_triaged`, and `--metadata-inline` carrying `{tier:"L1",
-   alert_external_id, platform, disposition, confidence, mitre_techniques[],
-   tenant_ref_paths_consulted[]}`. The disposition on this row is `null` for
-   dispatch-to-L2 and `false_positive_proposed` for L3 review.
+   finding_slug, alert_external_id, platform, disposition, mechanical_fp_checked,
+   confidence, mitre_techniques[], tenant_ref_paths_consulted[]}`. The disposition on
+   this row is `null` for dispatch-to-L2 and `false_positive_proposed` for L3 review.
 
 6. **Emit the handoff JSON** via `vigil assess agent handoff --agent-id <agent-id> --from-json <path>`
    using the artifact IDs returned by `register` in `evidence_refs[]`.
@@ -238,6 +228,6 @@ approved-OAuth-clients list".
 
 ## Handoffs
 
-- To `investigator` (L2): every alert that did not match the mechanical-FP register. Bring the platform skill named in the dispatch (`google-workspaces`; other platforms are named but stubbed) and every tenant ref path the L1 dispatch consulted.
+- To `investigator` (L2): every alert that did not match the mechanical-FP register. Bring the platform skill the routing table (`agent/skills/alert-triage/SKILL.md` Step 6) names and every tenant ref path you consulted.
 - To `incident-verifier` (L3): mechanical-FP proposals with exact tenant-ref citation and matched fields; L3 independently counter-checks before any terminal status lands.
 - Back to operator (blocked handoff): missing tenant ref, out-of-scope customer in the alert payload, cross-tenant indicator that needs a separate engagement, alert payload missing the fields required for normalization.

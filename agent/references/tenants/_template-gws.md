@@ -21,7 +21,8 @@ skill: google-workspaces
 >    cause the L1 `alert-triage-specialist` to halt with a `blocked`
 >    handoff.
 > 2. Populate the "Known benign patterns" register. Empty/placeholder rows
->    mean L1 cannot auto-close anything — every alert escalates to L2.
+>    mean L1 has no mechanical false positive to propose — every alert
+>    escalates to L2.
 >    Promote rows from L3-verified `false_positive` findings only
 >    (`agent/rules/triage.md` rule 5).
 > 3. The tenant ref is operator-curated and authoritative. If the tenant
@@ -227,15 +228,16 @@ but should not drive an alert's disposition by themselves.
 ## Known benign patterns (false-positive register)
 
 > **The L1 `alert-triage-specialist` reads this table to decide whether an
-> alert may be auto-closed without an L2 pull.** Schema is fixed — do not
+> alert may be proposed as a mechanical false positive for L3 review instead
+> of going to L2.** Schema is fixed — do not
 > rename columns; the consumers (`agent/skills/alert-triage/SKILL.md`
 > Mechanical-FP screen and the `alert-triage-specialist` agent prompt)
 > match on these exact field names.
 
 Column schema:
 
-| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | rationale |
-|---|---|---|---|---|---|---|
+| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | last_reviewed | rationale |
+|---|---|---|---|---|---|---|---|
 
 Conventions:
 
@@ -250,14 +252,16 @@ Conventions:
   do not match — be exact.
 - `time_pattern` — concrete schedule (e.g.
   `every Tuesday 02:00 UTC ± 5 minutes`). "Approximately during business
-  hours" is NOT a documented schedule and disqualifies the row from
-  mechanical auto-close.
+  hours" is NOT a documented schedule and disqualifies the row from a
+  mechanical proposal.
 - `source_signal` — SIEM/alert-center rule identity (e.g.
   `gws-alert-center / Suspicious sign-in / rule-id 0001`).
-- `mechanical` — `true` when L1 may auto-close on a match (all five
-  alert-triage screen conditions still apply); `false` when the entry
-  explains a recurring legitimate signal that L2 still has to review
+- `mechanical` — `true` when L1 may propose a false positive for L3 review
+  on an exact match (all five alert-triage screen conditions still apply; L1
+  never records the status, `agent/rules/triage.md` §5); `false` when the
+  entry explains a recurring legitimate signal that L2 still has to review
   manually each time.
+- `last_reviewed` — UTC date (`YYYY-MM-DD`) the entry was last confirmed.
 - `rationale` — one sentence explaining why this pattern is benign and
   citing the original L3-verified finding (slug or engagement key) if the
   pattern was promoted from a prior finding.
@@ -265,13 +269,13 @@ Conventions:
 Example rows — **replace with real entries before use; remove or comment
 out the examples once real entries exist**:
 
-| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | rationale |
-|---|---|---|---|---|---|---|
-| `<vendor-sync-nightly>` | `<vendor-sync@tenant-domain>` | `oauth_token_refresh` | `nightly 02:00 UTC ± 10 min` | `gws-alert-center / OAuth token refresh / rule-id <rid>` | `true` | `<vendor> integration; promoted from finding <slug> after L3 verified benign` |
-| `<admin-impersonation-test>` | `<super-admin-1@tenant-domain>` | `user_impersonation` | `quarterly drill week 1 of Mar/Jun/Sep/Dec, business hours` | `gws-alert-center / Admin impersonation / rule-id <rid>` | `true` | `Documented IR drill schedule; cross-check on-call calendar before auto-close` |
-| `<personal-gmail-coresp>` | `<wildcard — see note>` | `external_email_received` | `any` | `gws-gmail / Potential employee spoofing / rule-id <rid>` | `false` | `Employees use personal Gmail for legitimate side correspondence; L2 must verify identity match each time, NEVER auto-close` |
-| `<calendar-share-external>` | `<sales-team-shared-cal@tenant-domain>` | `calendar_share_external` | `business hours, weekdays only` | `gws-alert-center / External calendar share / rule-id <rid>` | `true` | `Sales team shares booking calendar externally as a documented business process` |
-| `<break-glass-quarterly-test>` | `<breakglass@tenant-domain>` | `super_admin_signin` | `quarterly drill, see change log` | `gws-alert-center / Privileged signin / rule-id <rid>` | `false` | `Break-glass tests must be cross-checked against the change-log entry; never auto-close without the ticket id` |
+| pattern_id | actor | action_verb | time_pattern | source_signal | mechanical | last_reviewed | rationale |
+|---|---|---|---|---|---|---|---|
+| `<vendor-sync-nightly>` | `<vendor-sync@tenant-domain>` | `oauth_token_refresh` | `nightly 02:00 UTC ± 10 min` | `gws-alert-center / OAuth token refresh / rule-id <rid>` | `true` | `<YYYY-MM-DD>` | `<vendor> integration; promoted from finding <slug> after L3 verified benign` |
+| `<admin-impersonation-test>` | `<super-admin-1@tenant-domain>` | `user_impersonation` | `quarterly drill week 1 of Mar/Jun/Sep/Dec, business hours` | `gws-alert-center / Admin impersonation / rule-id <rid>` | `true` | `<YYYY-MM-DD>` | `Documented IR drill schedule; cross-check on-call calendar before proposing` |
+| `<personal-gmail-coresp>` | `<wildcard — see note>` | `external_email_received` | `any` | `gws-gmail / Potential employee spoofing / rule-id <rid>` | `false` | `<YYYY-MM-DD>` | `Employees use personal Gmail for legitimate side correspondence; L2 verifies identity match each time` |
+| `<calendar-share-external>` | `<sales-team-shared-cal@tenant-domain>` | `calendar_share_external` | `business hours, weekdays only` | `gws-alert-center / External calendar share / rule-id <rid>` | `true` | `<YYYY-MM-DD>` | `Sales team shares booking calendar externally as a documented business process` |
+| `<break-glass-quarterly-test>` | `<breakglass@tenant-domain>` | `super_admin_signin` | `quarterly drill, see change log` | `gws-alert-center / Privileged signin / rule-id <rid>` | `false` | `<YYYY-MM-DD>` | `Break-glass tests must be cross-checked against the change-log entry; L2 confirms the ticket id each time` |
 
 **Promotion rule** — only an L3 verifier who has confirmed `false_positive`
 with cited evidence may seed a new mechanical row. New `mechanical: false`
@@ -295,13 +299,12 @@ $GAM print alerts > "$ENGAGEMENT_DIR/ir/reports/alerts_all.csv"
 $GAM info alert <alertId>
 $GAM create alertfeedback <alertId> notuseful      # only after L3 disposition
 
-# Sign-in activity (30-day window via Admin Reports REST; ADC needs the quota project header)
+# Sign-in activity via Admin Reports REST (ADC needs the quota project header).
+# https GET to a tenant_api_hosts entry: curl -q first, query string in the URL.
 TOKEN=$(gcloud auth application-default print-access-token)
-curl -s -G -H "Authorization: Bearer $TOKEN" \
+curl -q -s -H "Authorization: Bearer $TOKEN" \
   -H "x-goog-user-project: <quota-project-id>" \
-  --data-urlencode "startTime=$(date -u -v-30d '+%Y-%m-%dT%H:%M:%SZ')" \
-  --data-urlencode "maxResults=200" \
-  "https://admin.googleapis.com/admin/reports/v1/activity/users/<user@tenant-domain>/applications/login" \
+  "https://admin.googleapis.com/admin/reports/v1/activity/users/<user@tenant-domain>/applications/login?startTime=<trigger-minus-30d>&endTime=<window-end>&maxResults=200" \
   | python3 -m json.tool
 # applications/gmail requires startTime AND endTime no more than 30 days apart; chunk longer look-backs.
 

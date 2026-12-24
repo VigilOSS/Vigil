@@ -48,12 +48,12 @@ pcap captures — all read-only. No firewall commit, DNS zone edit, or
 proxy policy change. Containment actions go through
 `incident-containment` with explicit operator approval.
 
-**Chain of custody.** Raw pulls land under `$ENGAGEMENT_DIR/ir/net/`
-with predictable names (`<feed>_<src_ip>_<window>.json|csv|pcap`); SHA-
-256 every file (`/usr/bin/shasum -a 256 ir/net/* > ir/net/SHA256SUMS.txt`).
-Derived analysis (beacon list, JA3 matrix, DNS scores) lands under
-`ir/evidence/network/` with the source-file path and exact query
-embedded.
+**Chain of custody.** Raw pulls land under
+`$ENGAGEMENT_DIR/ir/reports/<feed>_<src_ip>_<window>.<json|csv|pcap>` and
+derived analysis (beacon list, JA3 matrix, DNS scores) under
+`$ENGAGEMENT_DIR/ir/evidence/<topic>.<md|tsv|csv>` with the source-file path
+and exact query embedded (`agent/shared-constraints-blue.md` §3).
+`vigil assess artifact register` computes and stores each file's SHA-256.
 
 **UTC throughout.** Firewall, SIEM, Zeek `ts`, and pcap timestamps are
 UTC. Convert to user-local only in narrative for human readers.
@@ -89,25 +89,30 @@ IOCs do not enter this engagement's evidence tree.
   scoring) as `--kind ir_evidence`.
 - `vigil assess artifact mark-scratch` — transient notes under
   `notes/scratch/`.
-- `vigil assess log` — activity row with `--metadata-inline` carrying
-  network fields (see Activity Log Convention).
+- `vigil assess log` — the one closing activity row (see Activity Log
+  Convention).
 - `vigil assess agent handoff --agent-id <agent-id> --from-json <path>` — close dispatch.
 
 ### SIEMs
 
+Tenant REST calls run through host-exec as a `curl -q` https GET/HEAD (query
+string in the URL) to an exact `scope.json` `tenant_api_hosts` entry.
+`vigil blue engage` writes `api.loganalytics.io` for network; the operator adds
+each SIEM, firewall and proxy host with `vigil blue tenant-api add <host>`.
+
 | Platform | Access |
 |---|---|
-| Splunk | `services/search/jobs/export?output_mode=json&search=<spl>` via `curl` (Bearer from `splunk login`), or `splunk` CLI locally. Use `search/jobs` (POST) + `results` for long-running, `export` for streaming. |
-| Elastic / ECS | `curl` `<es>/_search` with Lucene or KQL (`logs-*`, `network-*`). ECS fields: `source.ip`, `destination.ip`, `network.transport`, `tls.client.ja3`, `dns.question.name`. Auth via API key or basic. |
-| Microsoft Sentinel | KQL via Log Analytics REST `api.loganalytics.io/v1/workspaces/<id>/query`. Tables: `CommonSecurityLog`, `DnsEvents`, `SecurityEvent`, `OfficeActivity`, `AzureDiagnostics`. Bearer via `az account get-access-token --resource=https://api.loganalytics.io`. |
+| Splunk | `curl -q` GET `services/search/jobs/export?output_mode=json&search=<url-encoded-spl>` (Bearer from `splunk login`), or the `splunk search` CLI on the operator host. Host-exec refuses the `search/jobs` POST; a long-running search goes through the `splunk` CLI. |
+| Elastic / ECS | `curl -q` GET `<es>/<index>/_search?q=<url-encoded-lucene>&size=<n>` (`logs-*`, `network-*`); a `_search` with a query body is refused, so a query the `q=` form cannot express is a `coverage_gaps` entry. ECS fields: `source.ip`, `destination.ip`, `network.transport`, `tls.client.ja3`, `dns.question.name`. Auth via API key or basic. |
+| Microsoft Sentinel | KQL via `az monitor log-analytics query --workspace <id> --analytics-query '<kql>'`, or a `curl -q` GET to `api.loganalytics.io/v1/workspaces/<id>/query?query=<url-encoded-kql>`. Tables: `CommonSecurityLog`, `DnsEvents`, `SecurityEvent`, `OfficeActivity`, `AzureDiagnostics`. Prefer the `az` form: minting the REST bearer with `az account get-access-token --resource=https://api.loganalytics.io` puts a URL in argv, which host-exec refuses for `az`. |
 
 ### Firewalls / proxies
 
 | Vendor | Access |
 |---|---|
 | Palo Alto PAN-OS | `pan-python` library (`pan.xapi`, real OSS pkg, `pip install pan-python`), or REST `/api?type=op&cmd=<show log traffic ...>`. API key via `/api?type=keygen`. |
-| FortiGate | REST `/api/v2/monitor/log/...` or FortiAnalyzer REST `/jsonrpc`. Vendor CLI is sparse — prefer REST. |
-| Zscaler | NSS feed (syslog forwarder) or REST `nss-feeds`. Verify per-tenant whether the SaaS API is wired up; in many tenants only NSS is. Use `curl` against REST. |
+| FortiGate | REST GET `/api/v2/monitor/log/...`. FortiAnalyzer `/jsonrpc` is a POST that host-exec refuses; read FortiAnalyzer data through the SIEM or record a `coverage_gaps` entry. |
+| Zscaler | NSS feed (syslog forwarder) into the SIEM. The ZIA REST API opens a session with a POST that host-exec refuses, so Zscaler logs are read from the SIEM; without NSS the gap is a `coverage_gaps` entry. |
 
 ### Beaconing, packet, DNS, threat intel
 
@@ -142,13 +147,13 @@ either hit the wrong index or silently miss data outside retention.
   slice for that window via SIEM. Example SPL:
 
   ```spl
-  index=firewall src_ip=10.42.0.18 earliest=-30d@d
+  index=firewall src_ip=10.42.0.18 earliest=<window_start> latest=<window_end>
   | fields _time, src_ip, dest_ip, dest_port, transport, bytes_out, bytes_in, app, user
   | outputlookup append=true network_window_10.42.0.18.csv
   ```
 
   Run through `vigil assess host-exec`; redirect result to
-  `$ENGAGEMENT_DIR/ir/net/fw_<src_ip>_<window>.csv` and register it.
+  `$ENGAGEMENT_DIR/ir/reports/fw_<src_ip>_<window>.csv` and register it.
 - SIEM is authority when no pcap exists; dump pcap from Arkime/Moloch/
   full-packet tap for forensic confirmation when available.
 
@@ -184,13 +189,13 @@ maps to roughly the same regime.
   vigil assess host-exec --tool rita --intent "export beacon candidates" \
     --technique T1071 --phase investigate --scope-host <customer-slug> \
     -- rita show-beacons <db-name> --no-header > \
-      "$ENGAGEMENT_DIR/ir/evidence/network/beacons_<db>.tsv"
+      "$ENGAGEMENT_DIR/ir/evidence/network-beacons_<db>.tsv"
   ```
 
 - Hand-rolled SPL (use when no Zeek pipeline exists):
 
   ```spl
-  index=firewall src_ip=10.42.0.18 earliest=-30d@d
+  index=firewall src_ip=10.42.0.18 earliest=<window_start> latest=<window_end>
   | sort 0 _time
   | streamstats current=f window=2 last(_time) as prev_time by src_ip, dest_ip, dest_port
   | eval interval = _time - prev_time
@@ -212,15 +217,16 @@ Channel) when the channel is HTTPS.
 
 **Evidence to register.** Paired `<src_ip, dest_ip, dest_port>` rows
 with `cv_iat`, `cv_bo`, `n`, mean interval. Save as
-`ir/evidence/network/beacons_<src_ip>.tsv` (`--kind ir_evidence`).
+`ir/evidence/network-beacons_<src_ip>.tsv` (`--kind ir_evidence`).
 
-**False-positive class to eliminate.** `documented_outbound_jobs` in the
+**False-positive class to eliminate.** `documented-outbound-jobs` register rows in the
 tenant ref — backup-to-S3 every 5 minutes, update-server pings every 60
 seconds, monitoring agents posting metrics on a fixed cadence. These
 produce textbook beacons. Eliminate by matching the
 `<src_ip, dest_fqdn|dest_ip, dest_port, cadence_seconds>` quadruple
-against the register entry; partial match (e.g., right destination,
-wrong cadence) escalates rather than auto-closes.
+against the register row; partial match (e.g., right destination,
+wrong cadence) escalates rather than supporting a mechanical false-positive
+proposal.
 
 ### Step 3 — DNS analysis (entropy, TXT exfil, sinkhole coordination)
 
@@ -275,7 +281,7 @@ holds, T1572 (Protocol Tunneling) when the DNS channel is carrying a
 general-purpose tunnel rather than plain C2 beacons.
 
 **False-positive class to eliminate.**
-`dns_high_entropy_allowlist` in the tenant ref — Akamai/AWS service
+`dns-high-entropy-allowlist` register rows in the tenant ref — Akamai/AWS service
 names that look DGA-like (S3 region routing, CloudFront cache-busted
 hostnames), DKIM/DMARC `_dkim`/`_dmarc` selectors, Microsoft 365
 autodiscover. Match by registered-domain (eTLD+1) before flagging.
@@ -304,20 +310,20 @@ vigil assess host-exec --tool tshark --intent "extract JA3 client fingerprints" 
 ```
 
 **Signature.** Uncommon JA3 from an internal host — uncommon relative
-to the tenant's `internal_jaX_baseline`, not a global frequency table.
+to the tenant's `internal-ja3-baseline` register rows, not a global frequency table.
 Cross-ref against practitioner-maintained lists on GitHub
 (`salesforce/ja3`, `trisulnsm/trisul-scripts`) for known-malicious
 matches; the original `ja3er.com` is dead.
 
 **Correlation matrix.** Pivot to `(src_ip × ja3_hash)`; non-baseline
 cells with `count > 0` are the hunting set. Save as
-`ir/evidence/network/ja3_matrix_<window>.csv`.
+`ir/evidence/network-ja3_matrix_<window>.csv`.
 
 **MITRE.** T1573, T1071.001 when JA3 ties to HTTP-layer C2; T1572
 (Protocol Tunneling) when the TLS channel is wrapping a tunnel rather
 than a direct C2 session.
 
-**False-positive class.** `internal_jaX_baseline` — corp-managed
+**False-positive class.** `internal-ja3-baseline` register rows — corp-managed
 clients, legacy OpenSSL, Java tooling. Match by hash AND
 `client_class` (workstation vs server) — a baseline-server JA3
 appearing on a workstation is itself a signal even if the hash is
@@ -360,7 +366,7 @@ handoff, not this finding — link by `correlation_id`.
 **False-positive class to eliminate.** IT admin tooling — jump hosts,
 Ansible / SCCM / Intune push, vulnerability scanners (Nessus, Qualys)
 whose by-design behavior is to fan out RDP/SMB across the fleet.
-Tenant-ref `partner_vpn_egress` covers partner contractors whose
+Tenant-ref `partner-vpn-egress` register rows cover partner contractors whose
 inbound source IPs land inside RFC1918 after IPsec termination.
 
 ### Step 6 — Proxy-level URL hunt
@@ -400,28 +406,34 @@ through a chained or anonymizing proxy the tenant does not operate.
 
 **False-positive class to eliminate.** Legitimate SaaS onboarded
 recently — a new vendor app the procurement team approved last week
-shows up exactly like a fresh-WHOIS exfil destination. The tenant ref
-maintains a `recently_onboarded_saas` list specifically for this.
+shows up exactly like a fresh-WHOIS exfil destination. The tenant ref's
+`recently-onboarded-saas` register rows cover this.
 
 ## Tenant-Ref Known-Benign Register Additions
 
-Mirrored in `_template-network.md`; populate on every engagement.
+Benign network patterns are rows in the tenant ref's Known-benign register
+(`_template-network.md`), fixed schema `pattern_id | actor | action_verb |
+time_pattern | source_signal | mechanical | last_reviewed | rationale`. This
+skill's eliminations match rows whose `pattern_id` starts with:
 
-- `documented_outbound_jobs` — backup-to-S3, update-server pings,
-  monitoring-agent metrics, scheduled API egress. Required fields:
-  `src_subnet`, `dest_fqdn`, `dest_port`, `cadence_seconds`,
-  `mechanical: true|false`.
-- `internal_jaX_baseline` — JA3 hashes from corp-managed clients by
-  `client_class` (workstation/server/build-agent/mobile), with
-  `prevalence` and `last_seen_utc`.
-- `dns_high_entropy_allowlist` — legitimate CDN/cloud names by
-  registered domain (eTLD+1). Match logic in Step 3 is eTLD+1.
-- `partner_vpn_egress` — partner subnets whose east-west-looking
-  traffic is partner inbound post-IPsec.
-- `siem_query_baseline` — noisy saved searches; do not auto-dispose,
-  walk full Step 2/3/4 before any kill.
-- `recently_onboarded_saas` — vendor apps onboarded within 60 days
-  whose fresh-WHOIS would otherwise pattern-match Step 6 exfil.
+- `documented-outbound-jobs` — backup-to-S3, update-server pings,
+  monitoring-agent metrics, scheduled API egress. `actor` = source host or
+  subnet; `action_verb` = destination FQDN/IP + port; `time_pattern` =
+  cadence in seconds.
+- `internal-ja3-baseline` — JA3 hashes from corp-managed clients;
+  `rationale` carries `client_class` (workstation/server/build-agent/mobile),
+  prevalence and last-seen UTC.
+- `dns-high-entropy-allowlist` — legitimate CDN/cloud names by registered
+  domain (eTLD+1). Match logic in Step 3 is eTLD+1.
+- `partner-vpn-egress` — partner subnets whose east-west-looking traffic is
+  partner inbound post-IPsec.
+- `siem-query-baseline` — noisy saved searches; `mechanical: false`, so walk
+  full Step 2/3/4 before any kill.
+- `recently-onboarded-saas` — vendor apps onboarded within 60 days whose
+  fresh WHOIS would otherwise pattern-match Step 6 exfil.
+
+Propose a missing row in the handoff; the operator adds it after verifier
+confirmation.
 
 ## Disposition Heuristics
 
@@ -446,33 +458,14 @@ The L2 disposition feeds the verifier's five-check. Pick from
 
 ## Activity Log Convention
 
-Every `vigil assess log` call in this skill carries `--metadata-inline`
-shaped with the network fields below. The backend FTS indexes these
-keys so the verifier can locate evidence without re-reading the raw
-exports.
-
-```json
-{
-  "tier": "L2",
-  "platform": "network",
-  "sub_platform": "siem|fw|proxy|dns|tls",
-  "src_ip": "10.42.0.18",
-  "dst_ip_list": ["203.0.113.42", "198.51.100.7"],
-  "dst_fqdn_list": ["api.evil.example", "cdn.evil.example"],
-  "ja3_hash": "769,4865-4866-...,0-23-65281-10-11-35,29-23-24,0",
-  "beacon_cv": 0.027,
-  "beacon_n": 412,
-  "dns_entropy_max": 4.21,
-  "siem_query_id": "<rule-or-saved-search-id>",
-  "siem_window_utc": ["2026-04-19T00:00:00Z", "2026-05-19T00:00:00Z"],
-  "step_id": "step-2-beacon|step-3-dns|step-4-ja3|step-5-lateral|step-6-proxy",
-  "disposition_progress": "candidate|confirmed|eliminated"
-}
-```
-
-Always use `vigil assess log` (one word verb). A mistyped verb produces
-a help banner and no activity row — the operator's audit will show a
-silent gap.
+The dispatch writes one closing `vigil assess log` row (Closing Sequence
+step 4); the investigator role's closing verbs own its exact shape.
+`vigil assess host-exec` records every pull, so
+`vigil assess command-run list --route host_exec` is the step-by-step
+record. Row metadata is filterable after
+`vigil assess fetch 'activity-entries' --paginate`, not full-text searchable;
+IPs, FQDNs, JA3 hashes and beacon scores belong in the finding's `details`
+and the handoff `extras`.
 
 ## Output Contract — Handoff Template
 
@@ -510,9 +503,9 @@ silent gap.
       "tenant-references/<customer>-network.md"
     ],
     "tenant_ref_eliminations": [
-      {"register": "documented_outbound_jobs", "outcome": "miss"},
-      {"register": "internal_jaX_baseline", "outcome": "miss"},
-      {"register": "dns_high_entropy_allowlist", "outcome": "miss"}
+      {"pattern_id_prefix": "documented-outbound-jobs", "outcome": "miss"},
+      {"pattern_id_prefix": "internal-ja3-baseline", "outcome": "miss"},
+      {"pattern_id_prefix": "dns-high-entropy-allowlist", "outcome": "miss"}
     ],
     "evidence_refs": ["<artifact-id-fw-csv>", "<artifact-id-beacons-tsv>", "<artifact-id-ja3-matrix>", "<artifact-id-dns-entropy>"],
     "cross_platform_correlation_notes": "EDR sibling finding slug: <slug>",
@@ -526,7 +519,7 @@ silent gap.
 1. **Register raw exports, RITA snapshots, pcap** as `--kind ir_log`:
 
    ```bash
-   for f in "$ENGAGEMENT_DIR/ir/net/"*.{csv,json,pcap}; do
+   for f in "$ENGAGEMENT_DIR/ir/reports/"*.{csv,json,pcap}; do
      [ -f "$f" ] || continue
      vigil assess artifact register "$f" \
        --kind ir_log --finding <slug> --agent-id <runtime-agent-id>
@@ -535,20 +528,20 @@ silent gap.
 
 2. **Register derived evidence** (beacon list, JA3 matrix, DNS scores,
    lateral flow matrix) as `--kind ir_evidence` against
-   `$ENGAGEMENT_DIR/ir/evidence/network/`.
+   `$ENGAGEMENT_DIR/ir/evidence/network-*`.
 
 3. **Mark transient notes as scratch:**
    `vigil assess artifact mark-scratch --under "$ENGAGEMENT_DIR/notes/scratch/<your-agent_id>/"`.
 
-4. **Record the activity entry** (verb is `log`, one word):
+4. **Write the closing activity row:**
 
    ```bash
    vigil assess log <runtime-agent-id> \
-     "network-handoff" \
-     "Ran 6-step network hunt: window, beacon, DNS, JA3, lateral, proxy" \
-     "Handoff to <recommended_next_agent>" \
+     "investigation pass completed" \
+     investigation_pass_completed \
+     "Ran 6-step network hunt: window, beacon, DNS, JA3, lateral, proxy; handoff to <recommended_next_agent>" \
      --actor-kind agent \
-     --metadata-file /tmp/network_metadata.json
+     --metadata-inline '{"tier":"L2","finding_slug":"<slug>","platform":"network","confidence":"<low|medium|high>"}'
    ```
 
 5. **Emit the handoff JSON:**
@@ -568,7 +561,7 @@ silent gap.
   signal. Cross with uniqueness ratio from `dns-tunneling-detection`.
 - **Pulling only outbound when inbound shows the lateral hop.** Step 5
   is mandatory even when Step 2 returned a clean outbound finding.
-- **Treating `documented_outbound_jobs` as immutable.** Adversaries
+- **Treating `documented-outbound-jobs` rows as immutable.** Adversaries
   piggyback on the schedule — match all four fields
   (`src_subnet`, `dest_fqdn|dest_ip`, `dest_port`, `cadence_seconds`),
   not just cadence + source.

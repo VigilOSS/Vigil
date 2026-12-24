@@ -8,10 +8,10 @@ origin: Vigil
 
 ## When to Activate
 
-- A finding has reached `verification_status=confirmed` with severity
-  `≥ high` (or the operator has explicitly authorized containment on a
-  `downgraded` finding — by default downgrades do NOT trigger
-  containment).
+- A finding the Eligibility rule in `agent/agents/ir-lead.md` admits:
+  `confirmed` with severity `≥ high` by default, or any other status except
+  `false_positive` and `disputed` when the operator dispatches L4 with a stated
+  response rationale.
 - The verifier's handoff names `recommended_next_agent: ir-lead` and the
   evidence_refs include reproducible adversarial activity.
 - The operator dispatches the L4 `ir-lead` role to author containment
@@ -26,16 +26,14 @@ proposal record is the audit gate, not a comment field.
 
 ## Always-active references
 
-- `agent/rules/triage.md` — verification-status vocabulary (containment requires
-  `confirmed`, not `unreviewed`); containment-proposal shape (rule 18 —
+- `agent/rules/triage.md` — verification-status vocabulary; containment-proposal shape (rule 18 —
   target/action/rollback); never-delete-evidence (rule 19); UTC (rule 7).
 - `agent/shared-constraints-blue.md` — read-only by default (§2);
   WRITE-class actions surface as proposals; `vigil blue contain` is the
   execution verb; artifact chain of custody for the containment-proof
   artifact.
-- `agent/rules/ir-evidence.md` — attribution gates; the verifier's
-  five-check is the precondition for containment (no containment on
-  `unreviewed` or `disputed` findings).
+- `agent/rules/ir-evidence.md` — attribution gates behind the blast-radius
+  and target choice.
 - The platform skill in **containment mode** — `google-workspaces`,
   `m365-signin-investigation`, etc. The platform skill owns the
   vendor-specific containment command (GAM `gam user <email> signout`,
@@ -381,10 +379,11 @@ dispatch (if a follow-on finding lands).
 
 ## Common Failure Modes
 
-- **Executing containment on `unreviewed` or `disputed` findings.** The
-  verifier's `confirmed` verification status is the precondition. Containment on
-  unverified evidence is the fastest way to lock out a legitimate user
-  mid-business-hours.
+- **Proposing containment outside the Eligibility rule** (`agent/agents/ir-lead.md`)
+  — on a `false_positive` or `disputed` finding, or on anything short of
+  `confirmed` ≥ high without the operator's stated response rationale.
+  Containment on unverified evidence is the fastest way to lock out a legitimate
+  user mid-business-hours.
 - **Compound proposals.** "Contain the BEC" is not a proposal — it is a
   category. Each action against each target is its own proposal with
   its own operator approval.
@@ -422,7 +421,7 @@ dispatch (if a follow-on finding lands).
   discipline (the operator owns execution; the specialist owns the
   authoring).
 - `agent/skills/alert-fp-verification/SKILL.md` — upstream verifier
-  skill; produces the `confirmed` verification status that gates containment.
+  skill; produces the verification status the Eligibility rule reads.
 - `agent/skills/google-workspaces/SKILL.md` — example platform skill in
   containment mode; its "WRITE actions" section names the GWS-specific
   commands this skill's proposal table surfaces.

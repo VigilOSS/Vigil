@@ -22,8 +22,8 @@ Attackers use DNS tunneling when HTTPS C2 is blocked or monitored. DNS is chosen
 
 ## Tools
 
-- Zeek (DNS log analysis — `dns.log` fields: `query`, `qtype_name`, `answers`, `rcode_name`, `ts`)
-- tshark (packet-level DNS inspection — response sizes, EDNS, TCP fallback)
+- Exported Zeek / Suricata / SIEM DNS logs (Zeek `dns.log` fields: `query`, `qtype_name`, `answers`, `rcode_name`, `ts`), read through `vigil assess host-exec` or from a registered artifact with `jq`, `awk` and `python3`
+- `zeek-cut` and `tshark` (packet-level DNS inspection — response sizes, EDNS, TCP fallback) only after `command -v` confirms them on the analysis host; the Vigil runtime image ships neither. Without `zeek-cut`, take the same fields from Zeek JSON logs with `jq -r '[.query, .qtype_name] | @tsv'`
 - Splunk/ELK for log correlation and alerting
 - Python (entropy calculation, timing analysis, statistical modeling)
 - iodine / dnscat2 / DNSExfiltrator (offensive tooling — see Offensive section)
@@ -346,7 +346,7 @@ index=dns earliest=-24h
 ## Kill Signals — Stop Hunting When
 - Tier 1 signature match found (known tool pattern) → HIGH confidence, record as intelligence finding, escalate to operator
 - Tier 2-3 anomalies found but all resolve to legitimate services (CDN, DKIM, SaaS) after false positive elimination → no tunneling, move on
-- No DNS logs available via `vigil assess kali exec --technique LOG-READ --intent "<why>" --probe-kind fingerprint --phase <phase> --timeout 30 -- ...` or Splunk → cannot perform this analysis, skip skill entirely
+- No DNS logs available (no exported Zeek / Suricata / SIEM DNS log readable through `vigil assess host-exec` or a registered artifact, and no SIEM search) → cannot perform this analysis, skip skill entirely
 - Tunnel confirmed with C2 domain identified → record finding, provide domain IOC to operator for firewall blocking
 
 ## Escalate When

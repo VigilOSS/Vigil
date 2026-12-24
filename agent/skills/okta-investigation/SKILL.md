@@ -59,7 +59,7 @@ Always-active references — load before the first API call:
 UTC is the working timezone. Okta SystemLog `published` is UTC ISO-8601
 already; do not convert until writing narrative.
 
-Look-back is 30 days minimum on first pass. Push-fatigue, factor
+Look-back follows `agent/rules/triage.md` §6. Push-fatigue, factor
 grafting, and API token persistence routinely sit 7-14 days behind
 user-visible symptoms.
 
@@ -68,10 +68,15 @@ user-visible symptoms.
 L2 is `vigil assess host-exec` territory for Okta API pulls plus
 `artifact register` for every raw response. There is no widely-adopted
 `okta-cli` at production grade — `curl` + `jq` is the primary surface.
+Each row below runs through host-exec as
+`curl -q -s -H "Authorization: SSWS $OKTA_API_TOKEN" "<url>"`: an https
+GET/HEAD to the org host, which the operator adds with
+`vigil blue tenant-api add <org>.okta.com` (Okta has no engage default).
+Host-exec refuses writes, request bodies and redirect following.
 
 | Task | Tool | Why |
 |---|---|---|
-| Org context | `curl -H "Authorization: SSWS $OKTA_API_TOKEN" https://<org>.okta.com/api/v1/org` | One-shot tenant identity confirmation; cheaper than SDK auth dance |
+| Org context | `curl ... https://<org>.okta.com/api/v1/org` | One-shot tenant identity confirmation; cheaper than SDK auth dance |
 | SystemLog pull (per-actor windowed) | `curl ".../api/v1/logs?since=<iso>&until=<iso>&filter=actor.id eq \"<id>\""` | Paginate via `Link: rel="next"` response header until exhausted |
 | User factors enumeration | `curl ".../api/v1/users/{id}/factors"` | Returns every enrolled factor with `created` timestamp; factor diff is step 2's core evidence |
 | User profile + attributes | `curl ".../api/v1/users/{id}"` | Compared against `Get-ADUser` for hybrid drift in step 6 |
@@ -103,7 +108,11 @@ event that lives 14 hours into a 30-day window.
 ```bash
 URL="https://<org>.okta.com/api/v1/logs?since=$SINCE&until=$UNTIL&filter=actor.id+eq+%22$USER_ID%22"
 while [[ -n "$URL" ]]; do
-  resp=$(curl -s -i -H "Authorization: SSWS $OKTA_API_TOKEN" "$URL")
+  resp=$(vigil assess host-exec --tool curl \
+    --intent "Okta SystemLog page for <finding-slug>" \
+    --technique AUDIT-PULL --phase investigate \
+    --scope-host <customer-slug> --target-host <org>.okta.com \
+    -- curl -q -s -i -H "Authorization: SSWS $OKTA_API_TOKEN" "$URL")
   body=$(printf '%s' "$resp" | awk 'BEGIN{p=0} /^\r?$/{p=1; next} p')
   printf '%s\n' "$body" >> "$ENGAGEMENT_DIR/ir/reports/okta_systemlog_${USER_ID}.json"
   URL=$(printf '%s' "$resp" | awk -F'[<>]' 'tolower($0) ~ /rel="next"/ {print $2; exit}')
@@ -120,9 +129,9 @@ Every subsequent step reads from the SystemLog pull produced here.
 **Action**:
 1. Resolve `user.id` from the UPN: `curl ".../api/v1/users?q=<upn>&limit=1"`.
    Capture the `id` (`00u...` prefix) — Okta filters by ID, not email.
-2. Set the window: `SINCE=$(date -u -v-30d '+%Y-%m-%dT%H:%M:%SZ')`,
-   `UNTIL=$(date -u '+%Y-%m-%dT%H:%M:%SZ')`. Extend `SINCE` if anomalous
-   events cluster near the 30-day boundary.
+2. Set the window per `agent/rules/triage.md` §6: `SINCE` is T-30d from
+   the earliest plausible trigger (extended to T-60d when anomalous events
+   cluster near that edge), `UNTIL` is the end of the incident window.
 3. Pull the windowed SystemLog with the pagination loop above.
 4. Group events by `eventType`:
    `jq -r '.[] | .eventType' | sort | uniq -c | sort -rn`. The histogram
@@ -132,8 +141,8 @@ Every subsequent step reads from the SystemLog pull produced here.
 as `ir_evidence`.
 
 **False positives**: Known automation actors (Okta IT Service, scheduled
-provisioning syncs) inflate volume. The tenant ref's `api_token_baseline`
-lists these; filter before treating event volume as anomalous.
+provisioning syncs) inflate volume. The tenant ref's `api-token-baseline` register
+rows list these; filter before treating event volume as anomalous.
 
 ### Step 2 — MFA factor enumeration + diff
 
@@ -157,7 +166,7 @@ the canonical Scattered Spider TTP since 2022.
 `ir_evidence` with SystemLog event IDs cited inline.
 
 **False positives**: Legitimate phone-add via helpdesk-initiated reset.
-The tenant ref's `factor_reset_helpdesk_pattern` lists the helpdesk
+The tenant ref's `factor-reset-helpdesk-pattern` register rows list the helpdesk
 identity and ticket pattern; a factor-add paired with a same-window
 ticket is benign. A factor-add with no ticket and an actor IP outside
 the user's 30-day ASN baseline is adversarial.
@@ -225,7 +234,7 @@ baseline-vs-incident diff as `ir_evidence` with `sessionId` and
 
 **False positives**: Legitimate multi-device users (laptop + phone, or
 laptop + new self-enrolled home machine). Tenant ref's
-`traveling_user_pattern` lists frequent travelers and multi-device
+`traveling-user-pattern` register rows list frequent travelers and multi-device
 users. A new-device session for a listed user still warrants L2 review
 but should not advance to `confirmed` without further corroboration
 (e.g., concurrent sessions from geographically incompatible IPs).
@@ -245,7 +254,7 @@ session and credential rotations.
    `group.user_membership.add` — these tell you who granted, when,
    from what IP.
 3. Pull API tokens: `curl ".../api/v1/api/tokens"`. Diff against the
-   tenant-ref `api_token_baseline`; window-new tokens are candidates.
+   tenant-ref `api-token-baseline` register rows; window-new tokens are candidates.
 4. Cross-reference SystemLog `system.api_token.create`. Non-admin users
    issuing API tokens is a serious signal — Okta normally restricts
    token issuance to admins, so non-admin creation means the user holds
@@ -256,7 +265,7 @@ diff markdown as `ir_evidence` citing each new token's `id`, `name`,
 `createdBy`, `lastUsed`.
 
 **False positives**: Documented service-account tokens in
-`api_token_baseline`. Token name matching baseline (`okta-sync-prod`,
+`api-token-baseline` register rows. Token name matching baseline (`okta-sync-prod`,
 `siem-ingest`) plus documented owner is benign. Generic names (`test`,
 `api`, `temp`) with unexpected owner are persistence handles.
 
@@ -277,7 +286,7 @@ change looks benign.
 3. Diff `manager`, `memberOf` / group memberships, `enabled` /
    `status`, and `pwdLastSet` / `passwordChanged`. Drift during the
    window is the signal.
-4. Cross-check against `ad_sync_lag_window` — typical sync lag is
+4. Cross-check against `ad-sync-lag-window` — typical sync lag is
    15-30 minutes. Drift older than the documented lag with no matching
    ticket is adversarial.
 
@@ -286,7 +295,7 @@ as `ir_evidence` with the ticket-system query result (showing no
 matching change ticket) cited inline.
 
 **False positives**: Sync lag itself. If `whenChanged` (AD) is within
-`ad_sync_lag_window` of `lastUpdated` (Okta), the drift is in-flight.
+`ad-sync-lag-window` of `lastUpdated` (Okta), the drift is in-flight.
 Re-pull both sides after the documented lag before flagging.
 
 ## MITRE Technique Mapping
@@ -311,21 +320,22 @@ returned `403` during authoring, and the TTP set there is authoritative.
 
 ## Known-benign register additions
 
-When the verifier confirms `false_positive` on an Okta finding, these
-row shapes are eligible for promotion into the tenant ref's "Known
-benign patterns" section (`_template-okta.md`):
+When the verifier confirms `false_positive` on an Okta finding, the pattern
+is eligible for a row in the tenant ref's Known-benign register
+(`_template-okta.md`), fixed schema `pattern_id | actor | action_verb |
+time_pattern | source_signal | mechanical | last_reviewed | rationale`. Okta
+rows usually start their `pattern_id` with:
 
-- `documented_push_test` — quarterly MFA drills. Fields: drill name,
-  start/end UTC, user scope.
-- `factor_reset_helpdesk_pattern` — helpdesk-initiated resets with
-  ticket IDs. Fields: helpdesk identity, ticket-system URL pattern,
-  factor types covered.
-- `api_token_baseline` — service-owned tokens. Fields: token name,
-  owning service-account, scope set, last-rotated UTC.
-- `traveling_user_pattern` — frequent travelers. Fields: user UPN,
-  baseline ASN list, refresh interval.
-- `ad_sync_lag_window` — documented directory-sync delay. Fields:
-  forward (AD → Okta) lag, reverse where applicable, last verified UTC.
+- `documented-push-test` — quarterly MFA drills; `time_pattern` = drill
+  window, `rationale` = drill name and user scope.
+- `factor-reset-helpdesk-pattern` — helpdesk-initiated resets; `actor` =
+  helpdesk identity, `rationale` = ticket-system URL pattern and factor types.
+- `api-token-baseline` — service-owned tokens; `actor` = owning service
+  account, `rationale` = token name, scope set, last-rotated UTC.
+- `traveling-user-pattern` — frequent travelers; `actor` = user id,
+  `rationale` = baseline ASN list and refresh interval.
+- `ad-sync-lag-window` — documented directory-sync delay; `rationale` =
+  forward (AD → Okta) and reverse lag, last verified UTC.
 
 Promotion rules per `agent/rules/triage.md` rule 5: only an L3 verifier
 who confirmed `false_positive` with cited counter-evidence may seed a
@@ -354,31 +364,14 @@ the verifier owns the decision.
 
 ## Activity Log Convention
 
-Every methodology step closes with an `vigil assess log` row. The
-metadata fields below let the report-writer's FTS find Okta-specific
-evidence without parsing the free-text body.
-
-```bash
-vigil assess log <agent-id> \
-  "Okta step <N>: <step name> for <finding-slug>" \
-  "<one-line action summary citing artifact IDs>" \
-  "<one-line result summary>" \
-  --actor-kind agent
-```
-
-`metadata_json` on the row carries:
-
-- `tier: L2`
-- `platform: okta`
-- `step_number: 1|2|3|4|5|6`
-- `okta_org: <org>.okta.com`
-- `actor_id: <00u...>`
-- `factor_enrolled: <factorType>` (step 2 only, when present)
-- `push_fatigue_cluster_count: <int>` (step 3 only)
-- `session_fingerprint_new: true|false` (step 4 only)
-- `api_token_id: <id>` (step 5 only, when present)
-- `ad_drift_fields: [manager|memberOf|enabled|...]` (step 6 only)
-- `artifact_refs: [<id>, ...]`
+The dispatch writes one closing `vigil assess log` row (Closing Sequence
+step 3); the investigator role's closing verbs own its exact shape.
+`vigil assess host-exec` records every pull, so
+`vigil assess command-run list --route host_exec` is the step-by-step
+record. Row metadata is filterable after
+`vigil assess fetch 'activity-entries' --paginate`, not full-text searchable;
+factor, push-fatigue, session, token and AD-drift detail belong in the
+finding's `details` and the handoff.
 
 ## Output Contract
 
@@ -399,7 +392,7 @@ The L2 handoff JSON consumed by the verifier:
   ],
   "next_steps": [
     {"action": "five-check verification with the step outcomes above as primary evidence", "target": "<finding-slug>", "recommended_agent": "incident-verifier", "rationale": "L2 does not own disposition"},
-    {"action": "devil's-advocate against the factor_reset_helpdesk_pattern / traveling_user_pattern / api_token_baseline registers", "target": "<finding-slug>", "recommended_agent": "incident-verifier", "rationale": "those three registers carry the usual benign explanation"},
+    {"action": "devil's-advocate against the factor-reset-helpdesk-pattern / traveling-user-pattern / api-token-baseline register rows", "target": "<finding-slug>", "recommended_agent": "incident-verifier", "rationale": "those three register families carry the usual benign explanation"},
     {"action": "author revoke_session / force_mfa_reenroll / revoke_api_token proposals once verified", "target": "<actor-id>", "recommended_agent": "ir-lead", "rationale": "incident-containment owns the proposal contract"}
   ],
   "extras": {
@@ -452,14 +445,15 @@ Run in order at the end of the L2 dispatch:
    file embeds the `jq` or PowerShell command that produced it so
    another investigator can re-run.
 
-3. **Log the closing handoff entry**:
+3. **Write the closing activity row**:
 
    ```bash
    vigil assess log <agent-id> \
-     "Okta L2 handoff for <finding-slug>" \
-     "Pulled SystemLog/factors/tokens/policies across 30d window; ran all 6 steps; registered artifacts <id-list>" \
-     "Handoff to verifier with severity_recommendation=<x> confidence=<y>" \
-     --actor-kind agent
+     "investigation pass completed" \
+     investigation_pass_completed \
+     "Okta six-step pass for <finding-slug>: severity_recommendation=<x>; artifacts <id-list>" \
+     --actor-kind agent \
+     --metadata-inline '{"tier":"L2","finding_slug":"<finding-slug>","platform":"okta","confidence":"<low|medium|high>"}'
    ```
 
 4. **Emit the handoff JSON** to `/tmp/handoff-<agent-id>.json` and record it:

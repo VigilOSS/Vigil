@@ -97,7 +97,7 @@ known executive's frequent-travel pattern as impossible-travel.
 | Auto-reply state | `Get-MailboxAutoReplyConfiguration -Identity <upn>` | OOF messages weaponized for vendor-pivot BEC. |
 | OAuth grants and app-role assignments | `Get-MgOauth2PermissionGrant`, `Get-MgServicePrincipalAppRoleAssignedTo`, `Get-MgUserAppRoleAssignment` | T1098.001 — new high-risk grants mid-incident are the persistence-via-grant signal. |
 | Conditional Access policy state | `Get-MgIdentityConditionalAccessPolicy` | Confirms which policies should have blocked the sign-in and whether they were in `report-only` vs `enabled` state. |
-| Defender XDR Advanced Hunting (KQL over `AADSignInEventsBeta`, `IdentityLogonEvents`, `EmailEvents`, `CloudAppEvents`, `OAuthAppInfo`, `AppFileEvents`) | `curl` POST to `https://api.security.microsoft.com/api/advancedhunting/run` | The Defender-XDR superset of sign-in data with 30-day retention by default; KQL gives correlation in one query that takes multiple Graph round-trips. |
+| Defender XDR Advanced Hunting (KQL over `AADSignInEventsBeta`, `IdentityLogonEvents`, `EmailEvents`, `CloudAppEvents`, `OAuthAppInfo`, `AppFileEvents`) | `Start-MgSecurityHuntingQuery -Query <kql>` (Microsoft.Graph.Security) | The Defender-XDR superset of sign-in data with 30-day retention by default; KQL gives correlation in one query that takes multiple Graph round-trips. Host-exec refuses the `advancedhunting/run` POST to `api.security.microsoft.com`, so the cmdlet is the path. |
 | Risky users / risky sign-ins | `Get-MgRiskyUser`, `Get-MgRiskDetection` | Entra ID Protection signals are the verifier's "another control fired" corroboration source. |
 | SharePoint / OneDrive admin audit | `pnp/cli-microsoft365` (`m365 spo ...`) | Site-level activity that UAL summarizes but does not always detail. |
 | Offline parse / correlate | `jq`, `python3` | All offline; no tenant calls, no host-exec wrapper required. |
@@ -179,8 +179,8 @@ counts.
 **Common-FP.** A globally-distributed executive with legitimate VPN +
 hotel-Wi-Fi looks identical to a residential-proxy attacker at IP level.
 A new corporate Intune-enrolled device with a fresh device ID can look
-like a rogue device-trust grant. Resolve via `traveling_user_pattern`
-and the recent Intune enrollment audit; do not call either compromise
+like a rogue device-trust grant. Resolve via the tenant ref's
+`traveling-user-pattern` register rows and the recent Intune enrollment audit; do not call either compromise
 without a second signal.
 
 ### 2. Four-stream sign-in pull
@@ -227,7 +227,7 @@ desktop, OneDrive sync) generates dozens to hundreds of
 non-interactive sign-ins per day with no security significance. A
 service principal scheduled by IT for a maintenance job at the same
 hour every day is not adversarial. Diff against the tenant ref's
-`service_principal_baseline` list before flagging any SP sign-in as
+`service-principal-baseline` register rows before flagging any SP sign-in as
 anomalous.
 
 ### 3. Impossible-travel correlation
@@ -347,7 +347,7 @@ the grant is the only way to evict.
    → `$DIR/directory_audit_consent_<window>.json`.
 
 Diff the current-state grants against the tenant ref's
-`oauth_app_approved`. Any grant whose `clientId` is off-baseline, or
+`oauth-app-approved` register rows. Any grant whose `clientId` is off-baseline, or
 whose `scope` field carries a scope not approved for that app, is a
 finding candidate.
 
@@ -359,7 +359,7 @@ consenting actor).
 
 **Common-FP.** An IT-approved app rolled out same-week as the incident.
 This is only acceptable as a false-positive citation if the app
-appears in the tenant ref's `oauth_app_approved` list with a matching
+appears in the tenant ref's `oauth-app-approved` register rows with a matching
 rollout-ticket reference. A new grant whose ticket-citation does not
 match the rollout window stays a finding.
 
@@ -410,7 +410,7 @@ Get-MailboxPermission -Identity '<upn>' |
   Where-Object { $_.User -notlike 'NT AUTHORITY\SELF' }
 ```
 Adversarial pattern: `FullAccess` / `SendAs` / `Reviewer`+ granted to an
-account not in the tenant ref's `inbox_delegate_pattern`, within the
+account not in the tenant ref's `inbox-delegate-pattern` register rows, within the
 incident window.
 
 **Evidence.** `inbox_rules_<slug>.json`, `mailbox_settings_<slug>.json`,
@@ -473,8 +473,8 @@ specific sign-in), one-line evidence statement per policy: "Policy
 sign-in <id>".
 
 **Common-FP.** A CA policy is in `report-only` mode by design — it is
-being staged and the tenant ref's `ca_policy_expected_fail` register
-documents the staging. The verifier reads this register during Check 3;
+being staged and a `ca-policy-expected-fail` row in the tenant ref's
+Known-benign register documents the staging. The verifier reads that row during Check 3;
 do not raise a finding on the report-only verdict alone if the policy is
 in the documented-staging list.
 
@@ -526,8 +526,8 @@ operation hits, each one citing the UAL record's `Id`, `CreationDate`,
 **Common-FP.** Helpdesk-initiated `Add-MailboxPermission` /
 `Set-Mailbox` mutations tied to a ticket ID; PIM role activations by
 the user's own documented PIM-eligible role assignment. The
-tenant ref's `helpdesk_action_register` and `pim_eligible_assignments`
-sections are the citation sources.
+tenant ref's `helpdesk-action-register` register rows and its PIM
+eligible-roles section are the citation sources.
 
 ## MITRE Technique Mapping
 
@@ -550,20 +550,27 @@ authored severity hint.
 
 ## Known-benign register additions (`_template-m365.md`)
 
-The tenant ref's "Known benign patterns" section is the verifier's Check
-5 citation source. When a benign pattern surfaces that is not yet on the
-register, flag it in the handoff as a `tenant_ref_update` candidate.
+The tenant ref's Known-benign register is the verifier's Check 5 citation
+source. Its schema is fixed: `pattern_id | actor | action_verb | time_pattern |
+source_signal | mechanical | last_reviewed | rationale`. The pattern families
+this skill cites are `pattern_id` prefixes of rows in that register, with
+family detail in `actor` / `action_verb` / `time_pattern` and the rest
+(ticket, scopes, allowed countries) in `rationale`. When a benign pattern
+surfaces that no row covers, flag it in the handoff as a `tenant_ref_update`
+candidate row.
 
-| Register key | Purpose | Schema fields |
+| `pattern_id` prefix | Covers | Row detail |
 |---|---|---|
-| `ca_policy_expected_fail` | CA policies in `report-only` by design | `policy_id, policy_displayName, state, since_date, ticket_ref` |
-| `traveling_user_pattern` | Known frequent travelers | `upn, allowed_countries[], allowed_asns[], confirmation_source` |
-| `service_principal_baseline` | First-party + approved third-party app sign-ins | `appId, displayName, expected_signin_rate, expected_source_subnets[]` |
-| `oauth_app_approved` | Sanctioned apps with grant scopes | `clientId, displayName, approved_scopes[], rollout_ticket, approving_admin_upn` |
-| `inbox_rule_user_owned` | User-created filing rules | `upn, rule_name, rule_description, user_confirmation_date` |
-| `helpdesk_action_register` | Ticketed mailbox / user mutations | `actor_upn, ticket_id, action, target_upn, date` |
-| `pim_eligible_assignments` | PIM-eligible role assignments | `upn, role, scope, assigned_date` |
-| `inbox_delegate_pattern` | Documented mailbox delegates | `mailbox_upn, delegate_upns[], permission_level, justification` |
+| `ca-policy-expected-fail` | CA policies in `report-only` by design | `actor` = policy id + displayName; `rationale` = state, since date, ticket |
+| `traveling-user-pattern` | Known frequent travelers | `actor` = UPN; `time_pattern` = travel schedule; `rationale` = allowed countries / ASNs, confirmation source |
+| `service-principal-baseline` | First-party + approved third-party app sign-ins | `actor` = appId + displayName; `time_pattern` = expected sign-in rate; `rationale` = expected source subnets |
+| `oauth-app-approved` | Sanctioned apps with grant scopes | `actor` = clientId + displayName; `rationale` = approved scopes, rollout ticket, approving admin |
+| `inbox-rule-user-owned` | User-created filing rules | `actor` = UPN; `action_verb` = rule name; `rationale` = rule description, user confirmation date |
+| `helpdesk-action-register` | Ticketed mailbox / user mutations | `actor` = helpdesk UPN; `action_verb` = operation; `rationale` = ticket id, target UPN |
+| `inbox-delegate-pattern` | Documented mailbox delegates | `actor` = delegate UPNs; `action_verb` = permission grant; `rationale` = mailbox, permission level, justification |
+
+PIM-eligible role assignments live in the tenant ref's PIM eligible-roles
+section, not the register.
 
 The tenant ref's "Setup" section additionally documents: Graph
 app-registration client ID, certificate thumbprint or workload identity,
@@ -586,8 +593,8 @@ confidence so the verifier has a starting position.
   high-risk OAuth grant, new external auto-forward, adversarial inbox
   rule) without yet-reproduced post-grant action.
 - **`false_positive`** — sign-in matches tenant ref's
-  `traveling_user_pattern` + zero rule / grant / forwarding artifacts
-  + ASN allowlist hit. Citation must name the tenant-ref section and
+  `traveling-user-pattern` register row + zero rule / grant / forwarding artifacts
+  + ASN allowlist hit. Citation must name the tenant-ref `pattern_id` and
   the matched fields.
 - **`downgraded`** — credential-replay attempt **blocked** by CA
   policy verdict `failure`; primitive confirmed but proved impact
@@ -602,46 +609,14 @@ Feeds" qualifies; "looks suspicious" does not.
 
 ## Activity Log Convention
 
-Every step outcome and every pull lands as an `vigil assess log` entry.
-CLI signature (verified at `src/vigil_cli/blue.py:383`):
-
-```
-vigil assess log <agent> <title> <action> <result> --actor-kind agent
-```
-
-Per-step titles: `m365-step-<N>-<short-name>` —
-`identity-hydrate`, `four-stream-pull`, `impossible-travel`,
-`oauth-audit`, `mailbox-forensics`, `ca-state`, `ual-hunt`. Action is one
-of `pull | correlate | register | handoff | block`. Result is a single
-line summarizing the outcome.
-
-Standard `metadata_json` shape:
-
-```json
-{
-  "tier": "L2",
-  "alert_external_id": "<source-system-id>",
-  "platform": "m365",
-  "skill_loaded": "m365-signin-investigation",
-  "disposition": "confirmed|false_positive|downgraded|disputed|pending_runtime_proof",
-  "confidence": "high|medium|low",
-  "confidence_rationale": "<one-line>",
-  "mitre_techniques": ["T1078.004", "T1098.001"],
-  "actor_upn": "<upn>",
-  "actor_object_id": "<guid>",
-  "actor_aliases": ["<alias>", "..."],
-  "time_window_utc": ["<iso-start>", "<iso-end>"],
-  "ca_policies_evaluated": ["..."],
-  "ca_policies_report_only_only": ["..."],
-  "oauth_grants_new": [{"clientId": "...", "scopes": ["..."], "consent_time": "..."}],
-  "inbox_rules_new": [{"name": "...", "forwardTo": "...", "moveToFolder": "..."}],
-  "external_forwarding": {"set": true, "address": "...", "deliver_to_mailbox": false},
-  "impossible_travel_velocity_kmh": 1247,
-  "impossible_travel_pair": ["<signin-id-a>", "<signin-id-b>"],
-  "ual_adversarial_ops": ["MailItemsAccessed", "New-InboxRule"],
-  "evidence_refs": ["<artifact-id>", "..."]
-}
-```
+The dispatch writes one closing `vigil assess log` row (Closing Sequence
+step 4); the investigator role's closing verbs own its exact shape.
+`vigil assess host-exec` records every pull, so
+`vigil assess command-run list --route host_exec` is the step-by-step
+record. Row metadata is filterable after
+`vigil assess fetch 'activity-entries' --paginate`, not full-text searchable;
+actor aliases, grants, rules, CA verdicts and the travel pair belong in the
+finding's `details` and the handoff.
 
 ## Output Contract
 
@@ -714,12 +689,13 @@ Sequential. Do not declare the dispatch complete until all five land.
    vigil assess artifact mark-scratch --under notes/scratch/<your-agent_id>/
    ```
 
-4. **Log the handoff entry.**
+4. **Write the closing activity row.**
 
    ```bash
-   vigil assess log <agent-name> "m365-signin-handoff" handoff \
+   vigil assess log <agent-id> "investigation pass completed" investigation_pass_completed \
      "<one-line summary: streams pulled, velocity, new grants, new rules, proposed disposition + mitre>" \
-     --actor-kind agent
+     --actor-kind agent \
+     --metadata-inline '{"tier":"L2","finding_slug":"<slug>","platform":"m365","confidence":"<low|medium|high>"}'
    ```
 
 5. **Emit the handoff JSON** to
@@ -751,7 +727,7 @@ resolves all aliases; step 7's filter passes the full list.
 
 **M4. Skipping the OAuth-grant diff.** A new grant looks alarming
 in isolation; many are same-week rollouts. **Correct:** diff against
-`oauth_app_approved` before raising. The handoff's `oauth_grants_new`
+the `oauth-app-approved` register rows before raising. The handoff's `oauth_grants_new`
 carries only off-baseline grants.
 
 **M5. Confusing `report-only` CA policy with `enabled`.** Report-only

@@ -44,7 +44,7 @@ Apply before any command runs.
 - `agent/rules/ir-evidence.md` — attribution gates, multi-signal
   corroboration, source-file citation conventions.
 - Tenant ref(s) in `scope.json:tenant_reference_paths[]` — AWS
-  known-benign register (`expected_role_assumers`, `cloudformation_stack_roles`, `ecs_task_role_baseline`, `imdsv1_legacy_hosts`, `external_account_trusted`), IAM identities, break-glass roster, change-ticket index, methodology overrides.
+  known-benign register (rows with `pattern_id` prefixes `expected-role-assumers`, `cloudformation-stack-roles`, `ecs-task-role-baseline`, `imdsv1-legacy-hosts`, `external-account-trusted`), IAM identities, break-glass roster, change-ticket index, methodology overrides.
 
 Missing tenant ref for the target `aws_account_id` → halt and return
 a `blocked` handoff naming the path. Improvising AWS calls without it
@@ -135,7 +135,7 @@ Apply the decision tree:
   Auto Scaling). Step 4's CloudFormation-stack-applied FP pivots
   off this.
 - `ec2RoleDelivery=1.0` — IMDSv1 (T1552.005). Cross-reference the
-  instance ID against `imdsv1_legacy_hosts`; undocumented IMDSv1
+  instance ID against the `imdsv1-legacy-hosts` register rows; undocumented IMDSv1
   is a finding.
 
 **Evidence.** Identity tree as JSON; actor's attached + inline IAM
@@ -144,7 +144,7 @@ under `$ENGAGEMENT_DIR/ir/reports/identity_<actor-slug>_<window>.json`
 and register as `--kind ir_log`.
 
 **Common-FP.** Cross-account role assumed by a trusted CI account in
-the `external_account_trusted` register — the most frequent benign
+the `external-account-trusted` register rows — the most frequent benign
 cause of "unfamiliar assumed-role principal" alerts. Kill match
 requires source account ID + role ARN + documented purpose; two of
 three is not a kill-citation.
@@ -187,9 +187,9 @@ WHERE year='YYYY'
 ORDER BY eventtime ASC
 ```
 
-Start the window at the earliest plausible trigger minus 7 days;
-expand to T-30d if anomalous events still cluster at the boundary
-(rule 6). Output via Athena's
+Set the window per `agent/rules/triage.md` §6: T-30d from the earliest
+plausible trigger, extended to T-60d when anomalous events cluster at the
+boundary. Output via Athena's
 `--result-configuration OutputLocation=...` to the customer-controlled
 results bucket the tenant ref documents, then materialize locally as
 parquet:
@@ -324,7 +324,7 @@ the highlighted-technique rows (each row carries `event_id`,
 
 **Common-FP.** CloudFormation stack-applied role changes —
 `userIdentity.invokedBy=cloudformation.amazonaws.com` + role ARN in
-the `cloudformation_stack_roles` register. Both fields are required;
+the `cloudformation-stack-roles` register rows. Both fields are required;
 one is a coverage gap, not a kill. Terraform Cloud / Atlantis runs
 from a documented CI account match similarly:
 `sourceipaddress` in Terraform Cloud's egress range +
@@ -403,9 +403,9 @@ source CloudTrail event IDs embedded.
 **Common-FP.** Scheduled backup / replication jobs surface as
 `GetObject` bursts with `sourceipaddress` from a documented NAT or
 AWS-service IP, `userAgent` matching the backup tool's version, and
-schedule alignment to `documented_outbound_jobs`. ECS task roles
+schedule alignment to a `documented-outbound-jobs` register row. ECS task roles
 calling `secretsmanager:GetSecretValue` on a fixed schedule match
-`ecs_task_role_baseline` — kill requires register entry AND schedule
+an `ecs-task-role-baseline` register row — kill requires the row AND schedule
 alignment.
 
 ### Step 6 — Network plane pivot (VPC Flow Logs)
@@ -525,17 +525,21 @@ rule 11).
 
 ## Known-benign register additions
 
-When the dispatch surfaces a benign-looking pattern the tenant ref's
-known-benign register does not yet cover, propose an addition via the
-handoff's `tenant_ref_proposals` array. Fields for AWS-platform
-additions (merged into `_template-aws.md` by the operator):
+The tenant ref's Known-benign register (`_template-aws.md`) has one fixed
+schema: `pattern_id | actor | action_verb | time_pattern | source_signal |
+mechanical | last_reviewed | rationale`. The AWS pattern families this skill
+cites are `pattern_id` prefixes of rows in it. When the dispatch surfaces a
+benign-looking pattern no row covers, propose a row in that schema in the
+handoff's `tenant_ref_proposals` array:
 
-- `expected_role_assumers` — `(source_account_id, source_role_arn, target_role_arn, purpose, owner)` tuples. CI deployment roles, audit roles, Terraform Cloud runners. Required for Step 1's cross-account FP.
-- `cloudformation_stack_roles` — `(stack_name, role_arn, account_id, owner)`. Stack-managed roles whose privesc-looking IAM mutations are stack updates. Required for Step 4's CFN FP.
-- `ecs_task_role_baseline` — `(task_role_arn, baseline_actions, baseline_resources, schedule)`. Task roles legitimately calling SecretsManager / SSM on schedule. Required for Step 5's ECS FP.
-- `imdsv1_legacy_hosts` — `(instance_id, account_id, owner, deprecation_target_date)`. Instances pinned to IMDSv1 with migration timelines. Required for Step 1's IMDSv1 FP.
-- `external_account_trusted` — `(external_account_id, purpose, owner, trust_basis)`. Vendor SaaS, partner integrations, parent-org accounts. Required for Step 1's cross-account FP.
-- `documented_outbound_jobs` — `(source, destination, schedule, byte_budget, owner)`. Scheduled backup / replication / analytics jobs. Required for Step 5's S3 FP.
+| `pattern_id` prefix | `actor` / `action_verb` | `rationale` carries | Used by |
+|---|---|---|---|
+| `expected-role-assumers` | source role ARN / `AssumeRole` on the target role | source account, target role ARN, purpose, owner | Step 1 cross-account FP |
+| `cloudformation-stack-roles` | stack role ARN / the IAM mutation | stack name, account, owner | Step 4 CFN FP |
+| `ecs-task-role-baseline` | task role ARN / baseline actions | baseline resources (schedule in `time_pattern`) | Step 5 ECS FP |
+| `imdsv1-legacy-hosts` | instance role ARN / IMDSv1 credential use | instance id, owner, deprecation target date | Step 1 IMDSv1 FP |
+| `external-account-trusted` | external role ARN / `AssumeRole` | external account id, purpose, owner, trust basis | Step 1 cross-account FP |
+| `documented-outbound-jobs` | job principal / data-plane read | destination, byte budget, owner (schedule in `time_pattern`) | Step 5 S3 FP |
 
 Proposals are candidates; the operator confirms after the verifier
 closes the disposition.
@@ -552,13 +556,13 @@ five-check protocol runs.
   identity is unknown to the IdP skill that owns it; OR a
   `cloudtrail:StopLogging` event from a non-baseline principal; OR
   `kms:ScheduleKeyDeletion` against a documented production-data key.
-- **`false_positive`** — `expected_role_assumers` register match
+- **`false_positive`** — `expected-role-assumers` register match
   with all three fields (source account, source role, target role),
   the schedule alignment, AND identical API surface as documented
-  prior runs of the same job; OR `imdsv1_legacy_hosts` register
+  prior runs of the same job; OR `imdsv1-legacy-hosts` register
   match with a current-date deprecation target (expired deprecation
   targets do not kill — they escalate); OR
-  `cloudformation_stack_roles` match with the `invokedBy` field
+  `cloudformation-stack-roles` match with the `invokedBy` field
   confirming the stack origin.
 - **`downgraded`** — anomalous discovery activity (`iam:ListUsers`,
   `iam:ListAccessKeys` bursts) without any write action in the
@@ -580,45 +584,22 @@ A finding L2 cannot disposition without an IdP-side pull is
 
 ## Activity Log Convention
 
-Every `vigil assess log` row carries the following `metadata_json`
-fields. FTS over `metadata_json` is how the report-writer assembles
-the per-platform narrative.
-
-```json
-{
-  "tier": "L2",
-  "alert_external_id": "<SIEM-or-GuardDuty-finding-id>",
-  "platform": "aws",
-  "skill_loaded": "aws-cloudtrail-investigation",
-  "disposition": "confirmed|false_positive|downgraded|disputed",
-  "confidence": "low|medium|high",
-  "confidence_rationale": "<one-line citation>",
-  "mitre_techniques": ["T1078.004", "T1098.001"],
-  "aws_account_id": "<12-digit-account-id>",
-  "principal_arn": "<arn:aws:iam::...:user|role/...>",
-  "federated_source": "entra|okta|iam-identity-center|null",
-  "imdsv1_detected": false,
-  "key_dormant_days": 47,
-  "athena_query_id": "<QueryExecutionId>",
-  "athena_bytes_scanned": 12345678,
-  "time_window_utc": ["2026-05-01T00:00:00Z", "2026-05-15T23:59:59Z"]
-}
-```
-
-The activity entries themselves run through:
+The dispatch writes one closing `vigil assess log` row; the investigator
+role's closing verbs own its exact shape, with a small metadata object:
 
 ```bash
-vigil assess log <agent-name> \
-  "<short title — Step N for <finding-slug>>" \
-  investigation_step \
-  "<one-line result summary>" \
+vigil assess log <agent-id> "investigation pass completed" investigation_pass_completed \
+  "<one-line result summary for <finding-slug>>" \
   --actor-kind agent \
-  --metadata-file metadata.json
+  --metadata-inline '{"tier":"L2","finding_slug":"<slug>","platform":"aws","confidence":"<low|medium|high>"}'
 ```
 
-The CLI verb is `vigil assess log`; spell it exactly, because any
-other spelling (such as `log` with a trailing `-entry`) does not route
-and its entries never land in `activity_entries`.
+`vigil assess host-exec` records every pull, so
+`vigil assess command-run list --route host_exec` is the step-by-step
+record. Row metadata is filterable after
+`vigil assess fetch 'activity-entries' --paginate`, not full-text searchable;
+principal ARNs, Athena query ids and the time window belong in the finding's
+`details` and the handoff.
 
 ## Output Contract
 
@@ -660,7 +641,7 @@ L2 dispatch closes with a handoff JSON at
       {"artifact_id": "<id>", "kind": "ir_evidence", "produced_by": "Step 4"}
     ],
     "tenant_ref_proposals": [
-      {"register": "external_account_trusted", "entry": {"...": "..."}}
+      {"pattern_id": "external-account-trusted-<partner>", "actor": "...", "action_verb": "AssumeRole", "time_pattern": "...", "source_signal": "...", "mechanical": false, "last_reviewed": "<YYYY-MM-DD>", "rationale": "..."}
     ],
     "cross_source_timeline_path": "$ENGAGEMENT_DIR/ir/evidence/<finding>_timeline.md"
   }
@@ -702,16 +683,7 @@ a malformed dispatch the verifier rejects.
    vigil assess artifact mark-scratch <artifact-id>
    ```
 
-4. **Log the handoff entry.** Use the verb `vigil assess log` (see
-   Activity Log Convention above for the shorthand pitfall).
-
-   ```bash
-   vigil assess log <agent-name> "aws-cloudtrail-handoff" \
-     handoff \
-     "L2 AWS CloudTrail investigation closed: <one-line summary>" \
-     --actor-kind agent \
-     --metadata-file metadata.json
-   ```
+4. **Write the closing activity row** shown in Activity Log Convention.
 
 5. **Emit the handoff JSON.**
 
@@ -745,7 +717,7 @@ does not address it.
   PrivateLink endpoint may be in play).
 - **Confusing CI `sts:AssumeRole` with attacker assume-role.**
   Terraform / Atlantis / Spacelift / Drone CI assumes deployment
-  roles all day. Kill requires `external_account_trusted` entry +
+  roles all day. Kill requires an `external-account-trusted` register row +
   `sourceipaddress` in the CI provider's documented egress +
   matching userAgent. Two of three escalates.
 - **Missing `recipientAccountId` for cross-account events.**

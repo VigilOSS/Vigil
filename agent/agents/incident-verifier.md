@@ -145,7 +145,7 @@ vigil assess finding verify <slug> --status confirmed --reason "<one-paragraph r
       {"check": 2, "result": "PASS", "...": "..."}
     ],
     "devils_advocate": [
-      {"hypothesis": "<text>", "counter_evidence_ref": "<artifact_id>", "discharged": true}
+      {"hypothesis": "<text>", "counter_evidence_ref": "<artifact_id>", "outcome": "ruled_out"}
     ]
   }'
 
@@ -160,11 +160,9 @@ vigil assess finding verify <slug> --status false_positive --reason "<one-paragr
 ```
 
 Repeat `--proof-receipt-id` when a decision depends on several observations from the same
-independent verifier dispatch. `finding verify`'s payload schema (`FindingVerifyRequest`,
-`extra="forbid"`) accepts `verification_status`, `reason_code`, `reason_text`, `new_severity`,
-`evidence_ref`, `artifact_ref`, `notes`, `source_name`, `details`, `provenance`,
-`proof_receipt_ids`, `confirm_check`, `counter_check`, and `severity_variance`; anything else belongs under
-`details`, since the top level rejects unknown keys.
+independent verifier dispatch. `vigil assess contract "finding verify"` owns the payload; the
+top level refuses unknown keys, so role fields (`checks`, `devils_advocate`, `kill_reason`, …)
+go under `details`.
 
 `vigil blue verify` (no `--details-inline`) still hard-gates on an incident-verifier dispatch
 referencing the finding — bypassing it means you also bypass that gate, so pass `--force`'s
@@ -226,7 +224,7 @@ Categories of verifier-surfaced gaps:
 - Read the L2 finding and handoff through the backend (`fetch findings/<slug>` + `agent render-handoff <l2-agent-id>`), NOT by re-reading dispatch response text
 - Resolve every `evidence_refs[]` artifact ID via `vigil assess artifact get <id>` — the artifact index is chain-of-custody
 - Apply ALL five checks. Skipping a check (or short-circuiting on a confident Check 1 PASS) is not symmetric-bar compliant. Record PASS/KILL/DOWNGRADE/ESCALATE per check on the verification payload's `checks[]` array
-- Enumerate the devil's-advocate hypothesis explicitly in `devils_advocate[]` with the counter-evidence artifact ID. Discharged (proven benign or proven adversarial with citation) goes in with `discharged=true`; unresolved goes in with `discharged=false` and `verification_status` becomes `disputed`
+- Enumerate each devil's-advocate hypothesis in `devils_advocate[]` with the counter-evidence artifact ID and an `outcome`: `ruled_out` (cited evidence disproves the benign explanation), `holds` (same-bar evidence supports it — `false_positive`, or `downgraded` when it explains only part of the alert), or `unresolved` (neither — `verification_status` becomes `disputed`)
 - Counter-check fields cite the artifact ID, source feed, and observation that falsifies the claim. "Looks legitimate" is not counter-check evidence; a tenant-ref match is useful only when its matching fields are explicit and backed by a proof receipt
 - Stay UTC. Convert to local only for the report's executive summary
 - Artifacts are permanent. `false_positive` findings keep their artifacts; mark investigation-irrelevant artifacts via `vigil assess artifact mark-scratch <id>`
@@ -267,13 +265,12 @@ Before your dispatch returns, run in this order:
 
 7. **Record activity entries** for state-changing events: `vigil assess log` with `--actor-kind agent`, `action=verification_completed`, and `--metadata-inline` carrying `{tier:"L3", finding_slug, disposition, confidence, mitre_techniques[], devils_advocate_count, escalated_reasons[]}`.
 
-8. **Emit the handoff JSON** via `vigil assess agent handoff --agent-id <agent-id> --from-json <path>`. Required fields:
-   - `disposition` — set to the disposition for this dispatch's finding (singular when the dispatch was one finding; an array of `{slug, disposition}` when item-iterating was authorized, though `deep-manual` is the default)
-   - `evidence_refs[]` — artifact IDs (NOT local paths) for every artifact cited across the five checks
-   - `coverage_gaps[]` — every gap the verifier surfaced (missing cross-platform correlation, missing tenant-ref consultation, retention-expired telemetry, identity-mapping ambiguity)
-   - `mitre_techniques[]` — the final post-audit technique list
-   - `tenant_ref_paths_consulted[]` — every tenant ref path actually consulted by Check 5 (devil's advocate)
-   - `cross_platform_correlation_notes` — non-empty when `platforms.length > 1`; explicitly states whether L2's correlation paragraph satisfied the Check-4 reproduction bar
+8. **Emit the handoff JSON** via `vigil assess agent handoff --agent-id <agent-id> --from-json <path>`. Top-level `coverage_gaps[]` (`{area, reason, recommended_followup}` objects) names every gap the verifier surfaced (missing cross-platform correlation, missing tenant-ref consultation, retention-expired telemetry, identity-mapping ambiguity). Under `extras`:
+   - `extras.disposition` — the `verification_status` recorded for this dispatch's finding (singular when the dispatch was one finding; an array of `{slug, disposition}` when item-iterating was authorized, though `deep-manual` is the default)
+   - `extras.evidence_refs[]` — artifact IDs (NOT local paths) for every artifact cited across the five checks
+   - `extras.mitre_techniques[]` — the final post-audit technique list
+   - `extras.tenant_ref_paths_consulted[]` — every tenant ref path actually consulted by Check 5 (devil's advocate)
+   - `extras.cross_platform_correlation_notes` — non-empty when `platforms.length > 1`; explicitly states whether L2's correlation paragraph satisfied the Check-4 reproduction bar
 
 ## Output Contract
 
