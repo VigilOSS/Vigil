@@ -92,9 +92,37 @@
     "analysis_priority": {
       "maximum": 100,
       "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ],
+      "default": null,
       "title": "Analysis Priority",
-      "type": "integer",
-      "description": "Priority score combining classification tier, git churn, entry-point proximity, and past CVE history. critical: 80-100, high: 50-79, medium: 20-49, low: 5-19, skip: 0."
+      "description": "Omit it: the backend computes it from the classification tier, the file's git churn rank, entry_point_hops and security_history, and returns the components. A supplied value must sit in the tier's band: critical: 80-100, high: 50-79, medium: 20-49, low: 5-19, skip: 0."
+    },
+    "entry_point_hops": {
+      "maximum": 2,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ],
+      "default": null,
+      "description": "Call hops from the nearest entry point: 0 is the entry itself (+15), 1 one hop (+10), 2 two hops (+5); omitted or null is farther (+0).",
+      "title": "Entry Point Hops"
+    },
+    "security_history": {
+      "enum": [
+        "cve_id",
+        "security_commit"
+      ],
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "description": "cve_id: a code-history commit that changed the file names a CVE or GHSA id (+20); security_commit: another security-relevant commit changed it (+10). Omitted, the ingest's has_past_cve_fix flag scores +10.",
+      "title": "Security History"
     },
     "skip_reason": {
       "default": "",
@@ -113,8 +141,7 @@
   },
   "required": [
     "file_id",
-    "classification",
-    "analysis_priority"
+    "classification"
   ],
   "title": "Code File Classification",
   "type": "object",
@@ -253,7 +280,8 @@
         "NETWORK-INPUT",
         "PROTOCOL-FIELD"
       ],
-      "analysis_priority": 95
+      "entry_point_hops": 0,
+      "security_history": "cve_id"
     }
   ]
 }

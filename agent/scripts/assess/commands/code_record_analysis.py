@@ -426,7 +426,62 @@ def run(args) -> None:
             **({"supersede_queue_item_id": supersede_queue_item_id} if supersede_queue_item_id else {}),
         },
     )
-    responses = []
+    responses: list[dict] = []
+    # Where the run is, so a failure can say which items landed, which one
+    # failed, and which never left this process.
+    progress = {"index": None, "sent": False}
+    try:
+        created = _post_results(
+            cfg,
+            results,
+            supersede_queue_item_id=supersede_queue_item_id,
+            responses=responses,
+            progress=progress,
+        )
+    except BaseException:
+        _report_partial_failure(
+            cfg,
+            json_path=json_path,
+            submit_snapshot=submit_snapshot,
+            results=results,
+            responses=responses,
+            progress=progress,
+            supersede_queue_item_id=supersede_queue_item_id,
+        )
+        raise
+
+    response_snapshot = write_json_snapshot(
+        cfg.engagement_dir,
+        category="code-analysis-response",
+        label=json_path.stem,
+        payload=responses,
+        source_path=str(submit_snapshot),
+        metadata={"command": "code-record analysis", "count": len(results)},
+    )
+
+    print("\n=== Analysis Results Summary ===")
+    print(f"Results recorded: {created}")
+    print(f"Audit snapshots: {submit_snapshot.name}, {response_snapshot.name}")
+
+    dispositions = Counter(r.get("disposition", "unknown") for r in results)
+    for d, count in sorted(dispositions.items()):
+        print(f"  {d}: {count}")
+
+
+def _item_label(index: int, result: dict) -> str:
+    """Name an item the way validation does, plus the queue item it settles."""
+    return f"item {index} (queue item {int(result['queue_item_id'])})"
+
+
+def _post_results(
+    cfg,
+    results: list[dict],
+    *,
+    supersede_queue_item_id: int | None,
+    responses: list[dict],
+    progress: dict,
+) -> int:
+    """Post each receipt in order, appending every verified response as it lands."""
     with AssessmentClient(cfg.base_url, cfg.engagement_key) as client:
         created = 0
         current_by_queue: dict[int, list[dict]] = {}
@@ -441,7 +496,8 @@ def run(args) -> None:
             current_by_queue[supersede_queue_item_id] = current
             if any(int(row.get("queue_item_id", -1)) != supersede_queue_item_id for row in current):
                 raise AssessError("backend returned receipts for a different queue item")
-        for result in results:
+        for index, result in enumerate(results):
+            progress["index"], progress["sent"] = index, False
             submitted = dict(result)
             if supersede_queue_item_id is not None:
                 current = current_by_queue[supersede_queue_item_id]
@@ -462,6 +518,7 @@ def run(args) -> None:
                 current_by_queue[supersede_queue_item_id] = [
                     row for row in current if int(row["id"]) != predecessor
                 ]
+            progress["sent"] = True
             resp = client.post("code/analysis-results", submitted)
             expected = {
                 "queue_item_id": int(result["queue_item_id"]),
@@ -482,12 +539,14 @@ def run(args) -> None:
             )
             _require_canonical_source_receipt_response(resp, submitted=submitted)
             responses.append(resp)
+            progress["index"] = None
             created += 1
             disp = result.get("disposition", "?")
             callable_count = len(resp["callable_refs"])
             span_count = len(resp["reviewed_spans"])
             print(
-                f"  Recorded: {result.get('receipt_kind', 'file')} receipt "
+                f"  Recorded: {_item_label(index, result)} "
+                f"{result.get('receipt_kind', 'file')} receipt "
                 f"({callable_count} callables, {span_count} spans; "
                 f"binding={resp['receipt_binding_status']}) → {disp}"
             )
@@ -497,20 +556,116 @@ def run(args) -> None:
             depth_floor = resp.get("depth_floor_triggers")
             if isinstance(depth_floor, dict):
                 print(f"  {depth_floor.get('detail', '')}")
+    return created
 
-    response_snapshot = write_json_snapshot(
-        cfg.engagement_dir,
-        category="code-analysis-response",
-        label=json_path.stem,
-        payload=responses,
-        source_path=str(submit_snapshot),
-        metadata={"command": "code-record analysis", "count": len(results)},
+
+def _report_partial_failure(
+    cfg,
+    *,
+    json_path: Path,
+    submit_snapshot: Path,
+    results: list[dict],
+    responses: list[dict],
+    progress: dict,
+    supersede_queue_item_id: int | None,
+) -> None:
+    """Name what landed, what failed and what never left, before the error propagates.
+
+    Receipts post one at a time, so a failure partway leaves the earlier ones
+    durable. Re-running the whole file would re-post those against leases they
+    already spent, so the never-sent items are written as a file this verb
+    accepts unchanged, and the response snapshot keeps what did land. Notices
+    go to stderr; the caller re-raises the original error, so the exit status
+    stays non-zero.
+    """
+    landed = len(responses)
+    failed_index = progress["index"]
+    first_unsent = failed_index + 1 if failed_index is not None else landed
+    unsent = list(enumerate(results))[first_unsent:]
+    supersede_flag = (
+        f" --supersede {supersede_queue_item_id}" if supersede_queue_item_id else ""
     )
 
-    print("\n=== Analysis Results Summary ===")
-    print(f"Results recorded: {created}")
-    print(f"Audit snapshots: {submit_snapshot.name}, {response_snapshot.name}")
+    def emit(message: str) -> None:
+        print(message, file=sys.stderr)
 
-    dispositions = Counter(r.get("disposition", "unknown") for r in results)
-    for d, count in sorted(dispositions.items()):
-        print(f"  {d}: {count}")
+    emit(
+        f"code-record analysis: stopped with {landed} of {len(results)} receipt(s) "
+        "recorded; the error is printed after this summary."
+    )
+    emit(
+        "  Landed (durable; do not re-post): "
+        + (", ".join(_item_label(i, results[i]) for i in range(landed)) or "none")
+    )
+    if failed_index is not None:
+        failed = results[failed_index]
+        queue_item_id = int(failed["queue_item_id"])
+        if progress["sent"]:
+            outcome = (
+                "it was sent; if the error says the write may have committed, inspect "
+                f"`vigil assess fetch 'code/analysis-results?queue_item_id={queue_item_id}'` "
+                "before re-posting it"
+            )
+        else:
+            outcome = "it was refused before it was sent"
+        emit(f"  Failed: {_item_label(failed_index, failed)}; {outcome}.")
+    if unsent:
+        emit(
+            "  Never sent: "
+            + ", ".join(_item_label(index, result) for index, result in unsent)
+        )
+
+    try:
+        response_snapshot = write_json_snapshot(
+            cfg.engagement_dir,
+            category="code-analysis-response",
+            label=json_path.stem,
+            payload=responses,
+            source_path=str(submit_snapshot),
+            metadata={
+                "command": "code-record analysis",
+                "count": landed,
+                "submitted": len(results),
+                "incomplete": True,
+                **({"failed_item_index": failed_index} if failed_index is not None else {}),
+            },
+        )
+        emit(f"  Response snapshot for the landed receipt(s): {response_snapshot}")
+    except Exception as exc:  # the original error still propagates
+        emit(f"  Could not write the response snapshot: {exc}")
+
+    if not unsent:
+        if failed_index is not None:
+            emit(
+                "  Resume: fix the failed item, then re-post it alone with "
+                f"`vigil assess code-record analysis <file holding only that item>{supersede_flag}`."
+            )
+        return
+    if landed == 0 and failed_index is None:
+        emit(
+            "  Resume: nothing was sent; re-run "
+            f"`vigil assess code-record analysis {json_path}{supersede_flag}` once the error is fixed."
+        )
+        return
+    try:
+        unsent_path = write_json_snapshot(
+            cfg.engagement_dir,
+            category="code-analysis-unsent",
+            label=json_path.stem,
+            payload=[result for _index, result in unsent],
+            source_path=str(submit_snapshot),
+            metadata={"command": "code-record analysis", "count": len(unsent)},
+        )
+    except Exception as exc:  # the original error still propagates
+        emit(
+            f"  Could not write the never-sent items to a file ({exc}); re-post items "
+            f"{first_unsent} to {len(results) - 1} of {json_path} as a new file."
+        )
+        return
+    failed_step = (
+        "fix the failed item and re-post it alone, then " if failed_index is not None else ""
+    )
+    emit(
+        f"  Resume: {failed_step}post the never-sent item(s) with "
+        f"`vigil assess code-record analysis {unsent_path}{supersede_flag}`."
+    )

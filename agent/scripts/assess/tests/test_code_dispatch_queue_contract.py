@@ -366,25 +366,28 @@ def test_code_dispatch_queue_rejects_empty_submission_before_opening_client(
     assert "does not contain any queue items" in capsys.readouterr().err
 
 
-def test_code_dispatch_queue_requires_explicit_priority(monkeypatch, tmp_path, capsys):
+def test_code_dispatch_queue_leaves_an_omitted_priority_to_the_backend(monkeypatch, tmp_path):
+    """The backend fills a queue item's priority from the file's stored
+    analysis_priority and refuses only an explicit value that disagrees."""
     queue_path = tmp_path / "missing-priority.json"
     queue_path.write_text(json.dumps([{"file_id": 7}]), encoding="utf-8")
-    posted = False
+    _install_snapshot_stub(monkeypatch, tmp_path)
+    posted = []
 
     class FakeClient(StubClient):
-        def post(self, _endpoint: str, _payload: dict[str, object]):
-            nonlocal posted
-            posted = True
-            return {}
+        def post(self, _endpoint, payload):
+            posted.append(payload)
+            return {
+                "mode": "initial", "inserted": 1, "updated": 0,
+                "already_active": 0, "conflicts": 0, "reanalysis": 0,
+                "total": 1, "outcomes": [],
+            }
 
     monkeypatch.setattr(code_dispatch, "AssessmentClient", FakeClient)
-
-    with pytest.raises(SystemExit) as excinfo:
-        code_dispatch._queue(_config(tmp_path), str(queue_path))
-
-    assert excinfo.value.code == 1
-    assert posted is False
-    assert "Queue item requires explicit priority" in capsys.readouterr().err
+    code_dispatch._queue(_config(tmp_path), str(queue_path))
+    assert posted[0]["items"] == [
+        {"file_id": 7, "batch_theme": "", "slot_types": [], "guidance_hypotheses": []}
+    ]
 
 
 def test_code_dispatch_queue_conflict_exits_nonzero_after_rendering_outcomes(

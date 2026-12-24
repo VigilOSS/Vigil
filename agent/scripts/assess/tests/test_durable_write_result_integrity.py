@@ -38,9 +38,15 @@ def _config(_engagement_dir):
     )
 
 
+_ACME_REPO = {"id": 7, "repo_key": "acme-api", "active_generation": 3,
+              "source_manifest_digest": "a" * 64, "repo_role": "analysis"}
+
+
 def _strict_record_client(monkeypatch, module, response: dict):
     client = _ContextClient(response)
     client.post = lambda _endpoint, _payload: client.response
+    # Code-record verbs check their snapshot identity against the repository row.
+    client.get = lambda endpoint: _ACME_REPO if endpoint == "code/repos/7" else None
     monkeypatch.setattr(module, "AssessmentClient", lambda *_args: client)
     monkeypatch.setattr(module, "load_config", _config)
     return client

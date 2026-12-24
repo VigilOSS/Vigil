@@ -104,7 +104,7 @@ def test_readiness_blocker_names_its_repo_and_repair_verb(capsys):
     )
     out = capsys.readouterr().out
     assert "[structural_index_stale] (repo 42)" in out
-    assert "[integrity; non-overrideable]" in out
+    assert "[cannot be forced]" in out
     assert "repair: vigil assess code-index build <snapshot-dir>/source --repo-id 42" in out
     # A blocker with no known repair verb gets no invented one.
     assert "[files_unclassified] 12 files remain unclassified" in out

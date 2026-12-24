@@ -26,7 +26,10 @@ class _RecordingClient(StubClient):
     def __init__(self) -> None:
         self.posts: list[tuple[str, dict]] = []
 
-    def get(self, _endpoint: str):
+    def get(self, endpoint: str):
+        if endpoint == "code/repos/7":
+            return {"id": 7, "repo_key": "acme-api", "active_generation": 3,
+                    "source_manifest_digest": _DIGEST, "repo_role": "analysis"}
         return []
 
     def post(self, endpoint: str, payload: dict):

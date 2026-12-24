@@ -6,6 +6,7 @@ from fnmatch import fnmatch
 import hashlib
 import json
 import re
+import shlex
 import signal
 import stat
 import sys
@@ -53,6 +54,14 @@ _MAX_QUEUE_LOOKUP_PAGES = 50
 _MAX_REPORTED_UNCLAIMED_IDS = 100
 _PROCESS_DESCRIPTOR_PATH = re.compile(r"/(?:dev|proc/self)/fd/[0-9]+")
 _DONE_DISPOSITIONS = ("clean", "finding", "suspicious", "skipped")
+# A lease that ends without a review verdict closes with its own verb, not
+# `done`: (verb, what it records, its trailing arguments).
+_LEASE_CLOSING_VERBS = {
+    "needs-context": (
+        "needs-context", "A review that needs more context", "[expansion-json-file]",
+    ),
+    "error": ("error", "An analysis that failed", "[notes]"),
+}
 
 # Mirrors the backend's QueueAdoptLeaseRequest default and QueueResetStaleRequest
 # bounds so one window definition drives both recovery verbs. Pinned by
@@ -1739,6 +1748,16 @@ def _fetch(cfg, limit: int, agent_name: str, filters: dict[str, object] | None =
             _explain_empty_claim(client, filters, agent_name=agent_name)
 
     print(f"Saved audit snapshot: {snapshot.name}", file=sys.stderr)
+    if isinstance(result, list) and result:
+        # One background keepalive per lane renews every lease this claim
+        # granted and stops on each lease's own answer, or with its owner.
+        print(
+            "Keep these leases alive while the lane works (one background process; "
+            "it stops when each item closes, when the lane's shell exits, or when "
+            "the dispatch ends): vigil assess code-dispatch heartbeat --keepalive "
+            f"--claims-file {shlex.quote(str(snapshot))} --owner-pid $PPID &",
+            file=sys.stderr,
+        )
     print(json.dumps(result, indent=2, ensure_ascii=False))
 
 
@@ -1838,8 +1857,15 @@ def _done(
     ids = [_validate_single_id(id_list)]
     normalized_disposition = disposition.strip().lower()
     if normalized_disposition not in _DONE_DISPOSITIONS:
+        route = _LEASE_CLOSING_VERBS.get(normalized_disposition.replace("_", "-"))
         print(
-            f"ERROR: invalid disposition {disposition!r}; expected one of: {', '.join(_DONE_DISPOSITIONS)}",
+            f"ERROR: invalid disposition {disposition!r}; expected one of: {', '.join(_DONE_DISPOSITIONS)}"
+            + (
+                f". {route[1]} closes with its own verb: vigil assess code-dispatch "
+                f"{route[0]} {ids[0]} {agent_name} {lease_token} {route[2]}"
+                if route
+                else ""
+            ),
             file=sys.stderr,
         )
         sys.exit(1)
@@ -3047,10 +3073,11 @@ def _normalize_queue_items(cfg, raw_items: list[dict], *, mode: str = "initial")
             sys.exit(1)
 
         file_ids = _resolve_queue_file_ids(entry, code_files, queue_rows)
-        if mode == "initial" and entry.get('priority') in (None, ""):
-            print("Queue item requires explicit priority", file=sys.stderr)
-            sys.exit(1)
+        # Omitted, the backend fills it from the file's stored analysis_priority
+        # and refuses only a supplied value that disagrees.
         priority = entry.get('priority')
+        if priority == "":
+            priority = None
         if priority is not None and type(priority) is not int:
             print("Queue priority must be an integer", file=sys.stderr)
             sys.exit(1)
@@ -3100,8 +3127,9 @@ def _queue(
     """Queue analysis items into the backend analysis queue.
 
     Items may include batch_theme, slot_types, and guidance_hypotheses fields
-    alongside the existing format; these are normalized (explicit priority
-    validated, string lists flattened) before posting.
+    alongside the existing format; these are normalized (a supplied priority
+    validated, an omitted one left to the backend, string lists flattened)
+    before posting.
     """
     queue_items_file = resolve_input_path(queue_items_file, cfg.engagement_dir)
     fp = Path(queue_items_file)

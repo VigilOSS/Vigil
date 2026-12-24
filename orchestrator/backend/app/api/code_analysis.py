@@ -249,7 +249,28 @@ class CodeFileClassification(BaseModel):
     slot_types: list[CodeSlotType] | None = None
     context_tags: list[CodeContextTag] | None = None
     language: str | None = Field(default=None, max_length=64)
-    analysis_priority: int = Field(strict=True, ge=0, le=100)
+    # Omitted (or null), the backend computes it (`computed_analysis_priority`):
+    # the tier base, the file's churn rank, `entry_point_hops` and its security
+    # history, capped inside the tier. A supplied value must sit in the tier's band.
+    analysis_priority: int | None = Field(default=None, strict=True, ge=0, le=100)
+    entry_point_hops: int | None = Field(
+        default=None,
+        strict=True,
+        ge=0,
+        le=2,
+        description=(
+            "Call hops from the nearest entry point: 0 is the entry itself (+15), "
+            "1 one hop (+10), 2 two hops (+5); omitted or null is farther (+0)."
+        ),
+    )
+    security_history: Literal["cve_id", "security_commit"] | None = Field(
+        default=None,
+        description=(
+            "cve_id: a code-history commit that changed the file names a CVE or GHSA id "
+            "(+20); security_commit: another security-relevant commit changed it (+10). "
+            "Omitted, the ingest's has_past_cve_fix flag scores +10."
+        ),
+    )
     # Required by the service when classification='skip' and refused otherwise:
     # classifying a file `skip` is the same exclusion `code-dispatch done
     # skipped` makes later, and coverage only accounts a skip that says why.
@@ -2165,6 +2186,15 @@ def list_variant_check_receipts(
     )
 
 
+@router.get("/variant-parents")
+def get_variant_parent_set(
+    engagement_key: str,
+    repo_id: int = Query(gt=0),
+) -> dict[str, Any]:
+    engagement = get_engagement_or_404(engagement_key)
+    return code_analysis.current_variant_parent_set(engagement.id, repo_id)
+
+
 @router.post("/fuzz/decision", status_code=status.HTTP_201_CREATED)
 async def create_fuzz_decision(
     engagement_key: str,
@@ -2338,6 +2368,13 @@ def get_readiness(
     target_phase: Literal["classify-map", "hunt", "verify-variant", "fuzz", "complete"] = Query(),
     include_debt_paths: bool = False,
     include_coverage: bool = False,
+    full_lists: bool = Query(
+        default=False,
+        description=(
+            "Lift the cap on every blocker's sample_paths / sample_slugs / "
+            "sample_item_ids list (omitted is then 0)."
+        ),
+    ),
 ) -> dict[str, Any]:
     engagement = get_engagement_or_404(engagement_key)
     return code_analysis.code_readiness(
@@ -2345,6 +2382,7 @@ def get_readiness(
         target_phase=target_phase,
         include_debt_paths=include_debt_paths,
         include_coverage=include_coverage,
+        full_lists=full_lists,
     )
 
 

@@ -697,6 +697,27 @@ _BLOCKER_REPAIRS = {
 }
 
 
+# The list keys a readiness blocker names its items under (`code_readiness`),
+# each with its rendered label and the noun its `full_list` read lists.
+_BLOCKER_LISTS = (
+    ('sample_paths', 'files', 'file'),
+    ('sample_slugs', 'findings', 'finding'),
+    ('sample_item_ids', 'items', 'item'),
+)
+# `transition_phase._DELIVERABLE_QC_GATE`: the one kind of blocker an audited
+# `--force` may override on the code `complete` edge.
+_DELIVERABLE_QC_GATE = 'deliverable_qc'
+
+
+def _force_note(target_phase: str, blocker: dict) -> str:
+    """Whether `transition-phase --force` can open this blocker."""
+    if blocker.get('gate') == _DELIVERABLE_QC_GATE:
+        return " [deliverable QC; an audited --force --reason can override]"
+    if blocker.get('overrideable') is not True or target_phase == 'complete':
+        return " [cannot be forced]"
+    return ""
+
+
 def _print_transition_readiness(
     target_phase: str,
     readiness: dict,
@@ -721,21 +742,22 @@ def _print_transition_readiness(
                 continue
             code = blocker.get('code', 'unknown')
             message = blocker.get('message', 'Unnamed readiness blocker')
-            integrity = " [integrity; non-overrideable]" if blocker.get('overrideable') is False else ""
             # With several repos in scope, a blocker without its repo_id names
             # no repair target.
             repo_id = blocker.get('repo_id')
             scope = f" (repo {repo_id})" if repo_id not in (None, '') else ""
-            print(f"  - [{code}]{scope} {message}{integrity}")
-            sample = blocker.get('sample_paths')
-            if isinstance(sample, list) and sample:
+            print(f"  - [{code}]{scope} {message}{_force_note(target_phase, blocker)}")
+            for key, label, every in _BLOCKER_LISTS:
+                sample = blocker.get(key)
+                if not isinstance(sample, list) or not sample:
+                    continue
                 omitted = blocker.get('omitted') or 0
                 print(
-                    "      files: " + ", ".join(str(path) for path in sample)
+                    f"      {label}: " + ", ".join(str(value) for value in sample)
                     + (f" (+{omitted} more)" if omitted else "")
                 )
                 if blocker.get('full_list'):
-                    print(f"      every file: {blocker['full_list']}")
+                    print(f"      every {every}: {blocker['full_list']}")
             repair = _BLOCKER_REPAIRS.get(str(code))
             if repair:
                 print(f"      repair: {repair(repo_id)}")

@@ -13,11 +13,12 @@ from assess.lib.code_record_input import (
     sha256,
 )
 from assess.lib.code_snapshot import MAX_JSON_ARTIFACT_BYTES, read_bounded_regular_file
+from assess.lib.code_snapshot_binding import IDENTITY_FIELDS, fill_record_identity
 from assess.lib.config import input_path, load_config
 from assess.lib.contracts import MAX_VARIANT_PARENT_FINDINGS
 
 
-_REQUIRED_FIELDS = frozenset(
+_FIELDS = frozenset(
     {
         "dispatch_id",
         "file_id",
@@ -41,6 +42,10 @@ def register(subparsers) -> None:
     p = subparsers.add_parser(
         "variant-check",
         help="Record one completed, dispatch-bound per-file variant check",
+        description="repo_id, repo_generation and source_manifest_digest may be omitted: the "
+                    "CLI fills them from the repository's current snapshot (repo_id selects the "
+                    "repository; without it the engagement's one analysis repository is used). "
+                    "A supplied value must equal the current one.",
     )
     p.add_argument(
         "receipt_json",
@@ -135,7 +140,7 @@ def _validate_bounded_string(
 
 def _validate_payload(payload: dict[str, object], *, dispatch_from_agent_id: bool = False) -> None:
     keys = set(payload)
-    missing = set(_REQUIRED_FIELDS - keys)
+    missing = set(_FIELDS - keys) - set(IDENTITY_FIELDS)
     if dispatch_from_agent_id:
         missing.discard("dispatch_id")
     if missing:
@@ -145,17 +150,17 @@ def _validate_payload(payload: dict[str, object], *, dispatch_from_agent_id: boo
             else ""
         )
         _fail(f"missing required fields: {', '.join(sorted(missing))}{hint}")
-    unknown = keys - _REQUIRED_FIELDS
+    unknown = keys - _FIELDS
     if unknown:
         _fail(f"unknown fields: {', '.join(sorted(unknown))}")
 
-    for field in ("dispatch_id", "file_id", "repo_id"):
+    for field in ("dispatch_id", "file_id", "repo_id", "repo_generation"):
         if field in payload:
             _validate_positive_integer(payload, field)
-    _validate_positive_integer(payload, "repo_generation")
 
     for field in ("source_manifest_digest", "file_sha256"):
-        sha256("variant-check", payload, field)
+        if field in payload:
+            sha256("variant-check", payload, field)
 
     parent_slugs = payload["parent_finding_slugs"]
     if not isinstance(parent_slugs, list):
@@ -195,6 +200,7 @@ def run(args) -> None:
                 client, payload, agent_id, label="variant-check",
                 operation="code-record variant-check",
             )
+        fill_record_identity(payload, client, operation="code-record variant-check")
         result = client.post("code/variant-checks", payload)
     if not isinstance(result, dict):
         _fail("backend response must be a JSON object")

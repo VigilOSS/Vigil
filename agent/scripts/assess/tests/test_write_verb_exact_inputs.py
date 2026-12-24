@@ -50,6 +50,9 @@ class _RecordingClient(StubClient):
             return self.dispatches.get(endpoint.removeprefix("dispatches/"))
         if endpoint.startswith("code/modules"):
             return []
+        if endpoint == "code/repos/7":
+            return {"id": 7, "repo_key": "acme-api", "active_generation": 3,
+                    "source_manifest_digest": "a" * 64, "repo_role": "analysis"}
         raise AssertionError(f"unexpected GET {endpoint}")
 
     def post(self, endpoint: str, body: dict):

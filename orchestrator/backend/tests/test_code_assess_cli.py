@@ -36,6 +36,21 @@ class _FakeClientBase:
         return False
 
 
+class _CurrentRepoClient(_FakeClientBase):
+    """Serves the repository record the code-record verbs check snapshot
+    identity against: repo 7 at generation 3, the payload helpers' binding."""
+
+    def get(self, endpoint: str):
+        assert endpoint == "code/repos/7", endpoint
+        return {
+            "id": 7,
+            "repo_key": "acme-api",
+            "active_generation": 3,
+            "source_manifest_digest": "a" * 64,
+            "repo_role": "analysis",
+        }
+
+
 _ECHO_ENGAGEMENT_DIR = object()
 
 
@@ -1886,7 +1901,7 @@ def test_code_record_variant_check_posts_exact_receipt_and_prints_backend_record
 
     _patch_load_config(monkeypatch, module)
 
-    class FakeClient(_FakeClientBase):
+    class FakeClient(_CurrentRepoClient):
         def __init__(self, base_url: str, engagement_key: str) -> None:
             assert base_url == "http://example.test"
             assert engagement_key == "eng"
@@ -2061,7 +2076,7 @@ def test_code_record_variant_check_rejects_non_object_backend_response(
     receipt_path.write_text(json.dumps(_variant_check_payload()), encoding="utf-8")
     _patch_load_config(monkeypatch, module)
 
-    class FakeClient(_FakeClientBase):
+    class FakeClient(_CurrentRepoClient):
         def post(self, _endpoint: str, _body: dict[str, object]):
             return []
 
@@ -2791,10 +2806,6 @@ def test_code_classify_accepts_exec_policy_and_priority_band():
     ("payload", "expected"),
     [
         (
-            {"file_id": 7, "classification": "low", "slot_types": []},
-            "missing required field 'analysis_priority'",
-        ),
-        (
             {
                 "file_id": 7,
                 "classification": "high",
@@ -2823,7 +2834,7 @@ def test_code_classify_accepts_exec_policy_and_priority_band():
         ),
     ],
 )
-def test_code_classify_validates_required_strict_priority_band(payload, expected):
+def test_code_classify_validates_a_supplied_priority_strictly_in_band(payload, expected):
     module = _load_assess_module("code_classify.py")
 
     errors = module._validate_classification_payload([payload])
@@ -3060,7 +3071,7 @@ def test_code_record_fuzz_completion_posts_exact_strict_json(
     backend_record = {"id": 91, **payload, "current": True}
     _patch_load_config(monkeypatch, module)
 
-    class FakeClient(_FakeClientBase):
+    class FakeClient(_CurrentRepoClient):
         def __init__(self, base_url, engagement_key):
             assert (base_url, engagement_key) == ("http://example.test", "eng")
 

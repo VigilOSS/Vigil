@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import hashlib
 import importlib.util
 import json
@@ -4227,21 +4226,25 @@ def test_streaming_fallback_requires_every_baseline_unavailable_dimension(
         )
 
 
-def test_code_record_threat_model_requires_and_posts_snapshot_binding(
+def test_code_record_threat_model_posts_the_checked_snapshot_binding(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     module = _load_command("code_record_threat_model.py", "test_bound_threat_model")
-    parser = argparse.ArgumentParser()
-    subparsers = parser.add_subparsers(dest="command")
-    module.register(subparsers)
-    with pytest.raises(SystemExit):
-        parser.parse_args(["threat-model", "7", str(tmp_path / "threat.json")])
-
     threat = tmp_path / "threat.json"
     threat.write_text('{"targets": ["parser"]}', encoding="utf-8")
     captured: dict[str, object] = {}
 
     class FakeClient(_FakeClientBase):
+        def get(self, endpoint: str):
+            assert endpoint == "code/repos/7"
+            return {
+                "id": 7,
+                "repo_key": "acme-api",
+                "active_generation": 4,
+                "source_manifest_digest": "d" * 64,
+                "repo_role": "analysis",
+            }
+
         def post(self, endpoint: str, payload: dict):
             captured["endpoint"] = endpoint
             captured["payload"] = payload

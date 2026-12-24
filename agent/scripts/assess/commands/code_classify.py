@@ -40,6 +40,8 @@ _ALLOWED_CLASSIFICATION_KEYS = frozenset(
         "context_tags",
         "language",
         "analysis_priority",
+        "entry_point_hops",
+        "security_history",
         "skip_reason",
     }
 )
@@ -62,6 +64,12 @@ _VALID_CONTEXT_TAGS = frozenset(
 _VALID_SKIP_REASONS = frozenset(
     _CLASSIFICATION_SCHEMA["properties"].get("skip_reason", {}).get("enum")
     or CODE_SKIP_REASONS
+)
+# The scoring facts the backend computes analysis_priority from; the schema
+# carries the backend's own vocabulary for both.
+_ENTRY_POINT_HOPS_MAX = int(_CLASSIFICATION_SCHEMA["properties"]["entry_point_hops"]["maximum"])
+_VALID_SECURITY_HISTORY = frozenset(
+    _CLASSIFICATION_SCHEMA["properties"]["security_history"]["enum"]
 )
 _CLASSIFICATION_PRIORITY_BANDS = {
     tier: (int(bounds[0]), int(bounds[1]))
@@ -287,8 +295,22 @@ def _validate_classification_payload(payload: list[dict]) -> list[str]:
 
         errors.extend(_skip_reason_errors(i, item, classification))
 
-        if "analysis_priority" not in item:
-            errors.append(f"Item {i} missing required field 'analysis_priority'")
+        hops = item.get("entry_point_hops")
+        if hops is not None and (type(hops) is not int or not 0 <= hops <= _ENTRY_POINT_HOPS_MAX):
+            errors.append(
+                f"Item {i} entry_point_hops must be "
+                f"{', '.join(str(value) for value in range(_ENTRY_POINT_HOPS_MAX + 1))} "
+                "or omitted (farther than that)"
+            )
+        security_history = item.get("security_history")
+        if security_history is not None and security_history not in _VALID_SECURITY_HISTORY:
+            errors.append(
+                f"Item {i} security_history must be one of: "
+                f"{', '.join(sorted(_VALID_SECURITY_HISTORY))}, or omitted"
+            )
+
+        # Omitted, the backend computes it from the tier and the facts above.
+        if item.get("analysis_priority") is None:
             continue
         priority = item["analysis_priority"]
         if type(priority) is not int:
@@ -365,6 +387,7 @@ def run(args) -> None:
     derived: list[dict] = []
     obligation_changes: list[dict] = []
     recorded_by: dict | None = None
+    priority_sources: Counter = Counter()
     # Only the explicit flag names the recorder: $AGENT_NAME / $VIGIL_AGENT_NAME
     # carry run attribution (often a role label), not dispatch identity.
     agent_id = (getattr(args, "agent_id", None) or "").strip()
@@ -420,7 +443,8 @@ def run(args) -> None:
                     {
                         "structural_index_invalidated_repo_ids": invalidated_repo_ids,
                         "language_changes": language_changes,
-                    }
+                    },
+                    chunks=committed_chunks,
                 )
                 raise
             classified_count += result['updated']
@@ -440,6 +464,13 @@ def run(args) -> None:
                 )
             if isinstance(result.get('recorded_by'), dict):
                 recorded_by = result['recorded_by']
+            raw_priorities = result.get('priorities')
+            if isinstance(raw_priorities, list):
+                priority_sources.update(
+                    str(entry.get('source'))
+                    for entry in raw_priorities
+                    if isinstance(entry, dict)
+                )
 
     tier_counts = Counter(
         item.get('classification', 'unknown') for item in normalized_payload
@@ -454,6 +485,12 @@ def run(args) -> None:
     print("\nBreakdown by tier:")
     for tier, count in sorted(tier_counts.items()):
         print(f"  {tier}: {count}")
+    if priority_sources:
+        print(
+            f"analysis_priority computed by the backend for {priority_sources['computed']} "
+            f"file(s); {priority_sources['explicit']} supplied "
+            "(`vigil assess fetch 'code/files?sort=analysis_priority'` lists the stored values)"
+        )
     _print_derived(derived)
     _print_obligation_changes(obligation_changes, chunks=committed_chunks)
 
@@ -461,7 +498,8 @@ def run(args) -> None:
         {
             "structural_index_invalidated_repo_ids": invalidated_repo_ids,
             "language_changes": language_changes,
-        }
+        },
+        chunks=committed_chunks,
     )
 
 
@@ -534,6 +572,14 @@ _OBLIGATION_CHANGE_FULL_LIST = (
     "vigil assess fetch "
     "'activity-entries?q=code-record%20classify&actor_kind=system&limit={limit}' "
     "(each classify chunk's audit entry carries metadata.obligation_changes)"
+)
+# Language changes printed in full; the rest are counted, and each classify
+# chunk's audit entry lists every one.
+_LANGUAGE_CHANGE_SAMPLE = 20
+_LANGUAGE_CHANGE_FULL_LIST = (
+    "vigil assess fetch "
+    "'activity-entries?q=code-record%20classify&actor_kind=system&limit={limit}' "
+    "(each classify chunk's audit entry carries metadata.language_changes)"
 )
 _RETIRED_TRIGGERS_LIST = (
     "vigil assess code-dispatch list-triggers --origin depth_floor --include-superseded"
@@ -711,7 +757,7 @@ def _structural_invalidation(result: object) -> tuple[list[int], list[dict]]:
     return repo_ids, changes
 
 
-def _warn_on_structural_invalidation(result: object) -> None:
+def _warn_on_structural_invalidation(result: object, *, chunks: int = 1) -> None:
     """Say so when a classification changed a repo's structural-index binding.
 
     A `language` that names a different parser genuinely invalidates
@@ -731,13 +777,20 @@ def _warn_on_structural_invalidation(result: object) -> None:
     )
     changes = result.get('language_changes')
     if isinstance(changes, list):
-        for change in changes[:20]:
-            if isinstance(change, dict):
-                print(
-                    f"  {change.get('file_path', change.get('file_id', '?'))}: "
-                    f"{change.get('previous_language', '?')} -> {change.get('language', '?')}",
-                    file=sys.stderr,
-                )
+        changes = [change for change in changes if isinstance(change, dict)]
+        for change in changes[:_LANGUAGE_CHANGE_SAMPLE]:
+            print(
+                f"  {change.get('file_path', change.get('file_id', '?'))}: "
+                f"{change.get('previous_language', '?')} -> {change.get('language', '?')}",
+                file=sys.stderr,
+            )
+        omitted = len(changes) - _LANGUAGE_CHANGE_SAMPLE
+        if omitted > 0:
+            print(
+                f"  ... {omitted} more language change(s) not shown; full list: "
+                + _LANGUAGE_CHANGE_FULL_LIST.format(limit=max(1, chunks)),
+                file=sys.stderr,
+            )
     for repo_id in repo_ids:
         print(
             f"  repair repo {repo_id}: vigil assess code-index build <snapshot-dir>/source "

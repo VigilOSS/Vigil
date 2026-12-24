@@ -38,7 +38,7 @@ export const BLOCKER_LABELS: Record<string, BlockerLabel> = {
   draft_code_findings_unresolved: { label: "Draft code findings to promote, merge, or drop", view: "findings", counted: true },
   files_unclassified: { label: "Files not yet risk-ranked", view: "files", counted: true },
   finding_snapshot_stale: { label: "Findings tied to an older code snapshot", view: "findings", counted: true },
-  findings_blind_triage_incomplete: { label: "Findings missing a final triage decision", view: "findings", counted: true },
+  findings_blind_triage_incomplete: { label: "Findings missing a blind-triage Accept", view: "findings", counted: true },
   findings_unverified: { label: "Findings not yet verified", view: "findings", counted: true },
   fuzz_campaign_incomplete: { label: "Fuzzing still owed" },
   fuzz_decision_missing: { label: "Fuzzing decision not recorded" },

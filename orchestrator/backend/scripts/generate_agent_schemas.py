@@ -555,7 +555,8 @@ def _schema_specs() -> tuple[SchemaSpec, ...]:
                         "language": "c++",
                         "role": "protocol_parser",
                         "slot_types": ["NETWORK-INPUT", "PROTOCOL-FIELD"],
-                        "analysis_priority": 95,
+                        "entry_point_hops": 0,
+                        "security_history": "cve_id",
                     }
                 ],
                 "properties": {
@@ -570,7 +571,7 @@ def _schema_specs() -> tuple[SchemaSpec, ...]:
                         "description": "Optional language correction when ingestion guessed wrong. Omit when the stored language is already correct.",
                     },
                     "slot_types": "Untrusted data types or execution-policy decisions that flow into this file. Set at least one for critical/high files — a critical/high file with none degrades taint-path scheduling. Omitted (or null), the stored slot types are kept. The enum values above are the only accepted slot types; auth/crypto/error families are derived from role+language by the backend.",
-                    "analysis_priority": "Priority score combining classification tier, git churn, entry-point proximity, and past CVE history. critical: 80-100, high: 50-79, medium: 20-49, low: 5-19, skip: 0.",
+                    "analysis_priority": "Omit it: the backend computes it from the classification tier, the file's git churn rank, entry_point_hops and security_history, and returns the components. A supplied value must sit in the tier's band: critical: 80-100, high: 50-79, medium: 20-49, low: 5-19, skip: 0.",
                     # Projected from the backend's own vocabulary
                     # (``app.services.code_analysis.SKIP_REASONS``, the set
                     # `_require_classification_skip_reason` enforces) so the

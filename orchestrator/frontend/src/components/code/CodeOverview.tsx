@@ -140,20 +140,20 @@ const BLOCKER_TARGETS: Record<string, Partial<CodeRouteTarget>> = {
   depth_floor_triggers: { kind: "depth_floor" },
 };
 
-// Findings blockers open the Findings list filtered (its `q`, `workflow` and
-// `verification` route params) to the code findings readiness counts: code
-// findings are those at a `file:` location, and each list mirrors the
-// blocker's rule in `services/code_analysis.py`. The source-snapshot and
-// variant-link parts of a rule have no Findings filter, so those lists can be
-// a little longer than the count.
+// Findings blockers open the Findings list filtered (its `q`, `workflow`,
+// `verification` and `severity` route params) to the code findings readiness
+// counts: code findings are those at a `file:` location, and each list mirrors
+// the blocker's rule in `services/code_analysis.py`. The source-snapshot,
+// variant-link and recorded-verdict parts of a rule have no Findings filter, so
+// those lists can be a little longer than the count.
 const REPORTABLE_WORKFLOWS = "active,blocked,exploited,contained,eradicated,recovered,reported";
 const VERIFICATION_NOT_BLOCKED = "unreviewed,disputed,pending_runtime_proof,confirmed,downgraded,false_positive";
-const FINDINGS_BLOCKER_FILTERS: Record<string, { workflow: string; verification: string }> = {
+const FINDINGS_BLOCKER_FILTERS: Record<string, { workflow: string; verification: string; severity?: string }> = {
   draft_code_findings_unresolved: { workflow: "draft", verification: VERIFICATION_NOT_BLOCKED },
   unbound_draft_code_findings_unresolved: { workflow: "draft", verification: VERIFICATION_NOT_BLOCKED },
   finding_snapshot_stale: { workflow: REPORTABLE_WORKFLOWS, verification: VERIFICATION_NOT_BLOCKED },
   findings_unverified: { workflow: REPORTABLE_WORKFLOWS, verification: "unreviewed,disputed,pending_runtime_proof" },
-  findings_blind_triage_incomplete: { workflow: REPORTABLE_WORKFLOWS, verification: "unreviewed,disputed,pending_runtime_proof,false_positive" },
+  findings_blind_triage_incomplete: { workflow: REPORTABLE_WORKFLOWS, verification: "confirmed,downgraded", severity: "critical,high,medium" },
   variant_parent_verification_incomplete: { workflow: REPORTABLE_WORKFLOWS, verification: "unreviewed,disputed" },
 };
 

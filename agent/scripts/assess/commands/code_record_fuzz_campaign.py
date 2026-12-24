@@ -15,6 +15,7 @@ from assess.lib.code_record_input import (
     read_strict_object,
     sha256,
 )
+from assess.lib.code_snapshot_binding import IDENTITY_FIELDS, fill_record_identity
 from assess.lib.config import input_path, load_config
 
 
@@ -50,6 +51,10 @@ def register(subparsers) -> None:
     parser = subparsers.add_parser(
         "fuzz-campaign",
         help="Record one generation- and dispatch-bound terminal fuzz campaign receipt",
+        description="repo_id, repo_generation and source_manifest_digest may be omitted: the "
+                    "CLI fills them from the repository's current snapshot (repo_id selects the "
+                    "repository; without it the engagement's one analysis repository is used). "
+                    "A supplied value must equal the current one.",
     )
     parser.add_argument("receipt_json", type=input_path, help="Path to one receipt JSON object, or '-'")
     parser.add_argument(
@@ -65,11 +70,12 @@ def register(subparsers) -> None:
 
 def run(args) -> None:
     agent_id = str(getattr(args, "agent_id", None) or "").strip()
+    optional = set(IDENTITY_FIELDS) | ({"dispatch_id"} if agent_id else set())
     payload = read_strict_object(
         args.receipt_json,
         label=_LABEL,
-        required_fields=_FIELDS - {"dispatch_id"} if agent_id else _FIELDS,
-        optional_fields=frozenset({"dispatch_id"}),
+        required_fields=_FIELDS - optional,
+        optional_fields=frozenset(optional | {"dispatch_id"}),
         missing_hint="; pass --agent-id <your agent_id> to bind the receipt to your dispatch",
     )
     for field in ("dispatch_id", "repo_id", "repo_generation", "run_budget_seconds"):
@@ -77,7 +83,8 @@ def run(args) -> None:
             positive_integer(_LABEL, payload, field)
     executions = nonnegative_integer(_LABEL, payload, "executions")
     crash_count = nonnegative_integer(_LABEL, payload, "crash_count")
-    sha256(_LABEL, payload, "source_manifest_digest")
+    if "source_manifest_digest" in payload:
+        sha256(_LABEL, payload, "source_manifest_digest")
     for field, maximum in (
         ("target_id", 256),
         ("engine", 128),
@@ -108,6 +115,7 @@ def run(args) -> None:
                 client, payload, agent_id, label=_LABEL,
                 operation="code-record fuzz-campaign",
             )
+        fill_record_identity(payload, client, operation="code-record fuzz-campaign")
         result = client.post("code/fuzz/campaign-receipts", payload)
     if not isinstance(result, dict):
         fail(_LABEL, "backend response must be a JSON object")

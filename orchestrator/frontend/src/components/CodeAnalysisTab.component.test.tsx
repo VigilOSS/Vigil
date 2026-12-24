@@ -516,7 +516,7 @@ describe("CodeAnalysisTab sections", () => {
       unbound_draft_code_findings_unresolved: { workflow: "draft", verification: notBlocked },
       finding_snapshot_stale: { workflow: reportable, verification: notBlocked },
       findings_unverified: { workflow: reportable, verification: "unreviewed,disputed,pending_runtime_proof" },
-      findings_blind_triage_incomplete: { workflow: reportable, verification: "unreviewed,disputed,pending_runtime_proof,false_positive" },
+      findings_blind_triage_incomplete: { workflow: reportable, verification: "confirmed,downgraded", severity: "critical,high,medium" },
       variant_parent_verification_incomplete: { workflow: reportable, verification: "unreviewed,disputed" },
     };
     vi.mocked(api.getCodeReadiness).mockImplementation(async (_key, target) =>

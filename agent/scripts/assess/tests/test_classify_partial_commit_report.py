@@ -147,3 +147,29 @@ def test_a_pass_that_commits_every_chunk_stays_silent_on_stderr(
     captured = capsys.readouterr()
     assert f"Total classified: {size + 2}" in captured.out
     assert captured.err == ""
+
+
+def test_a_long_language_change_list_counts_what_it_omits_and_names_the_full_read(
+    monkeypatch, tmp_path, capsys
+):
+    changes = [
+        {
+            "file_id": index,
+            "file_path": f"src/acme_{index:02}.cc",
+            "previous_language": "cpp",
+            "language": "c",
+        }
+        for index in range(25)
+    ]
+    client = _ChunkClient(
+        response={"structural_index_invalidated_repo_ids": [42], "language_changes": changes}
+    )
+
+    _classify(monkeypatch, tmp_path, client, 3)
+
+    err = capsys.readouterr().err
+    assert "src/acme_19.cc: cpp -> c" in err
+    assert "src/acme_20.cc" not in err
+    assert "5 more language change(s) not shown" in err
+    assert "activity-entries?q=code-record%20classify" in err
+    assert "metadata.language_changes" in err

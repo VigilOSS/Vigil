@@ -160,3 +160,59 @@ def test_queue_fetch_lane_file_resolves_real_fetch_output(
     text = "\n".join(lines)
     assert f"items: {len(_PATHS)}; total LOC: {7 * len(_PATHS)}" in text
     assert "scratch_dir" in text
+
+
+def test_queue_listing_rows_carry_each_files_structural_index_status(
+    client, isolate_settings
+) -> None:
+    """`code/analysis-queue` rows say which files the index cannot vouch for,
+    so `agent start` marks structural coverage debt per item from the row."""
+    from app import db as db_module
+
+    engagement_key = "2026-12-24-acme-queue-structural-status"
+    write_engagement(isolate_settings["engagements_dir"], engagement_key)
+    repo = _create_repo(client, engagement_key, repo_key="acme-structural-repo")
+    repo_id = int(repo["id"])
+    files = _refresh_repo_files(client, engagement_key, repo_id, [_file(path, 9) for path in _PATHS])
+    _publish_structural_callables(client, engagement_key, repo_id, files, {})
+    for row in files:
+        _classify_file(client, engagement_key, int(row["id"]), "high", 50)
+    base = f"/engagements/{engagement_key}/assessment/code"
+    created = client.post(
+        f"{base}/analysis-queue",
+        json={"items": [{"file_id": int(row["id"]), "priority": 50} for row in files]},
+    )
+    assert created.status_code == 201, created.text
+    degraded = next(row for row in files if row["file_path"] == "src/web/views.py")
+    with db_module.get_connection() as connection:
+        connection.execute(
+            """
+            UPDATE code_files
+            SET structural_analysis_status = 'degraded',
+                structural_analysis_mode = 'fallback',
+                structural_degradation_reason = 'parser_timeout',
+                structural_unavailable_dimensions_json = '["call_sites"]',
+                structural_artifact_truncated = 1,
+                structural_truncated_dimensions_json = '["definitions"]'
+            WHERE id = ?
+            """,
+            (int(degraded["id"]),),
+        )
+
+    items = {
+        row["file_path"]: row
+        for row in client.get(f"{base}/analysis-queue?repo_id={repo_id}").json()["items"]
+    }
+    debt = items["src/web/views.py"]
+    assert debt["structural_analysis_status"] == "degraded"
+    assert debt["structural_analysis_mode"] == "fallback"
+    assert debt["structural_degradation_reason"] == "parser_timeout"
+    assert debt["structural_unavailable_dimensions"] == ["call_sites"]
+    assert debt["structural_artifact_truncated"] is True
+    assert debt["structural_truncated_dimensions"] == ["definitions"]
+    assert debt["whole_file_read_required"] is True
+    clean = items["src/auth/login.py"]
+    assert clean["structural_artifact_truncated"] is False
+    assert clean["whole_file_read_required"] is (
+        clean["structural_analysis_status"] != "complete"
+    )

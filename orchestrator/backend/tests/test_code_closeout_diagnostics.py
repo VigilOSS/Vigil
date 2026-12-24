@@ -339,3 +339,31 @@ def test_queue_progress_hands_the_owning_dispatch_its_lease_token_back(
     )
     assert closed.status_code == 200, closed.text
     assert str(parser["file_path"]) == "src/parser.py"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# W21: the evidenced-receipt refusal names the item, the file and the route
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_the_evidenced_receipt_refusal_names_the_file_item_and_recording_verb(
+    client, isolate_settings
+) -> None:
+    engagement_key = "2026-12-24-acme-closeout-evidenced-receipt"
+    _repo, parser, claim = _seed_claimed_file(
+        client,
+        isolate_settings,
+        engagement_key,
+        repo_key="acme-closeout-evidence-repo",
+    )
+    declared = list(claim["applicable_vuln_classes"])
+    _record_clean_receipt(client, engagement_key, claim, declared)
+
+    refused = _close(client, engagement_key, claim, declared, disposition="suspicious")
+
+    assert refused.status_code == 400, refused.text
+    detail = refused.json()["detail"]
+    assert "evidence" in detail
+    assert str(parser["file_path"]) in detail
+    assert f"queue item {claim['id']}" in detail
+    assert "code-record analysis" in detail
+    assert f"code-dispatch progress {claim['id']}" in detail

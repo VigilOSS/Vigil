@@ -350,3 +350,33 @@ def test_both_retry_verbs_record_the_same_metadata_shape(
         assert metadata["command"] == command
         assert metadata["item_ids"] == [41, 42]
         assert isinstance(metadata["reason"], str) and metadata["reason"]
+
+
+def test_a_claim_prints_the_lane_keepalive_for_its_own_snapshot(monkeypatch, tmp_path, capsys):
+    class _FullClaimClient(_PartialClaimClient):
+        def post(self, _endpoint: str, _payload: dict):
+            return [_claim_item(41, file_path="src/parser.py")]
+
+    monkeypatch.setattr(code_dispatch, "AssessmentClient", _FullClaimClient)
+
+    code_dispatch._fetch(_config(tmp_path), 1, "HUNT-1", {"item_ids": [41]})
+
+    err = capsys.readouterr().err
+    snapshot = _fetch_snapshots(tmp_path)[0]
+    assert (
+        "vigil assess code-dispatch heartbeat --keepalive "
+        f"--claims-file {snapshot} --owner-pid $PPID"
+    ) in err
+
+
+def test_an_empty_claim_prints_no_keepalive(monkeypatch, tmp_path, capsys):
+    class _EmptyClaimClient(_PartialClaimClient):
+        def post(self, _endpoint: str, _payload: dict):
+            return []
+
+    monkeypatch.setattr(code_dispatch, "AssessmentClient", _EmptyClaimClient)
+    monkeypatch.setattr(code_dispatch, "_explain_empty_claim", lambda *_a, **_k: None)
+
+    code_dispatch._fetch(_config(tmp_path), 1, "HUNT-1", None)
+
+    assert "--keepalive" not in capsys.readouterr().err

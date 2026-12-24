@@ -104,15 +104,16 @@ def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def register(subparsers) -> None:
-    from assess.commands import code_index_sync
+    from assess.commands import code_index_show, code_index_sync
 
     parser = subparsers.add_parser(
         "code-index",
-        help="Tree-sitter structural index for a sealed repository snapshot: build | sync",
+        help="Tree-sitter structural index for a sealed repository snapshot: build | sync | show",
     )
     action_sub = parser.add_subparsers(dest="code_index_action")
     _register_build(action_sub)
     code_index_sync.register_sync(action_sub)
+    code_index_show.register_show(action_sub)
 
     def _print_help(_args) -> None:
         parser.print_help()

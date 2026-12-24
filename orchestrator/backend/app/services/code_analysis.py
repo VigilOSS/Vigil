@@ -2390,6 +2390,77 @@ CLASSIFICATION_PRIORITY_BANDS = {
     "skip": (0, 0),
 }
 _VALID_CLASSIFICATIONS = frozenset(CLASSIFICATION_PRIORITY_BANDS)
+# The base each tier starts from; the band's maximum is its cap.
+CLASSIFICATION_PRIORITY_BASE = {
+    classification: minimum
+    for classification, (minimum, _maximum) in CLASSIFICATION_PRIORITY_BANDS.items()
+}
+_ENTRY_POINT_PROXIMITY_BONUS = {0: 15, 1: 10, 2: 5}
+_SECURITY_HISTORY_BONUS = {"cve_id": 20, "security_commit": 10}
+# `has_past_cve_fix` is the ingest's security-history grep: any match scores
+# as a security-relevant commit until a CVE-naming one is recorded.
+_PAST_CVE_FIX_FLAG_BONUS = 10
+# (last rank, bonus) for a file's position in the repository's churn map.
+_GIT_CHURN_RANK_BONUS = ((10, 15), (20, 10), (30, 5))
+
+
+def _git_churn_ranks(repo_row: Mapping[str, Any]) -> dict[str, int]:
+    """Each path's 1-based position in the repository's stored churn map.
+
+    The rank is the literal position: ingest stores at most 30 entries, sorted
+    descending, and a file absent from the map has no rank.
+    """
+    churn = _json_decode(repo_row.get("git_churn_json"), {})
+    scores = churn.get("churn_scores") if isinstance(churn, dict) else None
+    if not isinstance(scores, dict):
+        return {}
+    return {str(path): rank for rank, path in enumerate(scores, start=1)}
+
+
+def computed_analysis_priority(
+    classification: str,
+    *,
+    churn_rank: int | None,
+    entry_point_hops: int | None,
+    security_history: str | None,
+    has_past_cve_fix: bool,
+) -> dict[str, Any]:
+    """``analysis_priority`` from recorded facts, with the components that sum to it.
+
+    A skip file scores 0. Every other tier adds one churn, one proximity and
+    one security-history bonus to its base, capped at the band maximum, so the
+    bonuses order files inside a tier and never promote across tiers.
+    """
+    base = CLASSIFICATION_PRIORITY_BASE[classification]
+    cap = CLASSIFICATION_PRIORITY_BANDS[classification][1]
+    if classification == "skip":
+        components = {
+            "classification_base": 0, "git_churn_bonus": 0,
+            "entry_point_proximity": 0, "past_cve_bonus": 0, "cap": 0,
+        }
+        return {"analysis_priority": 0, "components": components}
+    churn_bonus = next(
+        (bonus for last_rank, bonus in _GIT_CHURN_RANK_BONUS
+         if churn_rank is not None and churn_rank <= last_rank),
+        0,
+    )
+    proximity = _ENTRY_POINT_PROXIMITY_BONUS.get(entry_point_hops, 0)
+    past_cve = (
+        _SECURITY_HISTORY_BONUS[security_history]
+        if security_history is not None
+        else (_PAST_CVE_FIX_FLAG_BONUS if has_past_cve_fix else 0)
+    )
+    components = {
+        "classification_base": base,
+        "git_churn_bonus": churn_bonus,
+        "entry_point_proximity": proximity,
+        "past_cve_bonus": past_cve,
+        "cap": cap,
+    }
+    return {
+        "analysis_priority": min(base + churn_bonus + proximity + past_cve, cap),
+        "components": components,
+    }
 _VALID_SLOT_TYPES = frozenset({
     "NETWORK-INPUT",
     "URL-COMPONENT",
@@ -2856,6 +2927,8 @@ def bulk_classify_code_files(
         language_changes: list[dict[str, Any]] = []
         derived: list[dict[str, Any]] = []
         obligation_changes: list[dict[str, Any]] = []
+        priorities: list[dict[str, Any]] = []
+        churn_ranks_by_repo: dict[int, dict[str, int]] = {}
         for idx, c in enumerate(classifications):
             file_id = submitted_file_ids[idx]
             classification = str(c.get("classification", "")).strip()
@@ -2917,10 +2990,58 @@ def bulk_classify_code_files(
                     file_label=str(current_file["file_path"]),
                 )
             )
-            priority = _require_classification_priority(
+            security_history = c.get("security_history")
+            if security_history is not None and security_history not in _SECURITY_HISTORY_BONUS:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"classifications[{idx}].security_history must be one of: "
+                        f"{', '.join(sorted(_SECURITY_HISTORY_BONUS))}, or omitted"
+                    ),
+                )
+            entry_point_hops = c.get("entry_point_hops")
+            if entry_point_hops is not None and entry_point_hops not in _ENTRY_POINT_PROXIMITY_BONUS:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"classifications[{idx}].entry_point_hops must be 0, 1, 2 or omitted",
+                )
+            repo_id_for_file = int(current_file["repo_id"])
+            if repo_id_for_file not in churn_ranks_by_repo:
+                repo_row = connection.execute(
+                    "SELECT git_churn_json FROM code_repos WHERE engagement_id = ? AND id = ?",
+                    (engagement.id, repo_id_for_file),
+                ).fetchone()
+                churn_ranks_by_repo[repo_id_for_file] = (
+                    _git_churn_ranks(dict(repo_row)) if repo_row is not None else {}
+                )
+            computed = computed_analysis_priority(
                 classification,
-                c.get("analysis_priority"),
-                field_name=f"classifications[{idx}].analysis_priority",
+                churn_rank=churn_ranks_by_repo[repo_id_for_file].get(
+                    str(current_file["file_path"])
+                ),
+                entry_point_hops=entry_point_hops,
+                security_history=security_history,
+                has_past_cve_fix=bool(current_file.get("has_past_cve_fix")),
+            )
+            explicit_priority = c.get("analysis_priority")
+            priority = (
+                computed["analysis_priority"]
+                if explicit_priority is None
+                else _require_classification_priority(
+                    classification,
+                    explicit_priority,
+                    field_name=f"classifications[{idx}].analysis_priority",
+                )
+            )
+            priorities.append(
+                {
+                    "file_id": file_id,
+                    "file_path": str(current_file["file_path"]),
+                    "analysis_priority": priority,
+                    "source": "computed" if explicit_priority is None else "explicit",
+                    "computed_analysis_priority": computed["analysis_priority"],
+                    "components": computed["components"],
+                }
             )
             language_changed = normalized_language != str(current_file.get("language", ""))
             # Review identity is what the review read the file as: its input
@@ -3075,6 +3196,10 @@ def bulk_classify_code_files(
         # Who recorded the classification (`_classification_recorder`); the
         # `code-record classify` audit entry carries it.
         "recorded_by": recorded_by,
+        # Each file's stored analysis_priority, whether the backend computed it
+        # or the classification supplied it, and the components of the computed
+        # value (`computed_analysis_priority`).
+        "priorities": priorities,
     }
 
 
@@ -4609,6 +4734,8 @@ def _hydrate_queue_listing_row(row: Any) -> dict[str, Any]:
     language = str(row["file_language"] or "")
     context_tags = _json_decode(row["file_context_tags_json"], [])
     unavailable = _json_decode(row["file_structural_unavailable_dimensions_json"], [])
+    structural_status = str(row["structural_analysis_status"] or "")
+    truncated = bool(row["structural_artifact_truncated"])
     applicable = _applicable_families_for_file(
         slot_types, language=language, context_tags=context_tags, unavailable_dimensions=unavailable
     )
@@ -4639,6 +4766,18 @@ def _hydrate_queue_listing_row(row: Any) -> dict[str, Any]:
         ),
         "classification": str(row["classification"] or ""),
         "analysis_priority": int(row["analysis_priority"]),
+        # The file's structural index reading. A file the index cannot vouch
+        # for (not `complete`, or truncated) is structural coverage debt: absent
+        # arrays are not evidence and the whole sealed file needs a direct read.
+        "structural_analysis_status": structural_status,
+        "structural_analysis_mode": str(row["structural_analysis_mode"] or ""),
+        "structural_degradation_reason": str(row["structural_degradation_reason"] or ""),
+        "structural_unavailable_dimensions": unavailable,
+        "structural_artifact_truncated": truncated,
+        "structural_truncated_dimensions": _json_decode(
+            row["structural_truncated_dimensions_json"], []
+        ),
+        "whole_file_read_required": structural_status != "complete" or truncated,
         "repo_id": int(row["repo_id"]),
         "repo_key": str(row["repo_key"]),
         # A row in a reference repository is unclaimable but must stay findable
@@ -4793,6 +4932,10 @@ def list_queue_items(
                files.context_tags_json AS file_context_tags_json,
                files.structural_unavailable_dimensions_json
                    AS file_structural_unavailable_dimensions_json,
+               files.structural_analysis_status, files.structural_analysis_mode,
+               files.structural_degradation_reason,
+               files.structural_artifact_truncated,
+               files.structural_truncated_dimensions_json,
                files.analysis_priority, files.repo_id, repos.repo_key,
                repos.repo_role,
                {_lease_activity_sql('queue')} AS lease_activity_at,
@@ -6351,8 +6494,11 @@ def _require_correctable_completion(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
-                f"disposition='{disposition}' requires a current analysis result "
-                "with evidence or evidence_ref"
+                f"Cannot correct completed queue item {item_id} "
+                f"({file_row['file_path']}) to disposition='{disposition}': the "
+                "correcting analysis result carries no evidence or evidence_ref. "
+                "Re-record it with either field set via `vigil assess code-record "
+                "analysis`"
             ),
         )
 
@@ -6682,8 +6828,13 @@ def complete_queue_items(
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=(
-                        f"disposition='{disposition}' requires a current analysis result "
-                        "with evidence or evidence_ref"
+                        f"disposition='{disposition}' for {file_row['file_path']} (queue "
+                        f"item {int(queue_row['id'])}) requires a current "
+                        f"disposition='{disposition}' analysis result with evidence or "
+                        "evidence_ref under this lease; record one with `vigil assess "
+                        "code-record analysis`, or close with the disposition the recorded "
+                        f"receipts support (`code-dispatch progress {int(queue_row['id'])}` "
+                        "lists them)"
                     ),
                 )
         if disposition != "skipped":
@@ -8820,6 +8971,40 @@ def variant_dispatch_scope_instruction(
         f"--code-repo-id {repo_id} "
         f"--finding-slugs {','.join(parent_finding_slugs)}"
     )
+
+
+def current_variant_parent_set(engagement_id: int, repo_id: int) -> dict[str, Any]:
+    """The exact current Phase 2 root set of one repository: the value a
+    `code-variant-hunter` dispatch must freeze, and the one
+    `validate_variant_dispatch_parent_scope` accepts."""
+    engagement = _engagement_or_404(engagement_id)
+    with get_connection() as connection:
+        repo = connection.execute(
+            """
+            SELECT id, active_generation FROM code_repos
+            WHERE engagement_id = ? AND id = ? AND active_generation > 0
+            """,
+            (engagement.id, repo_id),
+        ).fetchone()
+        if repo is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=(
+                    f"No active code repository {repo_id} in this engagement; "
+                    "`vigil assess fetch code/repos` lists them."
+                ),
+            )
+        slugs = _current_phase2_variant_parent_slugs(connection, engagement.id, repo_id)
+    return {
+        "repo_id": int(repo["id"]),
+        "repo_generation": int(repo["active_generation"]),
+        "parent_finding_slugs": slugs,
+        "parent_finding_set_digest": _variant_parent_finding_set_digest(slugs),
+        # An empty set means no current root, so no variant dispatch is owed.
+        "dispatch_instruction": (
+            variant_dispatch_scope_instruction(int(repo["id"]), slugs) if slugs else ""
+        ),
+    }
 
 
 def validate_variant_dispatch_parent_scope(
@@ -12046,10 +12231,79 @@ _FILE_ACCOUNTING_GAP_SQL: dict[str, str] = {
 }
 READINESS_BLOCKER_SAMPLE_PATHS = 10
 READINESS_BLOCKER_FULL_LIST_PAGE = 10000
+# The list key a blocker names its items under: `sample_paths` for files,
+# `sample_slugs` for findings, `sample_item_ids` for queue items or triggers.
+ReadinessListKey = Literal["sample_paths", "sample_slugs", "sample_item_ids"]
+
+
+# How a draft code finding leaves `draft`: the routes report readiness names.
+_DRAFT_DISPOSITION_VERBS = (
+    "promote each with `vigil assess finding update <slug> --status active`, merge a "
+    "duplicate with `vigil assess finding merge`, or kill it with `vigil assess finding "
+    "verify <slug> --status false_positive`."
+)
+
+
+# The gate value of a readiness blocker that is deliverable QC rather than
+# coverage debt: `transition-phase` lets an audited `--force` override it even
+# on the code `complete` edge (`transition_phase._DELIVERABLE_QC_GATE`).
+DELIVERABLE_QC_GATE = "deliverable_qc"
+_BLIND_TRIAGE_ACCEPT = re.compile(r"Accept@P[1-5]")
+_CONTENT_ADDRESSED_PACKET = re.compile(r"[0-9a-f]{64}")
+
+
+def _blind_triage_missing_slugs(
+    connection, engagement_id: int, verified_rows: Sequence[Any]
+) -> list[str]:
+    """Slugs of verified findings that owe a blind-triage Accept and have none.
+
+    The rule is the web `complete` edge's: a Medium-or-above finding needs a
+    latest ``blind_triage_verdict`` decision whose verdict is ``Accept@P<n>``
+    and that names a content-addressed packet.
+    """
+    # Import lazily: submission_versions reaches this module through report readiness.
+    from . import submission_versions
+
+    missing: list[str] = []
+    for row in verified_rows:
+        if not submission_versions._blind_triage_required(dict(row)):
+            continue
+        slug = str(row["slug"])
+        decision = submission_versions._latest_decision(
+            engagement_id, "blind_triage_verdict", slug, connection
+        )
+        payload = _json_decode(decision["payload_json"], {}) if decision else {}
+        if not isinstance(payload, dict) or not (
+            _BLIND_TRIAGE_ACCEPT.fullmatch(str(payload.get("verdict") or ""))
+            and _CONTENT_ADDRESSED_PACKET.fullmatch(str(payload.get("packet_id") or ""))
+        ):
+            missing.append(slug)
+    return sorted(missing)
+
+
+def _readiness_full_list(target_phase: str) -> str:
+    """The read that returns every blocker's list uncapped."""
+    return (
+        f"vigil assess fetch 'code/readiness?target_phase={target_phase}"
+        "&full_lists=true'"
+    )
+
+
+def _capped_list(
+    values: Sequence[Any],
+    key: ReadinessListKey,
+    full_list: str,
+    *,
+    full_lists: bool,
+) -> dict[str, Any]:
+    """A blocker's item list: a capped sample, how many it omits, and the read
+    that lists them all. *full_lists* lifts the cap (``omitted`` is then 0)."""
+    shown = list(values) if full_lists else list(values[:READINESS_BLOCKER_SAMPLE_PATHS])
+    return {key: shown, "omitted": len(values) - len(shown), "full_list": full_list}
 
 
 def _accounting_gap_paths(
-    connection, engagement_id: int, repo_id: int, gap: str
+    connection, engagement_id: int, repo_id: int, gap: str, *, full_lists: bool = False
 ) -> tuple[int, dict[str, Any]]:
     """``(count, fields)`` for a blocker over one `_FILE_ACCOUNTING_GAP_SQL` set.
 
@@ -12067,15 +12321,15 @@ def _accounting_gap_paths(
         """,
         (engagement_id, repo_id),
     ).fetchall()
-    sample = [str(row["file_path"]) for row in rows[:READINESS_BLOCKER_SAMPLE_PATHS]]
-    return len(rows), {
-        "sample_paths": sample,
-        "omitted": len(rows) - len(sample),
-        "full_list": (
+    return len(rows), _capped_list(
+        [str(row["file_path"]) for row in rows],
+        "sample_paths",
+        (
             f"vigil assess fetch 'code/files?accounting={gap}&repo_id={int(repo_id)}"
             f"&limit={READINESS_BLOCKER_FULL_LIST_PAGE}'"
         ),
-    }
+        full_lists=full_lists,
+    )
 
 
 def _readiness_blocker(
@@ -12103,12 +12357,19 @@ def code_readiness(
     target_phase: str,
     include_debt_paths: bool = False,
     include_coverage: bool = False,
+    full_lists: bool = False,
 ) -> dict[str, Any]:
     """Project durable code-analysis state into explicit phase-transition blockers.
 
     Readiness reads the engagement-wide coverage summary; *include_coverage*
     returns that summary as ``coverage`` so a caller that renders both reads
     them from one computation.
+
+    A blocker over countable items names them (`_capped_list`): a sample under
+    ``sample_paths``, ``sample_slugs`` or ``sample_item_ids``, the ``omitted``
+    count and a ``full_list`` read. *full_lists* lifts every cap, which is the
+    read a blocker without a narrower list names. The count stays the first
+    integer of each message (the Code view's ``blockerCount`` parses it).
     """
     engagement = _engagement_or_404(engagement_id)
     if target_phase not in _CODE_READINESS_PHASES:
@@ -12161,9 +12422,9 @@ def code_readiness(
             if target_phase == "complete"
             else []
         )
-        unresolved_draft_counts: dict[int, int] = {}
+        unresolved_draft_slugs: dict[int, list[str]] = {}
         stale_draft_counts: dict[int, int] = {}
-        unbound_draft_count = 0
+        unbound_draft_slugs: list[str] = []
         if target_phase in {"fuzz", "complete"}:
             repo_states = load_code_repo_snapshot_states(connection, engagement.id)
             draft_rows = connection.execute(
@@ -12191,23 +12452,28 @@ def code_readiness(
                     or repo_id not in active_repo_ids
                     or snapshot_status == "unbound"
                 ):
-                    unbound_draft_count += 1
+                    unbound_draft_slugs.append(str(row["slug"]))
                     continue
-                unresolved_draft_counts[repo_id] = (
-                    unresolved_draft_counts.get(repo_id, 0) + 1
-                )
+                unresolved_draft_slugs.setdefault(repo_id, []).append(str(row["slug"]))
                 if snapshot_status == "stale":
                     stale_draft_counts[repo_id] = (
                         stale_draft_counts.get(repo_id, 0) + 1
                     )
-        if unbound_draft_count:
+        if unbound_draft_slugs:
             blockers.append(
                 _readiness_blocker(
                     "unbound_draft_code_findings_unresolved",
                     (
-                        f"Engagement has {unbound_draft_count} draft code finding(s) "
-                        "without a resolvable repository binding; re-review and rebind, "
-                        "then promote, merge, or kill each draft."
+                        f"Engagement has {len(unbound_draft_slugs)} draft code finding(s) "
+                        "without a resolvable repository binding; re-review and rebind "
+                        "each (`vigil assess finding relocate`), then "
+                        + _DRAFT_DISPOSITION_VERBS
+                    ),
+                    **_capped_list(
+                        unbound_draft_slugs,
+                        "sample_slugs",
+                        _readiness_full_list(target_phase),
+                        full_lists=full_lists,
                     ),
                 )
             )
@@ -12395,7 +12661,8 @@ def code_readiness(
                     )
                 )
             unclassified, unclassified_paths = _accounting_gap_paths(
-                connection, engagement.id, repo_id, "unclassified"
+                connection, engagement.id, repo_id, "unclassified",
+                full_lists=full_lists,
             )
             if unclassified:
                 blockers.append(
@@ -12414,7 +12681,8 @@ def code_readiness(
                 # dispatched and never reaches accounting. The on-disk queue
                 # artifact is planning input and proves nothing about this.
                 unqueued_files, unqueued_paths = _accounting_gap_paths(
-                    connection, engagement.id, repo_id, "unqueued"
+                    connection, engagement.id, repo_id, "unqueued",
+                    full_lists=full_lists,
                 )
                 if unqueued_files:
                     blockers.append(
@@ -12433,7 +12701,8 @@ def code_readiness(
                 continue
 
             unaccounted_files, unaccounted_paths = _accounting_gap_paths(
-                connection, engagement.id, repo_id, "unaccounted"
+                connection, engagement.id, repo_id, "unaccounted",
+                full_lists=full_lists,
             )
             if unaccounted_files:
                 blockers.append(
@@ -12500,39 +12769,61 @@ def code_readiness(
 
             if structural_debt_rows:
                 debt_paths = [str(row["file_path"]) for row in structural_debt_rows]
-                sample = ", ".join(debt_paths[:5])
-                if len(debt_paths) > 5:
-                    sample += f", and {len(debt_paths) - 5} more"
                 blockers.append(
                     _readiness_blocker(
                         "structural_analysis_debt_unreviewed",
                         (
                             f"Repository has {len(debt_paths)} admitted source file(s) with "
                             "degraded, unsupported, or truncated structural analysis and no "
-                            f"durable specialist/manual review: {sample}."
+                            "current successful review; the index cannot vouch for them, so "
+                            "each needs a direct sealed-source read closed with `code-dispatch "
+                            "done` (queue a fresh attempt with `code-dispatch reanalyze` when "
+                            "its item is already closed)."
                         ),
                         repo_id=repo_id,
+                        **_capped_list(
+                            debt_paths,
+                            "sample_paths",
+                            f"vigil assess code-coverage --debt-paths --repo-id {repo_id}",
+                            full_lists=full_lists,
+                        ),
                     )
                 )
 
-            incomplete_high_risk = _scalar_row(
-                connection,
-                f"""
-                SELECT COUNT(*) FROM code_files AS files
-                WHERE files.engagement_id = ? AND files.repo_id = ?
-                  AND files.retired_at IS NULL
-                  AND files.classification IN ('critical', 'high')
-                  AND NOT ({_CURRENT_SUCCESSFUL_REVIEW_EXISTS_SQL})
-                """,
-                (engagement.id, repo_id),
-            )
-            if incomplete_high_risk:
+            incomplete_high_risk_paths = [
+                str(row["file_path"])
+                for row in connection.execute(
+                    f"""
+                    SELECT files.file_path FROM code_files AS files
+                    WHERE files.engagement_id = ? AND files.repo_id = ?
+                      AND files.retired_at IS NULL
+                      AND files.classification IN ('critical', 'high')
+                      AND NOT ({_CURRENT_SUCCESSFUL_REVIEW_EXISTS_SQL})
+                    ORDER BY files.file_path, files.id
+                    """,
+                    (engagement.id, repo_id),
+                ).fetchall()
+            ]
+            if incomplete_high_risk_paths:
                 blockers.append(
                     _readiness_blocker(
                         "critical_high_incomplete",
-                        f"Repository has {incomplete_high_risk} incomplete critical/high file(s).",
+                        (
+                            f"Repository has {len(incomplete_high_risk_paths)} incomplete "
+                            "critical/high file(s) with no current successful review; claim "
+                            "each with `code-dispatch fetch` and close it with `code-dispatch "
+                            "done` (`code-dispatch list --repo-id "
+                            f"{repo_id} --classification critical` and `--classification high` "
+                            "show their queue rows)."
+                        ),
                         repo_id=repo_id,
                         overrideable=True,
+                        **_capped_list(
+                            incomplete_high_risk_paths,
+                            "sample_paths",
+                            _readiness_full_list(target_phase),
+                            full_lists=full_lists,
+                        ),
                     )
                 )
             # Counted apart because they clear apart: `reset-stale` sweeps
@@ -12540,36 +12831,70 @@ def code_readiness(
             # verb except `retry-error`. Rolled into one number, the operator's
             # only visible escape was `--force`, which drops those files'
             # coverage silently.
-            queue_item_ids = _scalar_rows_by_status(
-                connection,
+            queue_rows = connection.execute(
                 f"""
-                SELECT queue.status, COUNT(*) AS items
+                SELECT queue.id, queue.status
                 {queue_file_repo_join_sql(repos_alias="queue_repos")}
                 WHERE queue.engagement_id = ? AND files.repo_id = ?
                   AND files.retired_at IS NULL
-                  AND queue.status IN ('pending', 'processing', 'error')
+                  AND queue.status IN ('pending', 'processing', 'error', 'needs_context')
                   AND {canonical_current_attempt_sql("queue", "queue_repos")}
-                GROUP BY queue.status
+                ORDER BY queue.id
                 """,
                 (engagement.id, repo_id),
+            ).fetchall()
+            queue_ids_by_status: dict[str, list[int]] = {}
+            for queue_row in queue_rows:
+                queue_ids_by_status.setdefault(str(queue_row["status"]), []).append(
+                    int(queue_row["id"])
+                )
+            # A file whose superseded attempt is still pending or processing
+            # counts once, named by that attempt's id.
+            invalid_active_history_ids = [
+                int(row["item_id"])
+                for row in connection.execute(
+                    f"""
+                    SELECT (
+                        SELECT MIN(stale.id)
+                        FROM code_analysis_queue AS stale
+                        JOIN code_repos AS stale_repo
+                          ON stale_repo.id = files.repo_id
+                         AND stale_repo.engagement_id = files.engagement_id
+                        WHERE stale.engagement_id = files.engagement_id
+                          AND stale.file_id = files.id
+                          AND stale.repo_generation = stale_repo.active_generation
+                          AND stale.source_superseded_at IS NULL
+                          AND stale.status IN ('pending', 'processing')
+                          AND stale.id != (
+                              SELECT MAX(latest.id)
+                              FROM code_analysis_queue AS latest
+                              WHERE latest.engagement_id = files.engagement_id
+                                AND latest.file_id = files.id
+                                AND latest.repo_generation = stale_repo.active_generation
+                                AND latest.source_superseded_at IS NULL
+                          )
+                    ) AS item_id
+                    FROM code_files AS files
+                    WHERE files.engagement_id = ? AND files.repo_id = ?
+                      AND files.retired_at IS NULL
+                      AND ({_invalid_active_history_exists_sql("files")})
+                    """,
+                    (engagement.id, repo_id),
+                ).fetchall()
+            ]
+            # Counted apart because they clear apart: `reset-stale` sweeps
+            # `processing` rows only, so an `error` row survives every recovery
+            # verb except `retry-error`. Rolled into one number, the operator's
+            # only visible escape was `--force`, which drops those files'
+            # coverage silently.
+            errored_ids = queue_ids_by_status.get("error", [])
+            open_ids = (
+                queue_ids_by_status.get("pending", [])
+                + queue_ids_by_status.get("processing", [])
+                + invalid_active_history_ids
             )
-            invalid_active_history = _scalar_row(
-                connection,
-                f"""
-                SELECT COUNT(*)
-                FROM code_files AS files
-                WHERE files.engagement_id = ? AND files.repo_id = ?
-                  AND files.retired_at IS NULL
-                  AND ({_invalid_active_history_exists_sql("files")})
-                """,
-                (engagement.id, repo_id),
-            )
-            errored_queue = queue_item_ids.get("error", 0)
-            open_queue = (
-                queue_item_ids.get("pending", 0)
-                + queue_item_ids.get("processing", 0)
-                + invalid_active_history
-            )
+            errored_queue = len(errored_ids)
+            open_queue = len(open_ids)
             active_queue = open_queue + errored_queue
             if active_queue:
                 # The leading number stays the TOTAL: the Code view reads the
@@ -12599,6 +12924,10 @@ def code_readiness(
                         "<ids> <reason>` — `reset-stale` sweeps processing rows only "
                         "and cannot touch an errored one"
                     )
+                remedies.append(
+                    f"`code-dispatch list --repo-id {repo_id} --status <pending|"
+                    "processing|error>` shows each row with its file"
+                )
                 blockers.append(
                     _readiness_blocker(
                         "analysis_queue_active",
@@ -12607,27 +12936,34 @@ def code_readiness(
                         + ".",
                         repo_id=repo_id,
                         overrideable=True,
+                        **_capped_list(
+                            sorted(open_ids + errored_ids),
+                            "sample_item_ids",
+                            _readiness_full_list(target_phase),
+                            full_lists=full_lists,
+                        ),
                     )
                 )
-            needs_context = _scalar_row(
-                connection,
-                f"""
-                SELECT COUNT(*)
-                {queue_file_repo_join_sql(repos_alias="queue_repos")}
-                WHERE queue.engagement_id = ? AND files.repo_id = ?
-                  AND files.retired_at IS NULL
-                  AND queue.status = 'needs_context'
-                  AND {canonical_current_attempt_sql("queue", "queue_repos")}
-                """,
-                (engagement.id, repo_id),
-            )
-            if needs_context:
+            needs_context_ids = queue_ids_by_status.get("needs_context", [])
+            if needs_context_ids:
                 blockers.append(
                     _readiness_blocker(
                         "needs_context_unresolved",
-                        f"Repository has {needs_context} unresolved needs-context item(s).",
+                        (
+                            f"Repository has {len(needs_context_ids)} unresolved "
+                            "needs-context item(s); supply the missing context and "
+                            "requeue each with `code-dispatch retry-needs-context <ids> "
+                            "<reason>` (`code-dispatch list --repo-id "
+                            f"{repo_id} --status needs_context` shows what each asked for)."
+                        ),
                         repo_id=repo_id,
                         overrideable=True,
+                        **_capped_list(
+                            needs_context_ids,
+                            "sample_item_ids",
+                            _readiness_full_list(target_phase),
+                            full_lists=full_lists,
+                        ),
                     )
                 )
             if target_phase in {"verify-variant", "fuzz", "complete"}:
@@ -12651,7 +12987,7 @@ def code_readiness(
                     )
             pending_trigger_rows = connection.execute(
                 """
-                SELECT triggers.origin, COUNT(*) AS total
+                SELECT triggers.id, triggers.origin
                 FROM code_analysis_triggers AS triggers
                 JOIN code_files AS files ON files.id = triggers.source_file_id
                 JOIN code_repos AS repos
@@ -12666,7 +13002,7 @@ def code_readiness(
                       triggers.origin = ?
                       AND triggers.vuln_class IN (SELECT value FROM json_each(?))
                   )
-                GROUP BY triggers.origin
+                ORDER BY triggers.id
                 """,
                 (
                     engagement.id, repo_id, TRIGGER_ORIGIN_DEPTH_FLOOR,
@@ -12675,23 +13011,36 @@ def code_readiness(
                     )),
                 ),
             ).fetchall()
-            pending_by_origin = {
-                str(row["origin"]): int(row["total"]) for row in pending_trigger_rows
-            }
-            pending_triggers = sum(
-                total for origin, total in pending_by_origin.items()
-                if origin != TRIGGER_ORIGIN_DEPTH_FLOOR
-            )
-            if pending_triggers:
+            pending_trigger_ids = [
+                int(row["id"]) for row in pending_trigger_rows
+                if str(row["origin"]) != TRIGGER_ORIGIN_DEPTH_FLOOR
+            ]
+            if pending_trigger_ids:
                 blockers.append(
                     _readiness_blocker(
                         "pending_triggers",
-                        f"Repository has {pending_triggers} unprocessed cross-file trigger(s).",
+                        (
+                            f"Repository has {len(pending_trigger_ids)} unprocessed "
+                            "cross-file trigger(s); `vigil assess code-dispatch list-triggers "
+                            f"--origin cross_file --repo-id {repo_id}` prints their rows, "
+                            "which `code-dispatch requeue-triggers` turns into directed "
+                            "analysis attempts and `code-dispatch resolve-triggers` settles "
+                            "when another pass would not answer them."
+                        ),
                         repo_id=repo_id,
                         overrideable=True,
+                        **_capped_list(
+                            pending_trigger_ids,
+                            "sample_item_ids",
+                            _readiness_full_list(target_phase),
+                            full_lists=full_lists,
+                        ),
                     )
                 )
-            depth_floor_triggers = pending_by_origin.get(TRIGGER_ORIGIN_DEPTH_FLOOR, 0)
+            depth_floor_triggers = sum(
+                str(row["origin"]) == TRIGGER_ORIGIN_DEPTH_FLOOR
+                for row in pending_trigger_rows
+            )
             if depth_floor_triggers:
                 blockers.append(
                     _readiness_blocker(
@@ -12728,21 +13077,31 @@ def code_readiness(
                                     f"Repository has {len(unready_parent_slugs)} current "
                                     "Phase 2 root finding(s) without a verified "
                                     "confirmed, downgraded, or pending-runtime-proof "
-                                    "disposition; finish evidence triage before entering fuzz."
+                                    "disposition; finish evidence triage before entering "
+                                    "fuzz by recording each verdict with `vigil assess "
+                                    "finding verify <slug>`."
                                 ),
                                 repo_id=repo_id,
+                                **_capped_list(
+                                    unready_parent_slugs,
+                                    "sample_slugs",
+                                    _readiness_full_list(target_phase),
+                                    full_lists=full_lists,
+                                ),
                             )
                         )
-                    incomplete_variants = sum(
-                        _current_variant_check_status(
+                    incomplete_variant_paths = sorted(
+                        str(file_row["file_path"])
+                        for file_row in variant_inventory_by_repo.get(repo_id, [])
+                        if _current_variant_check_status(
                             connection,
                             engagement.id,
                             file_row,
                             projection=variant_projection,
                         )
                         != "done"
-                        for file_row in variant_inventory_by_repo.get(repo_id, [])
                     )
+                    incomplete_variants = len(incomplete_variant_paths)
                     if incomplete_variants:
                         uncovered_parents = sorted({
                             slug for file_row in variant_inventory_by_repo.get(repo_id, [])
@@ -12770,6 +13129,12 @@ def code_readiness(
                                 variant_parent_finding_slugs=list(
                                     parent_finding_slugs
                                 ),
+                                **_capped_list(
+                                    incomplete_variant_paths,
+                                    "sample_paths",
+                                    _readiness_full_list(target_phase),
+                                    full_lists=full_lists,
+                                ),
                             )
                         )
 
@@ -12778,8 +13143,8 @@ def code_readiness(
             # obligation over a second codebase, so this gate spans every active
             # repository: a real bug found while reading framework source must
             # still be promoted, merged or killed rather than silently dropped.
-            for draft_repo_id in sorted(unresolved_draft_counts):
-                unresolved_draft_count = unresolved_draft_counts[draft_repo_id]
+            for draft_repo_id in sorted(unresolved_draft_slugs):
+                draft_slugs = unresolved_draft_slugs[draft_repo_id]
                 stale_draft_count = stale_draft_counts.get(draft_repo_id, 0)
                 stale_detail = (
                     f"; {stale_draft_count} have stale snapshot bindings"
@@ -12790,12 +13155,18 @@ def code_readiness(
                     _readiness_blocker(
                         "draft_code_findings_unresolved",
                         (
-                            f"Repository has {unresolved_draft_count} unresolved draft "
-                            f"code finding(s){stale_detail}; re-review and rebind when "
-                            "needed, then promote, merge, or kill each "
-                            "draft before leaving verification."
+                            f"Repository has {len(draft_slugs)} unresolved draft "
+                            f"code finding(s){stale_detail}; before leaving verification, "
+                            "re-review and rebind when needed, then "
+                            + _DRAFT_DISPOSITION_VERBS
                         ),
                         repo_id=draft_repo_id,
+                        **_capped_list(
+                            draft_slugs,
+                            "sample_slugs",
+                            _readiness_full_list(target_phase),
+                            full_lists=full_lists,
+                        ),
                     )
                 )
 
@@ -12806,8 +13177,20 @@ def code_readiness(
         blockers.append(
             _readiness_blocker(
                 "structural_coverage_unresolved",
-                f"Structural coverage found {len(uncovered)} uncovered critical/high file(s).",
+                (
+                    f"Structural coverage found {len(uncovered)} uncovered critical/high "
+                    "file(s): reviewed, but no receipt is attributable to the indexed "
+                    "callables and no finding sits in the file. Queue a directed pass with "
+                    "`code-dispatch reanalyze` whose receipts name the functions read "
+                    "(`vigil assess code-coverage --cwe-matrix` shows each file's coverage)."
+                ),
                 overrideable=True,
+                **_capped_list(
+                    sorted(str(item.get("file_path") or "") for item in uncovered),
+                    "sample_paths",
+                    _readiness_full_list(target_phase),
+                    full_lists=full_lists,
+                ),
             )
         )
 
@@ -12836,44 +13219,91 @@ def code_readiness(
                 )
                 if snapshot_status != "not_applicable":
                     finding_snapshot_statuses.append((row, snapshot_status))
-            stale_findings = [
-                row
+            stale_slugs = sorted(
+                str(row["slug"])
                 for row, snapshot_status in finding_snapshot_statuses
                 if snapshot_status != "current"
-            ]
-            unverified_findings = [
-                row
+            )
+            unverified_slugs = sorted(
+                str(row["slug"])
                 for row, snapshot_status in finding_snapshot_statuses
                 if snapshot_status == "current"
                 and str(row["verification_status"] or "")
                 not in {"confirmed", "downgraded", "false_positive"}
-            ]
-            blind_triage_findings = [
-                row
-                for row, snapshot_status in finding_snapshot_statuses
-                if snapshot_status == "current"
-                and str(row["verification_status"] or "")
-                not in {"confirmed", "downgraded"}
-            ]
-        if stale_findings:
+            )
+            blind_triage_slugs = _blind_triage_missing_slugs(
+                connection,
+                engagement.id,
+                [
+                    row
+                    for row, snapshot_status in finding_snapshot_statuses
+                    if snapshot_status == "current"
+                    and str(row["verification_status"] or "")
+                    in {"confirmed", "downgraded"}
+                ],
+            )
+        if stale_slugs:
             blockers.append(
                 _readiness_blocker(
                     "finding_snapshot_stale",
-                    f"{len(stale_findings)} reportable code finding(s) are not bound to the current verified source snapshot.",
+                    (
+                        f"{len(stale_slugs)} reportable code finding(s) are not bound to "
+                        "the current verified source snapshot; re-review each against the "
+                        "current source and record the result with `vigil assess finding "
+                        "verify <slug>`, which binds it to the current snapshot (`vigil "
+                        "assess finding relocate` first when its location moved)."
+                    ),
+                    **_capped_list(
+                        stale_slugs,
+                        "sample_slugs",
+                        _readiness_full_list(target_phase),
+                        full_lists=full_lists,
+                    ),
                 )
             )
-        if unverified_findings:
+        if unverified_slugs:
             blockers.append(
                 _readiness_blocker(
                     "findings_unverified",
-                    f"{len(unverified_findings)} current code finding(s) have not completed verification triage.",
+                    (
+                        f"{len(unverified_slugs)} current code finding(s) have not "
+                        "completed verification triage; record each verdict with `vigil "
+                        "assess finding verify <slug>`, or park a finding that is not "
+                        "ready with `vigil assess finding update <slug> --status draft`."
+                    ),
+                    **_capped_list(
+                        unverified_slugs,
+                        "sample_slugs",
+                        _readiness_full_list(target_phase),
+                        full_lists=full_lists,
+                    ),
                 )
             )
-        if blind_triage_findings:
+        if blind_triage_slugs:
+            # Deliverable QC, as the web `complete` edge's blind-triage gate is:
+            # an audited `--force` may override it, where readiness debt cannot.
             blockers.append(
                 _readiness_blocker(
                     "findings_blind_triage_incomplete",
-                    f"{len(blind_triage_findings)} current code finding(s) lack a report-durable triage disposition.",
+                    (
+                        f"{len(blind_triage_slugs)} verified Medium-or-above code "
+                        "finding(s) have no recorded blind-triage Accept verdict; run "
+                        "blind-triage Pass 2 (agent/skills/blind-triage/SKILL.md) and "
+                        "record each with `vigil assess agent decision --kind "
+                        "blind_triage_verdict --payload-json "
+                        "'{\"finding_slug\":\"<slug>\",\"packet_id\":\"<packet id>\","
+                        "\"reviewer_dispatch_agent_id\":\"<reviewer-id>\","
+                        "\"writer_dispatch_agent_id\":\"<writer-id>\","
+                        "\"verdict\":\"Accept@P3\"}'`."
+                    ),
+                    overrideable=True,
+                    gate=DELIVERABLE_QC_GATE,
+                    **_capped_list(
+                        blind_triage_slugs,
+                        "sample_slugs",
+                        _readiness_full_list(target_phase),
+                        full_lists=full_lists,
+                    ),
                 )
             )
 
@@ -12913,7 +13343,9 @@ def code_readiness(
                         (
                             "Repository has no agent-attested, evidence-hashed current-source fuzz "
                             "applicability decision; record required targets or a "
-                            "not-required rationale before entering Phase 4."
+                            "not-required rationale with `vigil assess code-record "
+                            "fuzz-decision <decision-json>` (`vigil assess contract "
+                            "code-record fuzz-decision`)."
                         ),
                         repo_id=int(state["repo_id"]),
                     )
@@ -12926,9 +13358,14 @@ def code_readiness(
                             "Repository has incomplete generation-bound fuzz obligations: "
                             f"{len(state['pending_target_ids'])} target(s), "
                             f"{len(state['pending_finding_slugs'])} current native memory-safety "
-                            "finding(s). Record covering terminal campaign receipts."
+                            "finding(s). Record each covering terminal campaign with `vigil "
+                            "assess code-record fuzz-campaign <receipt-json>` (`vigil assess "
+                            "contract code-record fuzz-campaign`); `pending_target_ids` and "
+                            "`pending_finding_slugs` name what is still owed."
                         ),
                         repo_id=int(state["repo_id"]),
+                        pending_target_ids=list(state["pending_target_ids"]),
+                        pending_finding_slugs=list(state["pending_finding_slugs"]),
                     )
                 )
 
@@ -13501,16 +13938,6 @@ def _path_suggested_families_for_file(
 # =========================================================================
 # Requeue triggered files
 # =========================================================================
-
-def _scalar_rows_by_status(
-    connection, query: str, params: tuple[Any, ...]
-) -> dict[str, int]:
-    """One grouped COUNT(*) read back as ``{status: count}``."""
-    return {
-        str(row["status"]): int(row["items"])
-        for row in connection.execute(query, params).fetchall()
-    }
-
 
 def _merge_unique_values(existing: list[Any], additions: list[Any]) -> list[Any]:
     merged = list(existing)

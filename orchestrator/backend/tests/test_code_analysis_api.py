@@ -4647,7 +4647,12 @@ def test_bulk_classify_reports_the_structural_invalidation_it_caused(
         ],
     )
     assert unchanged.status_code == 200, unchanged.text
-    assert unchanged.json() == {
+    unchanged_body = unchanged.json()
+    assert [
+        (row["file_id"], row["analysis_priority"], row["source"])
+        for row in unchanged_body.pop("priorities")
+    ] == [(int(helper["id"]), 10, "explicit")]
+    assert unchanged_body == {
         "updated": 1,
         "total": 1,
         "structural_index_invalidated_repo_ids": [],
@@ -4671,7 +4676,9 @@ def test_bulk_classify_reports_the_structural_invalidation_it_caused(
         ],
     )
     assert corrected.status_code == 200, corrected.text
-    assert corrected.json() == {
+    corrected_body = corrected.json()
+    assert [row["source"] for row in corrected_body.pop("priorities")] == ["explicit"]
+    assert corrected_body == {
         "updated": 1,
         "total": 1,
         "structural_index_invalidated_repo_ids": [repo_id],
@@ -7562,7 +7569,7 @@ def test_signal_closeout_requires_current_result_with_evidence_or_artifact(
         json=closeout_payload,
     )
     assert missing_result.status_code == 400
-    assert "current analysis result with evidence or evidence_ref" in missing_result.json()["detail"]
+    assert "analysis result with evidence or evidence_ref" in missing_result.json()["detail"]
 
     empty_result = client.post(
         f"/engagements/{engagement_key}/assessment/code/analysis-results",
@@ -11318,7 +11325,7 @@ def test_unsupported_structural_metadata_is_explicit_review_debt(
     )
     verify = client.get(f"{base}/readiness?target_phase=verify-variant").json()
     debt = _blocker(verify, "structural_analysis_debt_unreviewed")
-    assert unsupported_path in debt["message"]
+    assert unsupported_path in debt["sample_paths"]
     assert debt["overrideable"] is False
 
 
@@ -12184,7 +12191,8 @@ def test_degraded_structural_metadata_is_durable_and_requires_manual_review(
     debt = _blocker(verify, "structural_analysis_debt_unreviewed")
     assert debt["repo_id"] == repo["id"]
     assert debt["overrideable"] is False
-    assert "src/helpers.py" in debt["message"]
+    assert debt["sample_paths"] == ["src/helpers.py"]
+    assert "code-coverage --debt-paths" in debt["full_list"]
 
     with db_module.get_connection() as connection:
         connection.execute(
@@ -12477,6 +12485,9 @@ def test_variant_readiness_is_not_applicable_until_a_current_phase2_root_exists(
         "overrideable": True,
         "repo_id": repo["id"],
         "variant_parent_finding_slugs": ["WF-001"],
+        "sample_paths": sorted(str(row["file_path"]) for row in files),
+        "omitted": 0,
+        "full_list": "vigil assess fetch 'code/readiness?target_phase=complete&full_lists=true'",
     }
 
 
@@ -12574,16 +12585,13 @@ def test_draft_code_finding_blocks_fuzz_and_complete_until_promoted(
             f"{base}/readiness?target_phase={target_phase}"
         ).json()
         draft_blocker = _blocker(readiness, "draft_code_findings_unresolved")
-        assert draft_blocker == {
-            "code": "draft_code_findings_unresolved",
-            "message": (
-                "Repository has 1 unresolved draft code finding(s); re-review and "
-                "rebind when needed, then promote, merge, or kill each draft before "
-                "leaving verification."
-            ),
-            "overrideable": False,
-            "repo_id": repo["id"],
-        }
+        assert draft_blocker["message"].startswith(
+            "Repository has 1 unresolved draft code finding(s)"
+        )
+        assert "vigil assess finding update <slug> --status active" in draft_blocker["message"]
+        assert draft_blocker["overrideable"] is False
+        assert draft_blocker["repo_id"] == repo["id"]
+        assert draft_blocker["sample_slugs"] == [slug]
         assert "variant_checks_incomplete" not in _blocker_codes(readiness)
 
     report_readiness = client.get(
@@ -13705,6 +13713,12 @@ def test_report_readiness_requires_current_variant_receipts_for_report_durable_c
                 "overrideable": True,
                 "repo_id": repo["id"],
                 "variant_parent_finding_slugs": ["VF-001"],
+                "sample_paths": ["build/CMakeLists.txt", "src/helpers.py", "src/parser.py"],
+                "omitted": 0,
+                "full_list": (
+                    f"vigil assess fetch 'code/readiness?target_phase={target_phase}"
+                    "&full_lists=true'"
+                ),
             }
         ]
 
@@ -14248,7 +14262,7 @@ def test_fuzz_entry_requires_phase2_root_triage_but_allows_pending_runtime_proof
     assert ready["blockers"] == []
 
 
-def test_complete_readiness_requires_snapshot_current_verification_and_blind_triage_for_info(
+def test_complete_readiness_requires_snapshot_current_verification_for_info(
     client, isolate_settings
 ):
     engagement_key = "2026-08-04-code-readiness-complete-findings"
@@ -14319,7 +14333,11 @@ def test_complete_readiness_requires_snapshot_current_verification_and_blind_tri
     assert readiness.status_code == 200, readiness.text
     by_code = {item["code"]: item for item in readiness.json()["blockers"]}
     assert by_code["findings_unverified"]["overrideable"] is False
-    assert by_code["findings_blind_triage_incomplete"]["overrideable"] is False
+    assert by_code["findings_unverified"]["sample_slugs"] == ["CH-001"]
+    # One cause, one blocker: blind triage is owed only by a verified
+    # Medium-or-above finding, so an unreviewed info finding raises only
+    # findings_unverified.
+    assert "findings_blind_triage_incomplete" not in by_code
     assert "finding_snapshot_stale" not in by_code
 
     with db_module.get_connection() as connection:
@@ -16455,7 +16473,7 @@ def test_bulk_classify_rejects_priority_outside_classification_band(
     )
 
 
-def test_bulk_classify_requires_explicit_priority(client, isolate_settings):
+def test_bulk_classify_computes_an_omitted_priority(client, isolate_settings):
     engagement_key, _, files = _seed_priority_contract_files(
         client, isolate_settings, "required"
     )
@@ -16473,8 +16491,14 @@ def test_bulk_classify_requires_explicit_priority(client, isolate_settings):
             ]
         },
     )
-    assert response.status_code == 422, response.text
-    assert "analysis_priority" in response.text
+    assert response.status_code == 200, response.text
+    (priority,) = response.json()["priorities"]
+    assert priority["source"] == "computed"
+    assert 50 <= priority["analysis_priority"] <= 79
+    stored = client.get(
+        f"/engagements/{engagement_key}/assessment/code/files/{file_row['id']}"
+    ).json()
+    assert stored["analysis_priority"] == priority["analysis_priority"]
 
 
 def test_bulk_classify_priority_failure_rolls_back_whole_batch(
@@ -17131,7 +17155,7 @@ def test_verify_variant_readiness_blocks_only_current_suspicious_attempt(
     rendered = capsys.readouterr().out
     assert "Transition Readiness (verify-variant): BLOCKED" in rendered
     assert "[unresolved_suspicious_analysis]" in rendered
-    assert "[integrity; non-overrideable]" in rendered
+    assert "[cannot be forced]" in rendered
 
     report_endpoint = f"/engagements/{engagement_key}/assessment/report-readiness"
     blocked_report = client.get(report_endpoint)

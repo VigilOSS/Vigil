@@ -244,3 +244,44 @@ def test_cwe_matrix_does_not_bypass_transition_readiness(monkeypatch):
 
     assert exc.value.code == 1
     assert rendered == [True]
+
+
+def test_readiness_renders_every_blocker_list_and_whether_force_applies(capsys):
+    module = _load_module("code_coverage_blocker_lists")
+    module._print_transition_readiness(
+        "complete",
+        {
+            "target_phase": "complete",
+            "transition_ready": False,
+            "blockers": [
+                {
+                    "code": "analysis_queue_active",
+                    "repo_id": 3,
+                    "message": "Repository has 12 active analysis queue item(s).",
+                    "overrideable": True,
+                    "sample_item_ids": [41, 42],
+                    "omitted": 10,
+                    "full_list": "vigil assess fetch 'code/readiness?target_phase=complete&full_lists=true'",
+                },
+                {
+                    "code": "findings_blind_triage_incomplete",
+                    "message": "1 verified Medium-or-above code finding(s) have no Accept.",
+                    "overrideable": True,
+                    "gate": "deliverable_qc",
+                    "sample_slugs": ["ACME-7"],
+                    "omitted": 0,
+                    "full_list": "vigil assess fetch 'code/readiness?target_phase=complete&full_lists=true'",
+                },
+            ],
+        },
+    )
+    out = capsys.readouterr().out
+    assert "items: 41, 42 (+10 more)" in out
+    assert "every item: vigil assess fetch 'code/readiness?target_phase=complete&full_lists=true'" in out
+    assert "findings: ACME-7" in out
+    queue_line = next(line for line in out.splitlines() if "[analysis_queue_active]" in line)
+    triage_line = next(line for line in out.splitlines() if "[findings_blind_triage_incomplete]" in line)
+    # On the code `complete` edge only deliverable QC yields to --force.
+    assert "cannot be forced" in queue_line
+    assert "cannot be forced" not in triage_line
+    assert "--force" in triage_line

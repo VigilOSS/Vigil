@@ -13,6 +13,7 @@ from assess.lib.code_record_input import (
     read_strict_object,
     sha256,
 )
+from assess.lib.code_snapshot_binding import IDENTITY_FIELDS, fill_record_identity
 from assess.lib.config import input_path, load_config
 
 
@@ -34,6 +35,10 @@ def register(subparsers) -> None:
     parser = subparsers.add_parser(
         "fuzz-decision",
         help="Record a generation-bound fuzz applicability decision",
+        description="repo_id, repo_generation and source_manifest_digest may be omitted: the "
+                    "CLI fills them from the repository's current snapshot (repo_id selects the "
+                    "repository; without it the engagement's one analysis repository is used). "
+                    "A supplied value must equal the current one.",
     )
     parser.add_argument("decision_json", type=input_path, help="Path to one decision JSON object, or '-'")
     parser.set_defaults(func=run)
@@ -43,11 +48,14 @@ def run(args) -> None:
     payload = read_strict_object(
         args.decision_json,
         label=_LABEL,
-        required_fields=_FIELDS,
+        required_fields=_FIELDS - set(IDENTITY_FIELDS),
+        optional_fields=frozenset(IDENTITY_FIELDS),
     )
-    positive_integer(_LABEL, payload, "repo_id")
-    positive_integer(_LABEL, payload, "repo_generation")
-    sha256(_LABEL, payload, "source_manifest_digest")
+    for field in ("repo_id", "repo_generation"):
+        if field in payload:
+            positive_integer(_LABEL, payload, field)
+    if "source_manifest_digest" in payload:
+        sha256(_LABEL, payload, "source_manifest_digest")
     decision = payload["decision"]
     if decision not in {"required", "not_required"}:
         fail(_LABEL, "decision must be 'required' or 'not_required'")
@@ -62,6 +70,7 @@ def run(args) -> None:
     prose_string(_LABEL, payload, "rationale", maximum=20000)
     config = load_config(args.engagement_dir)
     with AssessmentClient(config.base_url, config.engagement_key) as client:
+        fill_record_identity(payload, client, operation="code-record fuzz-decision")
         result = client.post("code/fuzz/decision", payload)
     if not isinstance(result, dict):
         fail(_LABEL, "backend response must be a JSON object")

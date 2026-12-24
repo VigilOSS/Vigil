@@ -111,3 +111,15 @@ def test_done_names_a_missing_coverage_path(tmp_path, capsys):
         _dry_run(tmp_path, str(tmp_path / "absent.json"), capsys)
 
     assert "absent.json" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("disposition", ["needs_context", "needs-context", "error"])
+def test_done_routes_a_lease_closing_disposition_to_its_own_verb(tmp_path, capsys, disposition):
+    with pytest.raises(SystemExit) as excinfo:
+        code_dispatch._done(
+            _config(tmp_path), "41", "hunter-acme", "tok-acme", disposition, json.dumps(_COVERAGE)
+        )
+    assert excinfo.value.code == 1
+    err = capsys.readouterr().err
+    verb = "error" if disposition == "error" else "needs-context"
+    assert f"vigil assess code-dispatch {verb} 41 hunter-acme tok-acme" in err
