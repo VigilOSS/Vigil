@@ -12,8 +12,9 @@ vuln_class: file-upload
 - Any multipart upload (avatars, documents, attachments, imports) or server-side file processing
   (image resize, PDF conversion, archive extraction).
 
-Audit technique by outcome: `--technique RCE` for executable uploads, `LFI` when the filename
-traverses, `XSS` for SVG/HTML rendered in a browser, `SSRF` when processing fetches a URL. Uploads
+`--technique FILE-UPLOAD` for upload probes, the tag that credits this class's coverage; a
+follow-on probe of another class against what the upload produced takes that class's tag (`XSS`
+for SVG/HTML rendered in a browser, `SSRF` when processing fetches a URL). Uploads
 go through `vigil assess kali exec … --probe-kind payload --phase consume-test --timeout 60 -- curl
 -F …`; add `--destructive` for anything that writes executable content. Extension, case,
 alternate-extension, trailing-character, ADS, `.htaccess`/`.user.ini`, Content-Type, magic-byte,

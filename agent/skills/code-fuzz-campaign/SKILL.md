@@ -197,11 +197,12 @@ copy, or dereference; (5) no internal call with impossible sizes or fake backing
 growth API (strbuf, vector) mediating the write on this path. Write
 `tools/fuzz-state/reports/<target_id>-triage.json`.
 
-## Output Format
+## Where the Output Goes
 
-Report `#### Target Selection` (with the gap against existing fuzzers), `#### Pre-Fuzz Audit`,
-`#### Harness Construction`, `#### Build Validation`, `#### Campaign Configuration`, and
-`#### Crash Triage`.
+The stage artifacts under `tools/fuzz-state/`, the recorded findings and the handoff are the
+durable record; the return is the reasoning the specialist core's "Reasoned final return" asks
+for: which targets were chosen and their gap against existing fuzzers, what the pre-fuzz audit and
+build validation showed, and how crashes were triaged.
 
 ### Finding Recording
 

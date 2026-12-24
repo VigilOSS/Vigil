@@ -46,6 +46,6 @@ The reply subset of `submission-format.md`'s pre-submission checklist. Run befor
 - [ ] When `details.replies` already has entries, the reply says what changed since the last one, so the thread reads as a continuation
 - [ ] No Summary/Impact/CVSS/VRT restatement and no selling ("please prioritize", urgency framing); the triager sets priority from the proof (reporting.md Rule 15)
 - [ ] No internal identifiers — finding slug, engagement path, `vigil assess` breadcrumbs, `cases.db` references (submission-format.md "No internal identifiers")
-- [ ] New evidence, if any: every captured value verbatim, PII included, each fenced block truncated to the ≤15 lines that prove the point (submission-format.md "Evidence fidelity")
+- [ ] New evidence, if any: every captured value verbatim, PII included, each fenced block cut to the lines that prove the point (submission-format.md "Evidence fidelity")
 - [ ] No probe counts, telemetry, or ruled-out-variant narration; a negative control that establishes causality is proof and stays (reporting.md Rule 20)
 - [ ] First person and contractions, addressed to the engineer and tied to the actual retest; if a prior reply was flagged as AI-generated, this one is shorter and rougher, never longer or more polished

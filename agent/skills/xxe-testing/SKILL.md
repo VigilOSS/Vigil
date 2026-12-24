@@ -30,8 +30,8 @@ the CDATA wrapper), and SOAP/SVG/DOCX/XLSX carriers:
   (`agent/references/offensive-tactics/frp-tunneling.md` "OOB Procedure (mint→poll→correlate)")
   shows the parser resolves external entities. That is the primitive, not impact.
 - **Blind exfiltration** needs the target to fetch an attacker DTD, and the interactsh server
-  serves nothing. Either ask the operator for a hosted listener (`$DIR/.listener_url`,
-  `agent/shared-constraints.md` §12) and exfiltrate the file as a subdomain label of `$OOB_HOST`,
+  serves nothing. Either use the operator's hosted listener (`$ENGAGEMENT_DIR/.listener_url`,
+  `agent/shared-constraints.md` §12; request one in `next_steps` when it is missing) and exfiltrate the file as a subdomain label of `$OOB_HOST`,
   or use the **local-DTD override** (redefine an entity from a DTD already on disk, e.g.
   fontconfig's) for error-based exfiltration with no hosting. Newlines break URL and label forms:
   single-line secrets go in a label; multi-line files need error-based or FTP exfiltration.

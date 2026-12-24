@@ -46,28 +46,16 @@ intentionally changing the bucket table.
 
 ## Type → Agent Routing
 
-The inert type set is `INERT_TYPES` in `agent/scripts/assess/lib/classify_buckets.py`.
+The backend owns the routing (`_VULN_ANALYST_TYPES` and `_SOURCE_ANALYZER_TYPES` in
+`orchestrator/backend/app/services/state_manager/work_buffer.py`), and `fetch-by-priority auto`
+applies it:
 
-| Type        | Agent                  |
-|-------------|------------------------|
-| api         | vulnerability-analyst  |
-| api-spec    | vulnerability-analyst  |
-| form        | vulnerability-analyst  |
-| upload      | vulnerability-analyst  |
-| graphql     | vulnerability-analyst  |
-| websocket   | vulnerability-analyst  |
-| auth_entry  | vulnerability-analyst  |
-| workflow    | vulnerability-analyst  |
-| api_route   | vulnerability-analyst  |
-| event_feed  | vulnerability-analyst  |
-| debug_config | vulnerability-analyst |
-| portal_session | vulnerability-analyst |
-| page        | source-analyzer        |
-| javascript  | source-analyzer        |
-| stylesheet  | source-analyzer        |
-| data        | source-analyzer        |
-| unknown     | operator (manual)      |
-| image / video / font / archive / manifest | skipped at insert (status='skipped', terminal_reason='inert_type') |
+- **vulnerability-analyst:** `api`, `api-spec`, `form`, `upload`, `graphql`, `websocket`,
+  `auth_entry`, `workflow`, `api_route`, `event_feed`, `debug_config`, `portal_session`, and
+  `unknown` (a weak classification never makes a pending row unreachable).
+- **source-analyzer:** `page`, `javascript`, `stylesheet`, `data`, `host_root`, `sourcemap`.
+- **Skipped at insert:** `INERT_TYPES` in `agent/scripts/assess/lib/classify_buckets.py` (`image`,
+  `video`, `font`, `archive`, `manifest`; `status='skipped'`, `terminal_reason='inert_type'`).
 
 ## Signal → Skill Trigger Table
 
@@ -75,7 +63,7 @@ Before dispatching a batch, scan the work items and intel for these signals. Whe
 name the skill in the dispatch context (`--skills` on `agent start`) alongside the specialist's
 default skill. The signals point at likely classes; they do not limit what the specialist tests.
 
-| Signal in Work Item / Intel | Required Skill | Agent |
+| Signal in Work Item / Intel | Suggested skill | Agent |
 |-----------------------------|----------------|-------|
 | Search endpoint + ES tech fingerprint (hits/took/_source in responses, `X-Elastic-Product` header) | `elasticsearch-injection` | vulnerability-analyst |
 | BFF/proxy architecture detected (Express middleware, API gateway, `X-Forwarded-User` header in responses) | `bff-parameter-override` | vulnerability-analyst |

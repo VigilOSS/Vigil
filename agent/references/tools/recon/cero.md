@@ -27,7 +27,7 @@ vigil assess kali dnsx -l /engagements/$ENGAGEMENT_KEY/scans/origin_hosts.txt \
   -a -resp-only -silent -o /engagements/$ENGAGEMENT_KEY/scans/origin_ips_raw.txt \
   --technique RECON --intent "resolve origin/staging hosts to A-records for cero SAN scrape" \
   --probe-kind baseline --phase recon --timeout 300
-sort -u "$DIR/scans/origin_ips_raw.txt" > "$DIR/scans/origin_ips.txt"
+sort -u "$ENGAGEMENT_DIR/scans/origin_ips_raw.txt" > "$ENGAGEMENT_DIR/scans/origin_ips.txt"
 vigil assess kali cero -l /engagements/$ENGAGEMENT_KEY/scans/origin_ips.txt \
   -p 443,8443,9443 -c 100 -t 4 -o /engagements/$ENGAGEMENT_KEY/scans/cero_sans.txt \
   --technique OSINT --intent "TLS SAN scrape across resolved origin/staging IPs" \

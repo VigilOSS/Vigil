@@ -16,7 +16,7 @@ client ID, redirect URI, scope, and envelope header from the target's own workin
 SPA flow. The example hostnames are fictional.
 
 `curl_chrome116` and the jar live in the runtime, so save steps 1–4 as
-`$DIR/scripts/spa-mint.sh` and run it through `vigil assess kali exec --technique OAUTH --intent
+`$ENGAGEMENT_DIR/scripts/spa-mint.sh` and run it through `vigil assess kali exec --technique OAUTH --intent
 "<why>" --probe-kind replay --phase <phase> --timeout 120 -- bash
 /engagements/$ENGAGEMENT_KEY/scripts/spa-mint.sh` (`agent/shared-constraints.md` §11a). On a
 required-headers program the wrapper refuses a script whose requests never reference the

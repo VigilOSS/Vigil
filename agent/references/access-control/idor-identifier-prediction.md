@@ -57,15 +57,15 @@ and rank the responses so a 200 among 403s or a distinct body bucket stands out:
 
 ```bash
 vigil assess classify-payload <id> --mutations --json \
-  | jq -r '.intents | to_entries[].value[]' | sort -u > "$DIR/scans/idor_candidates.txt"
+  | jq -r '.intents | to_entries[].value[]' | sort -u > "$ENGAGEMENT_DIR/scans/idor_candidates.txt"
 vigil assess kali ffuf -u "https://TARGET/api/objects/FUZZ" \
   -w /engagements/$ENGAGEMENT_KEY/scans/idor_candidates.txt \
   -o /engagements/$ENGAGEMENT_KEY/scans/idor_sweep.json -of json --identity user_b \
   --technique IDOR --intent "candidate object-id sweep as user_b" \
   --probe-kind payload --phase consume-test --timeout 300
-jq -c '.results[] | {url, status, length, words, lines}' "$DIR/scans/idor_sweep.json" \
-  > "$DIR/scans/idor_sweep.jsonl"
-vigil assess anomaly-score "$DIR/scans/idor_sweep.jsonl" --top 10
+jq -c '.results[] | {url, status, length, words, lines}' "$ENGAGEMENT_DIR/scans/idor_sweep.json" \
+  > "$ENGAGEMENT_DIR/scans/idor_sweep.jsonl"
+vigil assess anomaly-score "$ENGAGEMENT_DIR/scans/idor_sweep.jsonl" --top 10
 ```
 
 Window-bounded schemes still mean hundreds to thousands of probes: pace them per

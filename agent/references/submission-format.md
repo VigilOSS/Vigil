@@ -254,8 +254,10 @@ pointers. It does not cross-reference other findings: a shared root cause is one
 **One checklist for both closeout paths.** The writer runs it before handing a submission back, the
 independent submission QC records its verdict against it, and `agent/skills/report-generation/SKILL.md`
 "Post-Generation Self-Review" and "Report QC Mode" run it against `report.md`. Any failing applicable
-row blocks delivery; a reviewer's failed row names the row and quotes the offending text. Fix at the
-finding (`vigil assess finding update` / `finding link`) and re-render, since an edit only to
+row blocks delivery; a reviewer's failed row names the row and quotes the offending text. The rows
+test properties, not counts: the "Section budgets" numbers and the `advisories` that
+`export submission` prints are inputs a reviewer weighs against a row, never a failure on their own.
+Fix at the finding (`vigil assess finding update` / `finding link`) and re-render, since an edit only to
 `submission.md` / `report.md` is lost.
 
 Tags: **[both]** submission and internal report, **[submission]**, **[report]**. Rule numbers refer to
@@ -263,13 +265,13 @@ Tags: **[both]** submission and internal report, **[submission]**, **[report]**.
 
 ### Structure & mandatory fields
 
-- [ ] **[both]** `Title:` is one line, ≤12 words, one clause, in the formula `[bug class] in [exact component] allows [attacker role] to [impact]`, with no markdown, finding IDs, parenthetical product aliases, or severity label (Rules 8, 16)
+- [ ] **[both]** `Title:` is one line and one clause, in the formula `[bug class] in [exact component] allows [attacker role] to [impact]`, with no markdown, finding IDs, parenthetical product aliases, or severity label (Rules 8, 16)
 - [ ] **[submission]** The taxonomy field names a specific path — the Bugcrowd `VRT:` leaf or HackerOne `Weakness:` CWE — never blank, "TBD", or "N/A"; omitted only for `direct`
 - [ ] **[both]** `Severity:` and the CVSS vector match the proved impact; writes rejected by application-layer validation with nothing mutated are not `I:H` (Rules 3, 20)
 - [ ] **[submission]** Both `---` separators are in place, with OPERATOR DETAILS beneath the second ("Structure")
 - [ ] **[both]** The body starts with `### Summary`, whose first sentence is the attacker outcome (Rule 6)
 - [ ] **[both]** Steps to Reproduce is one block you numbered, one copy-pasteable action per step, no narrative between steps ("Steps to Reproduce vs Evidence", "Section budgets")
-- [ ] **[both]** Remediation names the technology and control: ≤3 items, primary fix first, ≤1 defense-in-depth, no "validate the fix" item (Rule 14)
+- [ ] **[both]** Remediation names the technology and control, primary fix first, with at most one defense-in-depth item and no "validate the fix" item (Rule 14)
 - [ ] **[both]** Findings sharing one vulnerable component or configuration are one submission, with siblings only as downstream outcomes (Rule 18)
 - [ ] **[submission]** Sections and requested form fields match the selected recipient profile, or the house layout when none is selected
 - [ ] **[report]** The executive summary is ≤ one page and its severity counts match the finding list (report-generation skill, "Section length ceilings")
@@ -277,12 +279,12 @@ Tags: **[both]** submission and internal report, **[submission]**, **[report]**.
 
 ### Proof & evidence
 
-- [ ] **[both]** Evidence is authored, annotated proof, not a tool dump: each fenced block keeps only the proving lines (≤15 content lines per block in a submission; "Section length ceilings" for `report.md`), with the critical line bolded or `<-- proof`-annotated (Rule 13)
+- [ ] **[both]** Evidence is authored, annotated proof, not a tool dump: each fenced block keeps only the proving lines, with the critical line bolded or `<-- proof`-annotated (Rule 13)
 - [ ] **[both]** Title and Summary claim no reach, read, or impact beyond what Evidence literally shows
 - [ ] **[both]** A reachable-but-not-fully-exploited finding scores its single `cvss_vector` on the demonstrated outcome; further reach appears in `remediation` or one caveat sentence in `impact`, never as a second vector or in the title or summary
 - [ ] **[submission]** For claimed CVSS ≥ 8.0, the `agent/skills/disclosure-deployment-shape-check/SKILL.md` audit passed, with its memo at `tools/analysis-state/disclosure-shape-check-<slug>.md`, because deployment facts (allocator, build flags, distro variation) can overstate a source-correct claim
 - [ ] **[submission]** PoC form matches the reproduction ("PoC block"): inline-only → no attachment; a script → staged `poc.<ext>` with the real extension, its `**Run:**` command, and a one-line `**Pass if:**`; multi-file → every file staged and attached
-- [ ] **[submission]** The PoC script meets "PoC Script Authoring": minimal enough that a reader new to the finding follows it in under a minute; plain output with no decorative helpers, banners, or docstring header; nothing that inspects or branches on agent environment variables or names the harness; one file unless a second running component needs another. The report-writer checks agent independence by reading and does not re-run the PoC
+- [ ] **[submission]** The PoC script meets "PoC Script Authoring": minimal enough that a reader new to the finding follows it at a read; plain output with no decorative helpers, banners, or docstring header; nothing that inspects or branches on agent environment variables or names the harness; one file unless a second running component needs another. The report-writer checks agent independence by reading and does not re-run the PoC
 - [ ] **[submission]** When the program requires an attribution header (e.g. `X-HackerOne`), every attached PoC sends it on every request unconditionally — not behind an env var, flag, or conditional — so the documented `**Run:**` cannot break program ROE
 - [ ] **[submission]** Safety framing ("offline", "FAKE token", "localhost-only") appears once, in the setup, apart from any sentence explaining the mechanism (Rule 21)
 - [ ] **[submission]** Before publish, the QC, repro-rehearsal, and blind-triage verdicts are current for the packet. A change to evidence, PoC, claimed severity, or any packet byte stales QC and blind triage; a change to the steps or repro runs stales the rehearsal. Build a new packet and re-run QC, the cold rehearsal (or record `equivalent` for a wording-only step edit), and blind triage (`agent/skills/blind-triage/SKILL.md`)

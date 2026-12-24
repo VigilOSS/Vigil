@@ -44,8 +44,8 @@ Parameter and endpoint, engine and version, the proof payload and its output, wh
 was present and bypassed, and RCE evidence. Severity:
 `agent/references/finding-fp-and-severity-gate.md`; format:
 `agent/references/runtime-guides/web-finding-recording.md`. Evaluation inside a sandbox that held
-is still a finding at the information-disclosure level, with the remaining escape research as the
-next test.
+is still a finding at the information-disclosure level, with the remaining escape research in
+`details.required_followup`.
 
 ## Kill Signals
 

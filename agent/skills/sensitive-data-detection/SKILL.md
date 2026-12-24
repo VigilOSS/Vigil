@@ -18,7 +18,8 @@ bundle belongs here; hundreds of stored bodies go through `agent/skills/gau-tria
 
 ## Method
 
-1. **Secrets first:** `trufflehog` (800+ detectors, verification; `agent/references/tools/recon/trufflehog.md`)
+1. **Secrets first:** `trufflehog` (800+ detectors; run it with `--no-verification` unless the
+   engagement covers external validation, `agent/references/tools/recon/trufflehog.md`)
    beats hand regex for keys, tokens, connection strings and webhooks.
 2. **Typed PII and infrastructure identifiers:** the regex catalogue in
    `agent/references/payloads/pii-regex-catalogue.md` (national IDs, financial, contact,

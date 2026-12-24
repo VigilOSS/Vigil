@@ -16,7 +16,7 @@ typed `kali ffuf` verb (POST data, cookies and clusterbomb mode via `--extra-arg
 shlex-split, so quote JSON inside it), `kali arjun`, and `arjun-sweep`. Flags and wordlists:
 `agent/references/tools/fuzzing/ffuf.md`, `agent/references/tools/recon/arjun.md`. Parameter-name
 list: `/usr/share/wordlists/SecLists/Discovery/Web-Content/burp-parameter-names.txt`.
-Container paths are `/engagements/$ENGAGEMENT_KEY/...`; host-side files use `$DIR/...`.
+Container paths are `/engagements/$ENGAGEMENT_KEY/...`; host-side files use `$ENGAGEMENT_DIR/...`.
 
 ## 1. Name discovery
 
@@ -44,7 +44,7 @@ Type the observed value and fuzz with its variants rather than a generic list:
 
 ```bash
 vigil assess classify-payload 1042 --mutations --json \
-  | jq -r '.intents | to_entries[].value[]' | sort -u > "$DIR/scans/values.txt"
+  | jq -r '.intents | to_entries[].value[]' | sort -u > "$ENGAGEMENT_DIR/scans/values.txt"
 vigil assess kali ffuf -u "https://TARGET/endpoint?id=FUZZ" \
   -w /engagements/$ENGAGEMENT_KEY/scans/values.txt -ac \
   -o /engagements/$ENGAGEMENT_KEY/scans/ffuf_values.json -of json \
@@ -64,8 +64,8 @@ instead (ffuf JSON results carry `status`, `length`, `words`, `lines`, `url`; re
 
 ```bash
 jq '[.results[] | {url, status, length, words, lines, content_type: .["content-type"]}]' \
-  "$DIR/scans/ffuf_values.json" > "$DIR/scans/ffuf_pop.json"
-vigil assess anomaly-score "$DIR/scans/ffuf_pop.json" --top 10
+  "$ENGAGEMENT_DIR/scans/ffuf_values.json" > "$ENGAGEMENT_DIR/scans/ffuf_pop.json"
+vigil assess anomaly-score "$ENGAGEMENT_DIR/scans/ffuf_pop.json" --top 10
 ```
 
 High scorers diverged from the inert cluster (status flips, title, word or line shifts); confirm

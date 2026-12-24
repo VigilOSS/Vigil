@@ -11,8 +11,8 @@ gates stay authoritative. Every example uses one hypothetical target.
 
 Every driver call keeps `--timeout` at 600 or less (`vigil assess kali exec --help` says why);
 work that cannot fit returns to the operator as a `kali job` (skill Stage 5), named in
-`next_steps`. `--phase` is the code audit tag of your `authorized_phase`
-(`agent/shared-constraints-code.md` §3); the examples assume a `fuzz` dispatch.
+`next_steps`. Pass your `authorized_phase` as `--phase`; the examples assume a `fuzz` dispatch and
+pass its audit tag, `code-fuzz`, which is accepted too.
 
 ## Stage 1: `tools/fuzz-state/targets.json`
 

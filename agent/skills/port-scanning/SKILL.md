@@ -18,7 +18,7 @@ Typed verb: `vigil assess kali nmap-scan` (`--ports`, `--scripts`, `--service-de
 `--extra-args=-T3`). SAN and rDNS extraction, raw-packet limits, the XML-closure trap:
 `agent/references/tools/recon/nmap.md`. A sweep that will not finish inside the `--timeout` ceiling (`agent/shared-constraints.md` §2) splits by host list or port range across calls; one that cannot be split goes to the operator as a `kali job` in `next_steps`.
 Container paths are `/engagements/$ENGAGEMENT_KEY/...`; host-side shell (grep, loops) uses
-`$DIR/...` (`agent/shared-constraints.md` §11).
+`$ENGAGEMENT_DIR/...` (`agent/shared-constraints.md` §11).
 
 ## 1. Profile selection — pick before invoking nmap
 
@@ -45,7 +45,7 @@ vigil assess kali nmap-scan --target TARGET --ports top-1000 --scripts safe \
 vigil assess kali nmap-scan --target TARGET --ports full --max-rate 100 --extra-args "-Pn -T3" \
   -oA /engagements/$ENGAGEMENT_KEY/scans/ports_only \
   --technique RECON --intent "full-port sweep" --probe-kind fingerprint --phase recon --timeout 600
-PORTS=$(grep -oE '[0-9]+/open' "$DIR/scans/ports_only.gnmap" | cut -d/ -f1 | paste -sd, -)
+PORTS=$(grep -oE '[0-9]+/open' "$ENGAGEMENT_DIR/scans/ports_only.gnmap" | cut -d/ -f1 | paste -sd, -)
 vigil assess kali nmap-scan --target TARGET --ports "$PORTS" --service-detection \
   --extra-args "-Pn -sC -T3" -oA /engagements/$ENGAGEMENT_KEY/scans/nmap_targeted \
   --technique RECON --intent "service detection on open ports" \
@@ -72,7 +72,7 @@ speed. Split-by-profile parallel sweeps are allowed up to the runtime-tier cap (
 XML closure (`</nmaprun>`) and a "Nmap scan report for" line both appear when a host timed out
 with no port data. The gate is port-data presence per host: run both layers in
 `agent/references/tools/recon/nmap.md` "XML-closure trap and the correct port-data presence gate"
-against `$DIR/scans`. Each flagged host is either:
+against `$ENGAGEMENT_DIR/scans`. Each flagged host is either:
 
 1. **Local rate or WAF intercept** — re-queue it alone at
    `--max-retries 3 --host-timeout 540s --extra-args "-Pn -T2"` (still `-sT`) with `--timeout 600`,
@@ -113,17 +113,12 @@ Open ports with services and versions, OS detection, notable NSE output, SAN hos
 identification as intel, filtered ports worth retesting later, the assertion result per host, and
 non-web services to hand off.
 
-## Output Contract
+## Where the Output Goes
 
-The skill produces these structured sections in the recon-specialist's return payload. Backend
-writes (`finding record`, `intel record`, `record-surface`) are the durable record; this contract
-names what each markdown section holds so downstream specialists parse it consistently.
-
-| Section | Holds |
-|---|---|
-| `#### Summary` | Hosts scanned, profile chosen, open-port total, assertion pass/fail count. |
-| `#### Open Services` | Per-host `host : port/proto : service : version : NSE notes`; the inventory feeding `record-surface` and follow-on dispatch. |
-| `#### Findings` | Findings the scan already proves (default creds via NSE, anonymous FTP, a well-known-vuln NSE hit), each recorded via `vigil assess finding record`. |
-| `#### Surface Candidates` | Non-web services warranting triage (Redis, Elasticsearch, Docker API, MongoDB, exposed RDP), each via `vigil assess record-surface`. |
-| `#### Intelligence` | SAN hosts, rDNS vendor identification, OS detection, banner anomalies, each via `vigil assess intel record <type>`. |
-| `#### Coverage Gaps` | Every host the assertion flagged and its disposition (slow retry, upstream-filtering note, deferred), UDP gaps, host timeouts. The operator decides re-dispatch from this. |
+The backend writes (`finding record` for what the scan already proves, such as default creds via
+NSE or anonymous FTP; `intel record` for SAN hosts, rDNS vendors and OS detection; `record-surface`
+for non-web services worth triage, such as Redis, Elasticsearch, a Docker API or exposed RDP) are
+the durable record; the return is the reasoning the recon-specialist Output Contract asks for,
+citing those rows rather than restating them. The handoff `coverage_gaps` carries every host the
+assertion flagged with its disposition (slow retry, upstream-filtering note, deferred), UDP gaps
+and host timeouts; the operator decides re-dispatch from it.

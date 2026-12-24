@@ -18,14 +18,14 @@ commands and the order to run them in. Tag every ingestion source correctly (`re
 ## Pipeline
 
 ```bash
-DIR="${ENGAGEMENT_DIR:?set by the engagement launcher}"
+: "${ENGAGEMENT_DIR:?set by the engagement launcher}"
 ```
 
 ### Step 1: Ingest Phase 1 Endpoints
 
 ```bash
-cat "$DIR/scans/endpoints.txt" | vigil assess ingest endpoints recon
-cat "$DIR/scans/source-endpoints.txt" | vigil assess ingest endpoints source-analysis   # if source-analyzer wrote one
+cat "$ENGAGEMENT_DIR/scans/endpoints.txt" | vigil assess ingest endpoints recon
+cat "$ENGAGEMENT_DIR/scans/source-endpoints.txt" | vigil assess ingest endpoints source-analysis   # if source-analyzer wrote one
 ```
 
 ### Step 2: Live Crawl via Katana
@@ -39,7 +39,7 @@ vigil assess kali katana \
   -o /engagements/$ENGAGEMENT_KEY/scans/katana_output.txt \
   --technique DISCOVERY --intent "live crawl of target.example" \
   --probe-kind fingerprint --phase collect --timeout 600
-cat "$DIR/scans/katana_output.txt" | vigil assess ingest endpoints katana
+cat "$ENGAGEMENT_DIR/scans/katana_output.txt" | vigil assess ingest endpoints katana
 ```
 
 - **Auth-aware.** When `vigil auth status` shows a usable credential with `use_for_requests: true`,
@@ -57,7 +57,7 @@ cat "$DIR/scans/katana_output.txt" | vigil assess ingest endpoints katana
   and carry on with the other sources rather than assuming Katana crawled it.
 - **Curated candidates.** If triage produced metadata-rich candidate JSONL (score, signals,
   rationale, bucket, live status), ingest it with `vigil assess ingest candidates
-  surface-collector-curated "$DIR/scans/surface-collector/candidate_records.jsonl"`. Flattening it
+  surface-collector-curated "$ENGAGEMENT_DIR/scans/surface-collector/candidate_records.jsonl"`. Flattening it
   to URLs throws away the priority metadata.
 
 ### Step 3: Historical URL Enrichment via gau
@@ -67,10 +67,6 @@ Run once per in-scope domain:
 ```bash
 vigil assess gau endpoints TARGET_DOMAIN --subs --providers wayback,otx,commoncrawl,urlscan
 ```
-
-When `waymore` is installed (it is not in the runtime image; `agent/skills/osint-recon/SKILL.md`
-Tools) and gau's Wayback coverage looks thin, run it through `vigil assess kali exec -- waymore ...`
-and fold its output into the same dedup and ingest pass.
 
 This runs `kali gau`, or reuses a cached corpus for the exact target and flag set (by default
 `--max-cache-age-hours 24`; `--refresh` forces a new run). It ingests the URLs with inline
@@ -88,7 +84,7 @@ captures).
 
 ### Step 4: OpenAPI/Swagger Spec Ingestion
 
-`vigil assess ingest spec "$DIR/scans/openapi.json"` creates `api-spec` work items with their
+`vigil assess ingest spec "$ENGAGEMENT_DIR/scans/openapi.json"` creates `api-spec` work items with their
 parameter schemas and generates coverage candidates.
 
 ### Step 5: Volume and Dedup Check

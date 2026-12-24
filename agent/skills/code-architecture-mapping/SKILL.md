@@ -59,7 +59,7 @@ and security history set priority, never proof and never a queue limit. Read the
 `vigil assess code-history commits --repo-id <repo-id>` (`--match all` or `--path-prefix <dir>` to
 widen or focus) and `vigil assess code-history diff --repo-id <repo-id> --commit <full-commit-id>`,
 then act on `history_status`: `available` — read it; `partial_shallow` — declare the shallow
-boundary in `#### Coverage Gaps`; `unavailable` with a reason code — state the reason, omit
+boundary in the handoff `coverage_gaps`; `unavailable` with a reason code — state the reason, omit
 `cve-bug-shapes.jsonl`, and say historical seeding is not applicable, never that the repository has
 no security history. A `worktree_dirty_at_ingest` receipt describes the recorded HEAD, not the
 sealed bytes; a `TRUNCATED` walk or patch is partial, so rerun with a larger budget or name it.

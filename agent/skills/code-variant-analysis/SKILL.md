@@ -36,9 +36,10 @@ match that identity. Runtime Identity `authorized_phase` selects the mode:
 
 - Phase 2 supplies historical CVE/patch bug-shape evidence (including vulnerable/fixed code when
   available) and a bounded search scope; its packet has no Variant Receipt Authority block.
-- Phase 3's packet carries the `## Variant Receipt Authority` block `agent start` renders (the
-  canonical sorted, non-empty `parent_finding_slugs` and the `--agent-id` receipt binding), plus
-  the corresponding finding/pattern evidence and every current admitted file's identity.
+- Phase 3's packet carries the `## Variant Receipt Authority` block `agent start` renders: the
+  non-empty `parent_finding_slugs` (each slug once; the CLI sorts them) and the `--agent-id`
+  receipt binding, plus the corresponding finding/pattern evidence and every current admitted
+  file's identity.
 
 Apply the malformed/partial-input stop in the role prompt before source reading. A clipped threat
 summary is supplemental and never substitutes for the bound envelope.

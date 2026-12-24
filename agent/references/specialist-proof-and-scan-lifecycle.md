@@ -69,9 +69,8 @@ When the dispatch assigns a source-accounted scan, also read `vigil assess contr
 
 - Before starting, compute each target's canonical inventory commitment with `run-audit sources
   commitment` and include it in the run's source-generation declarations.
-- `proof-run start --purpose scan` creates the run `queued`. Move it with `vigil assess proof-run
-  begin <id>` before any accounting write: a `queued` run refuses receipts and source reads, and a
-  refusal naming `queued` is asking for `begin`, never for a replacement run.
+- `proof-run start --purpose scan` creates the run `queued`; `vigil assess proof-run begin <id>`
+  starts it before any accounting write.
 - Import the declared source inventory in bounded batches, then record delivered source reads,
   obligations, candidates, and bounded audit reads through `run-audit`.
 

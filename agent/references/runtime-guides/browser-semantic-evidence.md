@@ -19,8 +19,8 @@ state rather than the application:
 - **Edge or bot-management ambiguity.** An interstitial, a generic access-denied body, a
   TLS/JA3/JA4-shaped discrepancy, or a response that changes for a normal browser. Separate app
   behaviour, CDN policy, egress reputation, challenge pages and fingerprint false negatives. If a
-  headed browser reaches the app but headless does not, record the delta and ask the operator
-  whether the program authorizes browser-based coverage. Stealth plugins, CAPTCHA solvers,
+  headed browser reaches the app but headless does not, record the delta and put the question of
+  whether the program authorizes browser-based coverage in the handoff `open_questions`. Stealth plugins, CAPTCHA solvers,
   anti-detect browsers and unapproved proxy rotation are out of scope.
 - **JavaScript-first apps.** A shell HTML page, History API or fragment routes, or API calls that
   appear only after hydration.
@@ -102,7 +102,7 @@ document/XHR/fetch body capture only when needed with `--capture-bodies`,
 - `jwt_tool` and SAML toolkits belong to `jwt-testing` and `saml-sso-testing`.
   Browser mode may capture tokens or redirects, but protocol manipulation is
   owned by the auth skills.
-- `aem-hacker` is conditional AEM tooling. Use it after AEM fingerprints, not as
+- AEM checks (`agent/skills/web-recon/SKILL.md` Step 7) run after AEM fingerprints, not as
   a generic browser-semantic path.
 
 ### Headed real browser plus mitmproxy
@@ -125,7 +125,7 @@ This is still target-facing work. Start mitmproxy through `vigil mitmproxy`,
 follow the engagement boundary in `agent/shared-constraints.md` §1, and register
 useful captures or derived artifacts. If a challenge asks for CAPTCHA,
 proof-of-human, device binding, or policy acceptance not covered by the
-engagement authorization, stop and ask the operator.
+engagement authorization, stop and return a blocked handoff naming the prompt.
 
 ## When browser mode is the wrong tool
 

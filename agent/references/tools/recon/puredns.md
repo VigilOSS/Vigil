@@ -17,7 +17,7 @@ are `subdomain-enumeration-tools.md` "Resource profiles and rate reality".
   its working directory, so the shipped host-side lists under `agent/scripts/assess/data/resolvers/`
   are not visible to it. `vigil assess dns-discovery --brute` stages `premium-anycast.txt` and
   `trusted-anycast.txt` into `/engagements/$ENGAGEMENT_KEY/wordlists/` for you; for a hand-run call,
-  copy the list to `$DIR/wordlists/` and pass the `/engagements/...` path.
+  copy the list to `$ENGAGEMENT_DIR/wordlists/` and pass the `/engagements/...` path.
 - `--rate-limit-trusted` is one total qps budget for the whole trusted pool, as `--rate-limit` is
   for the brute pool; both values are in `agent/references/recon/rate-calibration.md` (the
   DNS-brute column and its footnote). Upstream resolvers that throttle per source IP are a separate effect, and it

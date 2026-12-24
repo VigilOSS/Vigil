@@ -14,7 +14,8 @@ declaration equal to what the spawn will actually use.
 On Claude Code, `vigil engagement start` runs the operator session on the track's default model: code
 runs `claude-opus-5-5[1m]` and web runs `claude-opus-5[1m]`. Specialists inherit the session model unless
 their generated wrapper pins one. The human can launch with another `--model` or set a Vigil override,
-so declare the model your session actually runs.
+so declare the model your session actually runs. Vigil sets no Codex model: the Codex column below is
+the recommended choice for each kind of work, not a default any wrapper applies.
 
 | Work | Claude operator / workers | Codex operator / workers |
 |---|---|---|

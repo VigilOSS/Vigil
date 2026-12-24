@@ -15,7 +15,7 @@ When a vendor product fingerprint matches (Salesforce Communities, ServiceNow, D
 The literals below are documented placeholder values in vendor installer templates. A live deployment that ships any of these in a CSP or CORS directive is running the installer-default policy, not a hardened policy.
 
 ```bash
-# Capture the headers inside the runtime (curl writes the file there; same bytes at $DIR/scans/)
+# Capture the headers inside the runtime (curl writes the file there; same bytes at $ENGAGEMENT_DIR/scans/)
 vigil assess kali exec --technique INFO-DISCLOSURE \
   --intent "vendor-template CSP/CORS re-baseline header capture" \
   --probe-kind fingerprint --phase recon --timeout 30 -- \
@@ -24,7 +24,7 @@ vigil assess kali exec --technique INFO-DISCLOSURE \
 # Host-side grep over the captured headers; no target traffic
 grep -inE \
   'example\.com|example\.org|example\.net|example\.test|domain-here\.tld|your-domain\.tld|your\.domain|placeholder|change-?me|REPLACE_ME|TODO|FIXME|localhost|127\.0\.0\.1|0\.0\.0\.0|::1' \
-  "$DIR/scans/headers_TARGET.txt"
+  "$ENGAGEMENT_DIR/scans/headers_TARGET.txt"
 ```
 
 Match in any of these directives:
@@ -42,7 +42,7 @@ The `'unsafe-inline'` and `'unsafe-eval'` source-list values in `script-src` def
 
 ```bash
 grep -iE 'script-src[^;]*unsafe-inline[^;]*unsafe-eval|script-src[^;]*unsafe-eval[^;]*unsafe-inline' \
-  "$DIR/scans/headers_TARGET.txt"
+  "$ENGAGEMENT_DIR/scans/headers_TARGET.txt"
 ```
 
 ## Overly-broad wildcard check
@@ -52,7 +52,7 @@ Some vendors publish CSPs that wildcard a full vendor domain or cloud-provider d
 ```bash
 grep -iE \
   'script-src[^;]*(\*\.amazonaws\.com|\*\.cloudfront\.net|\*\.azurewebsites\.net|\*\.windows\.net|\*\.googleusercontent\.com|\*\.appspot\.com|\*\.herokuapp\.com|\*\.netlify\.app)|script-src[^;]*\bhttps?:\b|script-src[^;]*data:|script-src[^;]*blob:' \
-  "$DIR/scans/headers_TARGET.txt"
+  "$ENGAGEMENT_DIR/scans/headers_TARGET.txt"
 ```
 
 `https:` alone (no domain restriction) and `data:` / `blob:` in `script-src` are the highest-impact misconfigurations. Record each as a separate finding when no compensating control narrows the source.

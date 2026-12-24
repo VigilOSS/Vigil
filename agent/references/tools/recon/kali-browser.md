@@ -14,10 +14,13 @@ waiting flags, the `--timeout` budget WARN, HAR/body capture and storage-state r
 ## When to reach for it
 
 `kali_exec` runs a WAF/bot-challenge detector (`kali_output.detect_waf_challenge`) on every HTTP
-prober run. A Cloudflare "Just a moment", Akamai "Access Denied", Imperva "Pardon Our
-Interruption" or generic JS-only challenge shell surfaces as `status='waf_challenge'`: that body is
-the WAF's, so it is no target verdict (`agent/rules/hunting.md` "A non-conclusive response is a
-lead, not a verdict"). A headless render executes the challenge JS, which clears most JS
+prober run. When the output is a single response, a Cloudflare "Just a moment", Akamai "Access
+Denied", Imperva "Pardon Our Interruption" or generic JS-only challenge shell labels the run
+`status='waf_challenge'`: that body is the WAF's, so it is no target verdict
+(`agent/rules/hunting.md` "A non-conclusive response is a lead, not a verdict"). A WAF-labelled
+probe is recorded `blocked` with no coverage credit, and a process that failed keeps exit 3. A
+multi-response run (a crawl, a sweep, an `-l` list, a multi-URL curl) is not labelled: it reports
+the WAF signature on stderr and in `waf_challenge_detail`. A headless render executes the challenge JS, which clears most JS
 challenges, so the DOM and captured origin status reflect the application. Use it only for a
 JS/bot interstitial: a hard signature or edge block usually survives the same browser egress and
 needs a route, request-shape or egress correction instead.

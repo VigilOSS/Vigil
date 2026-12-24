@@ -16,7 +16,7 @@ A public bucket is not automatically critical. Severity rides on **what is in th
 - A bucket listing is publicly accessible (S3 `?list-type=2`, GCS XML listing, Azure `?comp=list`).
 - A domain or subdomain CNAMEs to a bucket endpoint and the bucket is browseable.
 - Recon discovered references to bucket names in HTML / JS source / DNS history that resolve to live buckets.
-- A subdomain takeover candidate sits on bucket infrastructure (dangling CNAME → a bucket that returns `NoSuchBucket`) — treat this as a *screening* signal to work claimability through Step 2, not as a finding on its own (see `agent/references/subdomain-takeover.md`).
+- A subdomain takeover candidate sits on bucket infrastructure (dangling CNAME → a bucket that returns `NoSuchBucket`). A missing bucket proves the name is unserved, not that you can re-bind it: S3 names are one global namespace pinned to a region, and a signature-only takeover is the most common false positive for this bug class. Record a takeover only after a benign own-account claim proves it (`agent/references/subdomain-takeover.md` owns the per-provider claimability rules and the claim procedure). Every not-found result below is this screening signal.
 - During code analysis, hard-coded bucket names point to buckets you can reach unauthenticated.
 
 ## Tools
@@ -28,21 +28,22 @@ listing and sampling):
   brand/product keyword (mutates it against a built-in fuzz list; beats hand-guessing names).
 - `s3scanner -bucket <name>` (or `-bucket-file`) reports existence, region and per-grant ACL
   (READ/WRITE/READ_ACP/WRITE_ACP) without credentials; `bucket_not_found` is a takeover
-  screening signal, not a verdict (`agent/references/subdomain-takeover.md`).
+  screening signal (When to Activate).
 - `aws s3 ls|cp s3://<bucket> --no-sign-request` — the runtime holds no AWS credentials, so a
   signed call fails with `NoCredentials`; signed calls run host-side via
   `vigil assess host-exec --tool aws` (`agent/skills/aws-iam-privesc/SKILL.md`).
 - GCS and Azure have no CLI in the image: list anonymously over HTTPS with curl
   (`https://storage.googleapis.com/<bucket>?prefix=`,
   `https://<account>.blob.core.windows.net/<container>?restype=container&comp=list`).
-- `trufflehog filesystem <dir>` over the downloaded sample (a local copy, no target traffic).
+- `trufflehog filesystem <dir> --no-verification` over the downloaded sample (a local copy, no
+  target or third-party traffic; Step 5).
 - Corpus-scale source review is proposed to the operator as a swarm in `next_steps` (Step 4).
 
 ---
 
 ## Investigation Procedure
 
-Do these steps in order. Skipping ahead (e.g. recording severity from the listing alone) is exactly the failure mode this skill prevents. Step 0 is the discovery pass; start there only when you have a keyword but no concrete bucket — when recon already handed you a specific bucket name, begin at Step 1.
+Severity comes from sampled content and the consumer mapping, never the listing alone, so sample before classifying. Step 0 is the discovery pass; start there only when you have a keyword but no concrete bucket — when recon already handed you a specific bucket name, begin at Step 1.
 
 ### Step 0 — Enumerate candidate buckets you don't have a name for yet
 
@@ -55,7 +56,7 @@ vigil assess kali exec --technique OSINT --intent "multi-cloud bucket enumeratio
     -l /engagements/$ENGAGEMENT_KEY/scans/cloud-exposure/cloud_enum.log
 ```
 
-Route each result by its state: an OPEN S3 bucket goes into Step 1 (sample) and Step 2 (consumer mapping); a bucket cloud_enum reports as **absent / not-found** is a *takeover screening* candidate — run it through the s3scanner + claimability check in Step 2, never record it as a takeover on the not-found result alone (`agent/references/subdomain-takeover.md`).
+Route each result by its state: an OPEN S3 bucket goes into Step 1 (sample) and Step 2 (consumer mapping); a bucket cloud_enum reports as absent / not-found goes through the s3scanner and claimability check in Step 2.
 
 ### Step 1 — Sample, don't slurp
 
@@ -75,20 +76,17 @@ A bucket sitting in isolation is less interesting than a bucket that backs a kno
 - **DNS**: `vigil assess kali exec … -- dig +short <consumer-host>` (and the bucket host) — does any in-scope host CNAME to this bucket?
 - **JS source references**: `grep -r "<bucket-name>" "$ENGAGEMENT_DIR/scans/"` — which scraped JS or HTML references this bucket?
 - **Cloudfront/CDN distribution**: `curl -sI https://<bucket>.s3.amazonaws.com/` looking for `x-amz-bucket-region` and any CDN headers.
-- **Subdomain takeover SCREENING signal (not a verdict)**: a scope subdomain CNAME'ing to a bucket that returns `NoSuchBucket` is the *screening* signal that the name is unserved — it proves the bucket is absent, **not** that *you* can re-bind the name, so it is necessary but not sufficient to record a takeover. S3 names are one global namespace pinned to a region; confirm the name is genuinely claimable (the right region, and not already taken in the global namespace) and **prove it with a benign own-account claim** before recording anything, because a signature-only takeover is the #1 false-positive class for this bug type (it gets closed Not-Reproducible). `agent/references/subdomain-takeover.md` is the single source of truth for the per-provider claimability rules and the own-account-claim proof — defer to it rather than recording on the `NoSuchBucket` result alone.
+- **Dangling bucket CNAME**: a scope subdomain CNAME'ing to a bucket that returns `NoSuchBucket` is the takeover screening signal (When to Activate): check claimability (the right region, not already taken in the global namespace) and make the own-account claim before recording.
 
 Use `s3scanner` to turn the bucket name into a deterministic existence + permission + region report before mapping it — it checks the bucket creds-free and is the screening input for the takeover path, so you are reading a tool's verdict rather than inferring from a curl status:
 
 ```bash
 # Scan one bucket (or -bucket-file <list> from Step 0) for existence, region, and
-# the per-grant ACL (READ / WRITE / READ_ACP / WRITE_ACP). `bucket_not_found` is a
-# takeover SCREENING signal, not a verdict — feed it to the claimability check.
+# the per-grant ACL (READ / WRITE / READ_ACP / WRITE_ACP).
 vigil assess kali exec --technique INFO-DISCLOSURE --intent "s3scanner permission + existence scan of <bucket>" \
   --probe-kind fingerprint --phase recon --timeout 120 -- \
   bash -c 's3scanner -bucket <bucket> -json > /engagements/$ENGAGEMENT_KEY/scans/cloud-exposure/<bucket>-s3scanner.json'
 ```
-
-A `bucket_not_found` for a name a scope subdomain still CNAMEs to is the takeover screening signal from the bullet above: run the claimability check and own-account claim before recording anything.
 
 Record the bucket-to-consumer mapping as intel before dispatching downstream specialists. This is what turns "a public bucket" into "the static-asset backing for the customer admin portal at admin.example.com."
 
@@ -107,9 +105,9 @@ The classification comes from the actual sample, not the bucket name. A bucket c
 
 When the credentials/secrets sample is an AWS access key, session token, or role-assumable ARN,
 the `vulnerability-analyst` lane loads `agent/skills/aws-iam-privesc/SKILL.md` before testing the key live —
-that skill's methodology (the 14-vector privesc matrix, cross-account role assumption, IMDS
-exploitation) is what turns "the key authenticates" into a proved blast radius, rather than a
-single `get-caller-identity` call.
+that skill's methodology (the privesc catalogue, cross-account trust, instance metadata through a
+target-side channel) is what turns "the key authenticates" into a proved blast radius, rather than
+a single `get-caller-identity` call.
 
 ### Step 4 — Hand large source corpora to the operator as a swarm
 
@@ -155,11 +153,11 @@ Every credential-shaped hit goes to Credential Auto-Use (operator validation, th
 | Public bucket holds logs / metrics with no secrets | LOW |
 | Public bucket holds internal documentation, schemas, or build configs | MEDIUM |
 | Public bucket holds source code (any language); no secrets in sample yet | MEDIUM (HIGH if the source is the in-scope application backend) |
-| Public bucket holds credentials / API keys / DB dumps / `.env` files | HIGH |
-| Verified live credentials (operator replay against the live provider) | CRITICAL |
-| Verified live credentials AND target-proven access to a real account or resource via a `vulnerability-analyst` lane | CRITICAL with confirmed impact |
+| Public bucket holds credentials / API keys / DB dumps / `.env` files, live or not yet tested | HIGH |
+| Live credentials with target-proven access to a real account or resource through a `vulnerability-analyst` lane | CRITICAL |
 
-CRITICAL requires a `vulnerability-analyst` lane proving the keys work against the live provider. A liveness check (including a TruffleHog `verified=true` result from a verifying scan) is necessary but not sufficient: it confirms the credential is live, not that it grants useful access.
+A liveness check alone (operator replay, or a TruffleHog `verified=true` from a verifying scan)
+stays HIGH: it confirms the credential is live, not that it grants useful access.
 
 ---
 
@@ -181,4 +179,4 @@ Cleanup obligation: any object downloaded to the runtime container or the host s
 - `agent/skills/source-analysis/SKILL.md` — for any source files the swarm workers want to manually trace before recording
 - `agent/skills/case-dispatching/SKILL.md` — operator-side coordination of the swarm + consolidating dispatches
 - `agent/references/runtime-guides/dispatch-template.md` "Swarm dispatch" — the operator's `start-swarm` procedure the Step 4 proposal feeds
-- `agent/references/subdomain-takeover.md` — subdomain-takeover claimability: why a `NoSuchBucket` / dangling-CNAME signature is necessary-but-not-sufficient, the per-provider claimability rules (region pinning, global-namespace already-taken, cert gates, reserved labels, owned parent zones), and the benign own-account claim that proves or kills a candidate before you record it
+- `agent/references/subdomain-takeover.md` — per-provider takeover claimability rules (region pinning, global-namespace already-taken, cert gates, reserved labels, owned parent zones) and the benign own-account claim that proves or kills a candidate

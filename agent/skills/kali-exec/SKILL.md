@@ -38,7 +38,7 @@ The exit code carries the run's verdict:
 
 | Exit | Meaning |
 |---|---|
-| `0` | completed, or `waf_challenge`. A WAF or edge block is a complete exchange but not a target verdict. Use `kali browser` only for a JS interstitial; hard blocks need a route, request or egress correction. |
+| `0` | completed, or `waf_challenge`: a single-response run whose response is a WAF or edge challenge, a complete exchange but not a target verdict, recorded `blocked` with no coverage credit (a failed process keeps `3`). A multi-response run reports a WAF signature on stderr and in `waf_challenge_detail` without that label. Use `kali browser` only for a JS interstitial; hard blocks need a route, request or egress correction. |
 | `3` / `4` / `5` / `6` | failed / timed_out / killed / transport_error. No complete output exists to interpret. |
 | `1` / `2` | Vigil refusal (scope, policy, audit) / argparse rejection. |
 | `7` | The target response is in the JSON, but the terminal audit row never became durable. Reconcile with `kali sweep-orphans` instead of re-probing the target. |
@@ -134,18 +134,13 @@ admission are not destination filters; the boundary rule is `agent/shared-constr
 
 ## Phase tags (including half-phase tags)
 
-`--phase` takes an audit tag: a web phase, a code audit tag, or a half-phase tag. The list is in
-`vigil assess contract kali <verb>`. Pass the phase your dispatch was authorized for, not
-`scope.json.current_phase`, because engagements regularly work between phases and the row should
-say what the run was for. The half-phase tags:
+Pass your dispatch's `authorized_phase` as `--phase`, not `scope.json.current_phase`, because
+engagements regularly work between phases and the row should say what the run was for. A code
+track phase is recorded under its audit tag. `vigil assess contract kali <verb>` lists the accepted
+values, including two half-phase tags:
 
 - `recon-pivot`: recon done mid-engagement, such as source-analyzer looking up version intel.
 - `exploit-recon`: fingerprinting before exploitation.
-
-Code dispatches can carry the track phase as `authorized_phase`, but `--phase` takes only the
-audit tag: `ingest` → `code-ingest`, `classify-map` → `code-classify`, `hunt` → `code-hunt`,
-`verify-variant` → `code-verify`, `fuzz` → `code-fuzz`. A packet that already names the tag
-(claimed code proof work carries `code-verify`) passes it unchanged.
 
 ## Examples per verb
 
@@ -182,8 +177,9 @@ vigil assess kali exec \
 
 ### Capture stdout/stderr to engagement-scoped paths
 
-Write outputs under `/engagements/$ENGAGEMENT_KEY/...`. Container `/tmp` and `/data` are invisible
-from the host and are lost on restart. A single request looks like this:
+Write outputs under `/engagements/$ENGAGEMENT_KEY/...`. Container `/tmp` is invisible from the host
+and lost on recreate; `/data` is the runtime's shared, engagement-agnostic mount, so an artifact
+there loses its engagement (`agent/shared-constraints.md` §11). A single request looks like this:
 
 ```bash
 vigil assess kali exec \

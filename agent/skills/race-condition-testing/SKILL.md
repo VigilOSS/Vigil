@@ -16,9 +16,10 @@ vuln_class: race-condition
 `--technique RACE-CONDITION`. Run the burst inside one `vigil assess kali exec` call as a named
 identity; for a shell-wrapped burst use `--identity-env A=user_a` and the exported
 `$VIGIL_COOKIE_A`/`$VIGIL_HEADERS_A` (idor-testing "Vigil mechanics"). Techniques and the audited
-burst recipe: `agent/references/payloads/race-condition-payloads.md` (HTTP/2 single-packet,
-HTTP/1.1 last-byte synchronization, Turbo-Intruder-style gating, h2spacex, and the in-runtime
-`curl --parallel` and asyncio bursts); load it before the first burst.
+burst recipe: `agent/references/payloads/race-condition-payloads.md` (HTTP/1.1 last-byte
+synchronization from a stdlib runtime script, the in-runtime `curl --parallel` and asyncio bursts,
+and why HTTP/2 single-packet does not run from the runtime as shipped); load it before the first
+burst.
 
 ## Methodology
 

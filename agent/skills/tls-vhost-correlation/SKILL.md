@@ -108,16 +108,19 @@ candidate). Recipe: `openssl-sans.md` step 3.
 - Keep target-facing execution in `vigil assess kali ...` — host-side `openssl` /
   `dig` bypasses the audit pipeline that downstream specialists rely on.
 
-## Output Contract
+## Where the Output Goes
 
-This skill is owned by recon-specialist as a sub-procedure of the Phase 1 web-recon pass.
-Outputs feed into the recon-specialist's normal output structure:
+This skill is a recon-specialist sub-procedure of the Phase 1 web-recon pass, so its output lands
+in that role's writes and handoff:
 
-| Section | Holds |
-|---|---|
-| `#### Intelligence` | One `intel-note` per detected collision (count >= 2 entry), per detected vhost-cert mismatch, and per split-VIP cluster. Each note carries the host(s), the shared SAN, and the inferred relationship (shared multi-tenant cert / default cert / load-balanced split-VIP). |
-| `#### Surface Candidates` | Each new host name surfaced from a SAN collision or a vhost-cert CN mismatch becomes a follow-on subdomain seed; record via `vigil assess record-surface` so the operator can re-feed Phase 1a. |
-| `#### Coverage Gaps` | When the shared-frontend trigger never fired (single non-shared host, no CDN, no multi-tenant signals), declare "no shared-frontend signal — TLS/vhost cross-host correlation skipped" with the rationale. When the trigger fired but a sub-procedure could not run (openssl missing in runtime, host unreachable), declare which sub-procedure was blocked and why. |
+- One intel `note` per detected collision (a SAN shared by two or more hosts), per vhost-cert
+  mismatch and per split-VIP cluster, carrying the host(s), the shared SAN and the inferred
+  relationship (shared multi-tenant cert, default cert, load-balanced split-VIP).
+- Each new in-scope host name from a collision or a CN mismatch is a follow-on subdomain seed the
+  operator can feed back into Phase 1a (`next_steps`); out-of-scope names stay intel (above).
+- `coverage_gaps` states "no shared-frontend signal — TLS/vhost cross-host correlation skipped"
+  with the rationale when the trigger never fired, or which sub-procedure could not run and why
+  when it fired.
 
 ## Extended Resources
 

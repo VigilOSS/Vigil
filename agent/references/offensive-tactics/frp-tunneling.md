@@ -164,7 +164,7 @@ target result (no egress, no execution), not a runtime issue.
 The interactsh server records requests but serves no content. When the target must fetch
 attacker content (an external DTD for blind XXE, an RFI payload, a JWKS for `jku`), that needs a
 listener exposed through frp, which the operator provisions (`agent/shared-constraints.md` §2a,
-§12: read `$DIR/.listener_url`; without it, record a blocked technique).
+§12: read `$ENGAGEMENT_DIR/.listener_url`; without it, record a blocked technique).
 
 ### Fallback
 

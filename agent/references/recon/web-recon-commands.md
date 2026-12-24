@@ -12,7 +12,7 @@ row's nmap profile plus the `--max-retries` / `--host-timeout` its nmap bullet s
 `<row dir-fuzz rate>` is its dir-fuzz column. The Lab / CTF row has no rate cap, so there drop
 `-rate` and pass `-t 40`. Each is a blocking call with `--timeout 600` or less
 (`agent/shared-constraints.md` §2); a host list or wordlist too large for one call splits across
-calls. Host-side shell reads the same files at `$DIR/scans/` (`agent/shared-constraints.md` §11).
+calls. Host-side shell reads the same files at `$ENGAGEMENT_DIR/scans/` (`agent/shared-constraints.md` §11).
 
 ## Step 0 — WAF detection
 
@@ -54,8 +54,8 @@ vigil assess kali nmap-scan --target www.example.com \
   -oA /engagements/$ENGAGEMENT_KEY/scans/nmap_top1000 \
   --technique RECON --intent "initial nmap pass at the rate-calibration row profile" \
   --probe-kind fingerprint --phase recon --timeout 600
-grep -oE 'DNS:[^ ,]+' "$DIR/scans/nmap_top1000.nmap" | sed 's/DNS://' | sort -u \
-  > "$DIR/scans/nmap_san_hosts.txt"
+grep -oE 'DNS:[^ ,]+' "$ENGAGEMENT_DIR/scans/nmap_top1000.nmap" | sed 's/DNS://' | sort -u \
+  > "$ENGAGEMENT_DIR/scans/nmap_san_hosts.txt"
 ```
 
 Multi-host: `-iL <hosts.txt>` with the same profile (port-data assertion:

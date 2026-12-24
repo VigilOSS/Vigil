@@ -54,7 +54,7 @@ request capture can reach real users, so each needs operator approval first
 
 Front-end/back-end chain, the smuggling type and obfuscation, the exact request bytes, the timing
 evidence, and the outcome (`agent/rules/hunting.md` §2). A timing-only desync is a real primitive;
-record it with the approved exploitation step as the next test. Severity:
+record it with the approved exploitation step in `details.required_followup`. Severity:
 `agent/references/finding-fp-and-severity-gate.md`; format:
 `agent/references/runtime-guides/web-finding-recording.md`.
 

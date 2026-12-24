@@ -32,7 +32,7 @@ forging.
 4. **URL-bearing headers** (`jku`, `x5u`, a URL in `kid`) make the verifier fetch. The OOB server only records
    the fetch and serves no content (`agent/references/offensive-tactics/frp-tunneling.md` "What a
    callback proves, and hosted payloads"), so a JWKS must be served from the operator-provisioned
-   listener (`$DIR/.listener_url`, `agent/shared-constraints.md` §12); without one, record the
+   listener (`$ENGAGEMENT_DIR/.listener_url`, `agent/shared-constraints.md` §12); without one, record the
    technique as blocked. A fetch proves egress/SSRF, not that the forged key was
    accepted; acceptance is the forged token reaching an authorized response.
 5. **Lifecycle:** expiry, logout, password change, refresh and revocation

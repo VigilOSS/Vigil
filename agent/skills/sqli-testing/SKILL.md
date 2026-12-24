@@ -61,23 +61,25 @@ the blind channels before calling a parameter clean:
   reproduce with a second payload shape. Prerequisites: MySQL `LOAD_FILE` UNC paths work only on
   Windows hosts and need FILE privilege with `secure_file_priv` unset; MSSQL `xp_dirtree` works on
   most default installs; PostgreSQL `COPY … TO PROGRAM` needs superuser or
-  `pg_execute_server_program`.
+  `pg_execute_server_program` and runs an OS command on the database host, so it needs exploit
+  approval first (`agent/shared-constraints.md` §1); for detection prefer `dblink`, DNS, or the
+  boolean channel.
 - **Managed databases** (RDS, Aurora, Azure SQL, Cloud SQL) block file read/write and OS
   commands: the realistic critical path is data extraction → credentials in application tables →
   lateral movement.
 - **Cross-database reach** sizes the impact: after a confirmed differential, list co-hosted
-  schemas (`information_schema.schemata`, `master..sysdatabases`). A shared multi-tenant database
-  reached from one tenant's injection is a tenant-isolation breach (Critical); PII or credentials
-  are High; non-sensitive data is Medium.
+  schemas (`information_schema.schemata`, `master..sysdatabases`); cross-tenant reach is the impact
+  to prove. Severity comes from `agent/references/finding-fp-and-severity-gate.md`.
 
 ## Recording a partial extraction
 
-A reproduced boolean, time or OOB differential is a real finding even when extraction is
-unfinished (rate-limited, slow, partial). Record it yourself with
-`vigil assess finding record <your-role> <file> --pending-runtime-proof "<what is proven, what is
-left>" --next-test-file <next-test.json>` naming the byte-by-byte extraction as the next test,
-rather than closing the parameter as clean; blind injection is the class most often lost to
-premature abandonment (`agent/skills/finding-verification/SKILL.md`). Format:
+A reproduced boolean, time or OOB differential is runtime proof of the injection, even when
+extraction is unfinished (rate-limited, slow, partial). Record it yourself with
+`vigil assess finding record <your-role> <file> --agent-id <your-agent_id>`, put the unfinished
+byte-by-byte extraction in `details.required_followup` (`vigil assess contract finding record`),
+and let the verifier grade it rather than closing the parameter as clean; blind injection is the
+class most often lost to premature abandonment (`agent/skills/finding-verification/SKILL.md`).
+`--pending-runtime-proof` is for a primitive you have not reproduced (`agent/rules/hunting.md` §2). Format:
 `agent/references/runtime-guides/web-finding-recording.md`; severity:
 `agent/references/finding-fp-and-severity-gate.md`.
 

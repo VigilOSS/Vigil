@@ -23,7 +23,7 @@ case studies for severity and shape matching: `agent/references/cicd/github-acti
 
 ## Recon and triage
 
-Fetch the workflows (clone or `gh api`) and scan with `sisakulint scan .github/workflows/` or
+Fetch the workflows (`git clone`, or the GitHub REST API over curl) and scan with `sisakulint scan .github/workflows/` or
 `sisakulint scan --remote owner/repo` (taint across steps, jobs and reusable workflows; install it
 if missing). sisakulint findings are leads, not bugs: verify each by answering, in order,
 (a) can an external user trigger it (fork PR, issue, comment; check `if:` actor/association
@@ -80,7 +80,9 @@ Critical with write-all and limited with `contents: read`.
 
 Creating an issue, PR or comment on a target repository is a persistent, human-visible write:
 it needs the side-effect preflight and operator approval (`agent/shared-constraints.md` §2d)
-before `vigil assess kali exec --destructive … -- gh issue create …`. Prove execution with a
+before the write. The runtime image has no `gh`: send it to the GitHub REST API with curl
+through `vigil assess kali exec --destructive --identity-env A=<test-account> …`, authenticating
+with that identity's exported material (`$VIGIL_HEADERS_A`). Prove execution with a
 benign marker and a minted OOB host (`agent/references/offensive-tactics/frp-tunneling.md`
 "OOB Procedure (mint→poll→correlate)"), e.g. a step that requests `http://$OOB_HOST/` with
 `id` output; never exfiltrate real secrets or tokens (proof-not-collection,

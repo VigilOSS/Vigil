@@ -57,5 +57,5 @@ A finding that is reportable only as part of a chain stays in the normal lifecyc
 set, one minimal sample is the evidence. Bulk-pulling real user records, credentials or PII adds no
 proof and is itself the harm (`agent/rules/hunting.md` §10).
 
-Record every finding you report in a `#### Findings` block during your own session rather than
-leaving it to the operator.
+Record every finding yourself with `vigil assess finding record` during your own session rather
+than leaving it to the operator, and cite it by slug in the return.

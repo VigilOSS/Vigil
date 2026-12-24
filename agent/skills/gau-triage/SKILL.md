@@ -18,7 +18,7 @@ The gau pipeline is three composable verbs that all share one cached gau corpus:
 
 Artifacts for each `(target, gau-flag-set)` pair live under `<engagement>/scans/gau-pipeline/<target_slug>/<cache_key_slug>/`, including `gau_output.txt`, the sidecar `gau_output.meta.json`, intermediate filtered/dedup files, `bodies/`, and `trufflehog.json`. Two targets — or the same target run with different `--subs`/`--providers` — never share `bodies/` or trufflehog input. The wrapper announces cache reuse on stderr and includes `cache_reused: true|false` in the JSON summary so the dispatch-time decision is auditable.
 
-> `gau js-endpoints` is a post-processor — it does not run gau. Pass it the **same** `--subs` and `--providers` values you used on `gau secrets`/`gau endpoints` so it locates the right `<target>/<cache_key>/bodies/` directory.
+> `gau js-endpoints` is a post-processor: it does not run gau, and it reads the corpus of the matching `--subs`/`--providers` values (its refusal names the mismatch).
 
 ## When to Activate
 
@@ -36,7 +36,7 @@ Skip the pipeline entirely when the corpus is small (<500 URLs), no JS bundles a
 gau endpoints <target>
   └─ work_items grew by N rows? Inspect clusters via `work-buffer clusters`.
      ├─ many `gf:trust_surface` / `gf:upload_fields` → dispatch vulnerability-analyst
-     └─ many `gf:interestingext` (e.g., `.bak`, `.env`, `.sql`) → run a targeted `nuclei -t exposures/` check and manually reproduce any hit
+     └─ many `gf:interestingext` (e.g., `.bak`, `.env`, `.sql`) → run a targeted `kali nuclei -t http/exposures/` check and manually reproduce any hit
 
 gau js-endpoints <target>  (after gau secrets, or with --fetch-if-missing)
   └─ "ingested_count" > 0 → JS-hidden routes added; classification scored them
@@ -70,7 +70,7 @@ ingested). Read the keys from the run's output rather than assuming them.
 
 ## Recording high-confidence hits
 
-For each reproducible high-confidence trufflehog or JS-extracted endpoint where the secret demonstrably leaks material an attacker can use (token, key, credential, session id), record a finding via the host script. Unverified-but-suspicious hits → `record-surface`, not `finding record`. No speculative findings per `rules/hunting.md`.
+For each reproducible high-confidence trufflehog or JS-extracted endpoint where the secret demonstrably leaks material an attacker can use (token, key, credential, session id), record a finding with `vigil assess finding record`. Unverified-but-suspicious hits → `record-surface`, not `finding record`. No speculative findings per `rules/hunting.md`.
 
 ```bash
 # Inspect required fields, then write the finding draft.

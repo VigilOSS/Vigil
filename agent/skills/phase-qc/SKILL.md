@@ -26,7 +26,7 @@ at the boundary.
 - **Advisory, never blocking.** The operator acts on the miss-list. The blocking gates stay
   `check-phase-readiness` / `transition-phase` and blind-triage's recorded verdict.
 - **Reasons against the ledger; never recomputes it.** `vigil assess coverage` is the measured
-  baseline (route counts, `real_app?`, `recorded-verdict?`, coverage state,
+  baseline (route counts, `real_app?`, the host's verdict, coverage state,
   `needs_browser_reprobe`). When phase-qc and the ledger disagree on a raw count, the ledger wins,
   and the fix is to re-probe so the ledger moves.
 - **Catches judgment, not checkboxes.** Leave "does a verdict row exist?" or "is the
@@ -40,8 +40,12 @@ phase-qc is cheap by design. Feed it ONLY these three compact projections — no
 phase's full dispatch transcripts:
 
 1. **The coverage ledger (the baseline):** `vigil assess coverage --json` — per
-   in-scope host: `route_count`, `real_app?`, `dedicated_lane?`, `recorded-verdict?`,
-   coverage-state, and the `needs_browser_reprobe` flag.
+   in-scope host: `route_count`, `real_app?`, `dedicated_lane?`, the host's verdict,
+   coverage-state, and the `needs_browser_reprobe` flag. A real-application host is cleared by a
+   finding on it verified `confirmed`, `downgraded`, `false_positive` or `blocked`; by a
+   tested-clean verdict (`vigil assess host-verdict record --host <host> --probe-run-id <id> …
+   --reason … --agent-id …`, citing the probe runs); or, for a host not tested, by a
+   `coverage_deferral`. An unverified finding does not clear it.
 2. **The lanes' handoffs:** enumerate the phase's dispatches with `vigil assess agent
    list` (filter by phase / role), then `vigil assess agent render-handoff <agent-id>`
    for each — the bounded blob (summary, coverage gaps, next steps), NOT the transcript.
@@ -137,7 +141,7 @@ Emit it as a markdown table or as a JSON array of those objects. Keep `expected`
   chain-construction pass over the pair (the Exploit→Report mandatory pass / the
   system-level synthesis step).
 - **`waf-blind`** — *a verdict came from a WAF challenge page.* A verdict — positive
-  **or** "clean / no findings" — that rests on an edge / challenge / CDN / soft-error
+  **or** "clean / no findings", a tested-clean host verdict included — that rests on an edge / challenge / CDN / soft-error
   page instead of the real origin response. The ledger's `needs_browser_reprobe` flag
   is the binary signal; phase-qc also catches the case the flag misses: a non-browser
   "no findings" lane verdict on a WAF host the WAF may have been lying to. *Signal:*

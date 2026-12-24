@@ -77,16 +77,18 @@ capture, route extraction, URL resolution, secret scanning, and ingestion withou
 depending on optional runtime scripts. Fall back to manual grep for edge cases
 they miss (inline scripts, dynamically loaded chunks, non-standard patterns).
 When scanning saved artifacts for secrets, invoke `trufflehog filesystem` via
-`vigil assess kali exec --technique INFO-DISCLOSURE --intent "secret scan on saved JS/source-map artifacts" --probe-kind fingerprint --phase recon --timeout 600 -- trufflehog filesystem ...`
+`vigil assess kali exec --technique INFO-DISCLOSURE --intent "secret scan on saved JS/source-map artifacts" --probe-kind fingerprint --phase recon --timeout 600 -- trufflehog filesystem <path> --json --no-update --no-verification`
 against `/engagements/$ENGAGEMENT_KEY/...` paths so the runtime-owned install is used consistently
-and the run lands in the audit pipeline.
+and the run lands in the audit pipeline (verification sends each secret to third parties:
+`agent/references/tools/recon/trufflehog.md`).
 
 For code-analysis engagements, remember that `vigil assess code-ingest` skips generated/minified
 build output by default while writing a skipped-artifacts manifest under
 `tools/analysis-state/skipped-artifacts/`. If a browser-visible minified bundle is security-relevant,
-prefer the source equivalent or source map for deep review; if neither exists, ask the operator to
-rerun `code-ingest` with a targeted `--include-path` / `--include-minified` include so the bundle is
-explicitly queued rather than silently absent from backend `code/files`.
+prefer the source equivalent or source map for deep review; if neither exists, name in `next_steps`
+the `code-ingest` rerun with a targeted `--include-path` / `--include-minified` include, so the
+operator queues the bundle explicitly rather than leaving it silently absent from backend
+`code/files`.
 
 - API calls: fetch(), axios, XHR, $.ajax patterns
 - SPA routes: React `path="/..."`, Vue `{ path: }`, Angular `{ path: }`
@@ -139,19 +141,19 @@ is too loose for CVE work.
 Grep patterns to run against fetched bundles, source-maps, and inline scripts:
 
 ```bash
-# Host-side over the downloaded bundles ($DIR is the engagement directory on the host).
+# Host-side over the downloaded bundles ($ENGAGEMENT_DIR is the engagement directory on the host).
 # Constants commonly inlined by webpack DefinePlugin / Vite define / build scripts
 grep -EHn 'APP_VERSION|__APP_VERSION__|BUILD_HASH|__BUILD_HASH__|__GIT_SHA__|__BUILD_VERSION__' \
-  "$DIR"/downloads/*.js \
-  "$DIR"/downloads/*.js.map
+  "$ENGAGEMENT_DIR"/downloads/*.js \
+  "$ENGAGEMENT_DIR"/downloads/*.js.map
 
 # Sentry release-tag — pinned to git tag or short SHA in production builds
 grep -EHn 'Sentry\.init\([^)]*release:|process\.env\.SENTRY_RELEASE|SENTRY_RELEASE' \
-  "$DIR"/downloads/*.js \
-  "$DIR"/downloads/*.js.map
+  "$ENGAGEMENT_DIR"/downloads/*.js \
+  "$ENGAGEMENT_DIR"/downloads/*.js.map
 
 # package.json fragments are sometimes inlined at the bottom of bundles
-grep -EHn '"version"\s*:\s*"[0-9]+\.[0-9]+\.[0-9]+' "$DIR"/downloads/*.js
+grep -EHn '"version"\s*:\s*"[0-9]+\.[0-9]+\.[0-9]+' "$ENGAGEMENT_DIR"/downloads/*.js
 ```
 
 When a value is found, hand it to osint-analyst as part of the `#### Intelligence` output
@@ -184,9 +186,9 @@ vigil assess kali exec --technique INFO-DISCLOSURE \
 
 # Host-side grep over the captured headers; no target traffic
 grep -inE "example\.(com|org|net|test)|domain-here\.tld|your-domain\.tld|placeholder|REPLACE_ME|TODO|FIXME|localhost|127\.0\.0\.1|::1" \
-  "$DIR/scans/headers_TARGET.txt"
+  "$ENGAGEMENT_DIR/scans/headers_TARGET.txt"
 grep -iE "script-src[^;]*unsafe-inline[^;]*unsafe-eval|script-src[^;]*unsafe-eval[^;]*unsafe-inline" \
-  "$DIR/scans/headers_TARGET.txt"
+  "$ENGAGEMENT_DIR/scans/headers_TARGET.txt"
 ```
 
 Match against `Content-Security-Policy`, `Access-Control-Allow-Origin`, `Feature-Policy`,
@@ -237,23 +239,17 @@ exposed.
 - [ ] Check if `<script>` tags loading from third-party domains use SRI hashes
 - [ ] Test if missing SRI allows content injection via compromised CDN
 
-## Output Contract
+## Where the Output Goes
 
-The skill produces these structured sections in the source-analyzer's return payload.
-Backend writes (`finding record`, `intel record`, `record-surface`,
-`ingest endpoints`, `vigil assess agent handoff`) are the durable record; this contract names what
-each markdown section should hold so downstream specialists can parse the output
-consistently.
-
-| Section | Holds |
-|---|---|
-| `#### Summary` | One-paragraph headline: bundles analyzed, route count extracted, secret-scan hits, vendor-platform fingerprint hits, app-version pinned. |
-| `#### Findings` | Decisive findings the source pass already proved (e.g., a live API key with non-empty value, a secret string verified against a third-party endpoint). Each must also be recorded via `vigil assess finding record`. |
-| `#### Surface Candidates` | Requestable endpoints, API bases, hidden routes, GraphQL endpoints, admin paths extracted from JS / source maps / inline config — each surfaced via `vigil assess record-surface` and ingested via `vigil assess ingest endpoints source-analysis`. |
-| `#### Secrets` | Secret-scan hits (API keys, JWT samples, AWS access-key prefixes, internal hostnames, tokens) with confidence and matched pattern. Confirmed-live secrets escalate to `#### Findings`; unverified hits stay here as leads. |
-| `#### Backend Hypotheses` | Inferred backend shape from frontend evidence — auth role checks, feature flags, internal-only branches, tenant IDs, callback routes, proxy base paths, debugging toggles. Drives the next-step list for vulnerability-analyst dispatch. |
-| `#### Intelligence` | Tech components from bundle fingerprinting, vendor-product fingerprints (Salesforce / ServiceNow / Drupal / Pexip), APP_VERSION / BUILD_HASH / Sentry-release constants for osint-analyst triangulation, vendor-template CSP / CORS placeholder hits — each row landed via `vigil assess intel record <type>`. |
-| `#### Coverage Gaps` | Bundles too minified to analyze, files behind auth, source-maps not present, vendor-platform deep-enum trigger fired but the matching playbook could not run. The operator reads this section to decide whether to re-dispatch. |
+The backend writes (`finding record`, `intel record`, `record-surface`, `ingest endpoints`,
+`vigil assess agent handoff`) are the durable record; the return is the reasoning the
+source-analyzer Output Contract asks for, citing those rows rather than restating them. A secret
+becomes a finding only once shown live and useful; an unverified secret-scan hit stays a lead
+(intel note or `next_steps`). Backend hypotheses inferred from frontend evidence (role checks,
+feature flags, internal-only branches, tenant IDs, callback routes, proxy base paths) go in
+`next_steps` for vulnerability-analyst dispatch; bundles too minified to analyze, files behind
+auth, missing source maps and a vendor deep-enum trigger whose playbook could not run go in
+`coverage_gaps`.
 
 ## Extended Resources
 

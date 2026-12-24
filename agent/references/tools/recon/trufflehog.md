@@ -8,7 +8,7 @@ skill: source-analysis
 Primary secret scanner for stored HTTP response bodies. `vigil assess gau secrets` composes gau →
 uro → httpx body capture → `trufflehog filesystem`, with `--no-verification` by default and
 `--verify` to enable verification; it writes `trufflehog.json` under
-`$DIR/scans/gau-pipeline/<target>/<cache_key>/`, namespaced per target and gau flag set. For an
+`$ENGAGEMENT_DIR/scans/gau-pipeline/<target>/<cache_key>/`, namespaced per target and gau flag set. For an
 ad-hoc scan of existing artifacts, run it in the runtime:
 
 ```bash

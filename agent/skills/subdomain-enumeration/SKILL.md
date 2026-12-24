@@ -81,7 +81,8 @@ pressure.
 - **Brute only when it can pay.** Skip it above 5,000 passive subs or on a top-tier organisation
   (yield < 0.1%). Under 10 passive subs, check the `SUBFINDER_*` keys, then brute at 800 as the
   sole signal and log why. Log a skip with
-  `vigil assess log operator "Phase 1 brute skipped" "skip" "<reason>" --actor-kind operator`.
+  `vigil assess log <your-agent-id> "Phase 1 brute skipped" "skip" "<reason>"` (the operator logs
+  as `operator … --actor-kind operator`).
 - **Wildcard sinks, per parent, before bruting.** Resolve 3 random labels under the apex and each
   2nd/3rd-level parent (`*.review.acme-media.example`-style sinks are invisible to an apex-only
   probe); pre-strip candidates under a sink. On a fully sunk apex skip brute and PTR and rely on
@@ -103,7 +104,8 @@ pressure.
 ## Bound rules
 
 Stop (or judge the run complete) when one fires, and log each early stop or skip with
-`vigil assess log operator "Subdomain enum bound rule fired" "<rule>" "<round-stats>" --actor-kind operator`:
+`vigil assess log <your-agent-id> "Subdomain enum bound rule fired" "<rule>" "<round-stats>"` (the operator
+logs as `operator … --actor-kind operator`):
 
 - two consecutive passes add zero net-new resolved hosts, or `--max-passes` is reached;
 - a round adds < 5% of the cumulative count;

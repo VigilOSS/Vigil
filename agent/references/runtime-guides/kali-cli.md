@@ -128,9 +128,9 @@ the same binary.
 | `engagement directory not set` | No explicit flag, engagement-tree CWD, or launcher session binding | `vigil engagement start`, `cd` into the engagement, or `--engagement-dir <path>` |
 | `dtach: command not found` in the runtime | Image lacks `dtach` | `vigil runtime build`, then `vigil runtime restart` |
 | `audit POST 404` after a kali verb | Backend not running | `vigil orchestrator start`, then `vigil status` |
-| `audit POST 422` / `phase required` | `--phase` missing or unknown | Pass a tag from `vigil assess contract kali <verb>` (source: `kali_audit.ALLOWED_PHASES`). A code lane passes its audit tag (`code-hunt`, `code-verify`, …), not the track phase name. |
+| `audit POST 422` / `phase required` | `--phase` missing or unknown | Pass your dispatch's `authorized_phase`, or a tag from `vigil assess contract kali <verb>` (source: `kali_audit.ALLOWED_PHASES`). |
 | `audit POST 422` / `technique not in enum` | Unknown `--technique` | Choose from `vigil assess kali <verb> --help`. Use `OTHER` only when no class fits. |
-| `--intent exceeds 200 characters` | Intent too long | Use one line. Context goes in the prompt or notes. |
+| `--intent exceeds 400 characters` | Intent too long | Use one line. Context goes in the prompt or notes. |
 | `dedup window` warning | Same `(command, argv_json)` within `KALI_CLI_DEDUP_WINDOW_SECONDS` (default 30 s). The command still runs, and its row links to the one it supersedes. | Usually an accidental double dispatch, so check first. `--force` marks an intentional re-run: it skips both the warning and the supersede link. |
 | Container not running | Manual stop, OOM kill, host restart | `vigil runtime start`. If it keeps OOMing, check `vigil runtime resources` and raise the tier. |
 | `nikto` `-h` confusion | argparse reserves `-h` | Pass the target as `--host <h>`. The wrapper builds `nikto -h <host>`. |

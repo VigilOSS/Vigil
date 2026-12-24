@@ -61,7 +61,8 @@ management ports (8081, 8443, 9090, 9443).
 `/.git/HEAD` returning `ref: refs/heads/…` while `/.git/` is 403 still means objects are
 fetchable. Reconstruct the repository from inside the runtime (fetch the objects through
 `vigil assess kali exec`, never from the host), then scan the copy and its history:
-`trufflehog filesystem --directory <copy>`, `git log --all --full-history -p` filtered for
+`trufflehog filesystem <copy> --json --no-update --no-verification` (verification policy:
+`agent/references/tools/recon/trufflehog.md`), `git log --all --full-history -p` filtered for
 secrets and config files. Secrets "removed" in a later commit are still there.
 
 Validate a recovered credential with one login or who-am-I request (the operator's Credential

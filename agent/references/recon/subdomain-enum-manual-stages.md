@@ -16,7 +16,7 @@ inside one call splits its input list across calls; one that still cannot fit (a
 preset, a very large brute) is an operator-owned `kali job` you name in `next_steps`.
 
 Paths inside `vigil assess kali` argv use `/engagements/$ENGAGEMENT_KEY/scans/`; host-side
-shell (grep, awk, sort) uses `$DIR/scans/` for the same files (`agent/shared-constraints.md` §11). Profiles are the skill's
+shell (grep, awk, sort) uses `$ENGAGEMENT_DIR/scans/` for the same files (`agent/shared-constraints.md` §11). Profiles are the skill's
 "Docker-resource-safe profiles" and their flag sets are in
 `agent/references/tools/recon/subdomain-enumeration-tools.md`; the examples use
 `polite-residential`, and `<profile rl>` is that profile's DNS-brute value in
@@ -81,7 +81,7 @@ separate surface. NSEC-walk only an NSEC (not NSEC3) zone. Record every skip.
 
 `kali puredns` runs in the container, which cannot see the shipped host-side resolver lists under
 `agent/scripts/assess/data/resolvers/`. Copy `premium-anycast.txt` and `trusted-anycast.txt` to
-`$DIR/wordlists/` before a hand-run call (`dns-discovery --brute` stages them itself).
+`$ENGAGEMENT_DIR/wordlists/` before a hand-run call (`dns-discovery --brute` stages them itself).
 
 ```bash
 vigil assess kali puredns bruteforce \
@@ -195,22 +195,22 @@ tar-pit block does not starve them (a 13k CDN-wildcard block timed httpx out bef
 4,818-host block in one fixture).
 
 ```bash
-grep -viE '(^|\.)(_dmarc|_dkim|_domainkey|_acme-challenge)\.' "$DIR/scans/subs_merged.txt" \
+grep -viE '(^|\.)(_dmarc|_dkim|_domainkey|_acme-challenge)\.' "$ENGAGEMENT_DIR/scans/subs_merged.txt" \
   | grep -viE '(^|\.)(dhcp-|dha-[0-9]+-[0-9]+|dhpcile[0-9]+)' | grep -viE '(-laptop|-kw|-desktop)(\.|$)' \
   | grep -viE '^[0-9a-f]{2}-[0-9a-f]{2}-' | grep -viE '\.rev\.' \
-  | sort -u > "$DIR/scans/subs_denoised.txt"
+  | sort -u > "$ENGAGEMENT_DIR/scans/subs_denoised.txt"
 
 vigil assess kali httpx -l /engagements/$ENGAGEMENT_KEY/scans/subs_denoised.txt \
   -status-code -title -web-server -cl -follow-redirects --extra-args=-silent \
   -o /engagements/$ENGAGEMENT_KEY/scans/subdomains_live.txt \
   --technique DISCOVERY --intent "live-host confirmation (status-only)" --probe-kind fingerprint --phase recon --timeout 600
 
-awk '{print $1}' "$DIR/scans/subdomains_live.txt" | sort -u > "$DIR/scans/subs_live_only.txt"
+awk '{print $1}' "$ENGAGEMENT_DIR/scans/subdomains_live.txt" | sort -u > "$ENGAGEMENT_DIR/scans/subs_live_only.txt"
 vigil assess kali httpx -l /engagements/$ENGAGEMENT_KEY/scans/subs_live_only.txt -tech-detect -json --extra-args=-silent \
   -o /engagements/$ENGAGEMENT_KEY/scans/subdomains_tech.jsonl \
   --technique DISCOVERY --intent "tech-detect on confirmed-live subset" --probe-kind fingerprint --phase recon --timeout 600
 
-awk '{print $1}' "$DIR/scans/subdomains_live.txt" | sort -u | while IFS= read -r sub; do
+awk '{print $1}' "$ENGAGEMENT_DIR/scans/subdomains_live.txt" | sort -u | while IFS= read -r sub; do
   echo "GET https://$sub"
 done | vigil assess ingest endpoints subdomain-enum
 ```

@@ -82,8 +82,8 @@ size class. Rank the survivors (ffuf JSON results carry `status`, `length`, `wor
 
 ```bash
 jq '[.results[] | {url, status, length, words, lines, content_type: .["content-type"]}]' \
-  "$DIR/scans/ffuf_common.json" > "$DIR/scans/dir_pop.json"
-vigil assess anomaly-score "$DIR/scans/dir_pop.json" --top 15
+  "$ENGAGEMENT_DIR/scans/ffuf_common.json" > "$ENGAGEMENT_DIR/scans/dir_pop.json"
+vigil assess anomaly-score "$ENGAGEMENT_DIR/scans/dir_pop.json" --top 15
 ```
 
 High scorers broke from the bulk shape (large body, distinct title, lone redirect, rare status,

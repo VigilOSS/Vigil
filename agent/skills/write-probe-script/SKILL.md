@@ -72,8 +72,8 @@ leaves every earlier tenant authorized without anyone re-approving it.
 3. **Run:**
    ```bash
    vigil assess kali exec \
-     --technique <ENUM> --intent "<why, ≤200 chars>" \
-     --probe-kind <fingerprint|baseline|payload|exploit> --phase <phase> \
+     --technique <ENUM> --intent "<why, one line>" \
+     --probe-kind <fingerprint|baseline|payload|exploit> --phase <authorized_phase> \
      --timeout <seconds ≤600> [--destructive] -- \
      python3 /engagements/$ENGAGEMENT_KEY/scripts/<name>.py \
        --target <url> --out /engagements/$ENGAGEMENT_KEY/scans/<name>.json

@@ -69,8 +69,8 @@ attests them for that invocation. Client configuration files (OpenCode frontmatt
   through their `vigil assess` helpers, and the next agent queries them rather than receiving
   copies.
 - Transient state goes in engagement files. Session cookies, captured JWTs, CSRF tokens and upload
-  paths go under `$DIR/tools/`, `$DIR/scans/` or `$DIR/downloads/`, and working PoC scripts under
-  `$DIR/scripts/`. List them in the handoff's `working_artifacts` so the renderer shows whether
+  paths go under `$ENGAGEMENT_DIR/tools/`, `$ENGAGEMENT_DIR/scans/` or `$ENGAGEMENT_DIR/downloads/`, and working PoC scripts under
+  `$ENGAGEMENT_DIR/scripts/`. List them in the handoff's `working_artifacts` so the renderer shows whether
   each one is present or missing.
 - A condensed narrative goes to `vigil assess log <agent> <title> <action> <result>`
   (engagement-scoped and FTS-searchable through `vigil assess fetch activity-entries`).

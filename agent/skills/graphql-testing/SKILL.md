@@ -25,8 +25,9 @@ GraphQL-over-WebSocket subscriptions): `agent/references/access-control/idor-mod
 ## Methodology
 
 1. **Schema.** Introspection, then partial `__type` queries and field suggestions. With
-   introspection off, a "Did you mean …" suggestion still leaks the schema: rebuild it with
-   clairvoyance (`clairvoyance -o schema.json -w <wordlist> -d https://target/graphql`). Map
+   introspection off, a "Did you mean …" suggestion still leaks the schema: rebuild it by probing
+   wordlist field names and collecting the suggestions (`graphql-payloads.md` "Field Suggestion
+   Abuse"; clairvoyance automates this but is not in the runtime image). Map
    sensitive fields, relationships, hidden/internal and debug fields.
 2. **Resolver authorization.** Authorization usually lives on resolvers, not the gateway, so it is
    commonly missed: swap IDs on every ID-taking resolver (cross-tenant included), traverse
@@ -54,7 +55,7 @@ mutation with broken access control, and the attacker outcome with one minimal s
 
 ## Kill Signals
 
-- Introspection off and suggestions/clairvoyance find nothing → test only query names from
+- Introspection off and suggestion probing finds nothing → test only query names from
   source analysis.
 - Every mutation enforces authorization and resolver ID swaps return nothing foreign.
 - Depth/complexity limits and per-operation rate limits are enforced.

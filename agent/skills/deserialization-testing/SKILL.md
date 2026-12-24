@@ -13,9 +13,9 @@ vuln_class: deserialization
   `rO0`/`aced`, .NET `AAEAAAD`/ViewState, PHP `O:`/`a:`, pickle, Ruby Marshal, YAML), or a stack
   that deserializes natively (Java RMI/JMX/T3, PHP, Python, .NET, Node `node-serialize`, Ruby).
 
-`--technique RCE` (switch to `INFO-DISCLOSURE` for oracle or leak-only work); deliver via
-`vigil assess kali exec --technique RCE --intent "<purpose>" --probe-kind payload --phase
-consume-test --timeout 30 -- curl …`, `--probe-kind exploit` after execution is confirmed.
+`--technique DESERIALIZATION`, the tag that credits this class's coverage; deliver via
+`vigil assess kali exec --technique DESERIALIZATION --intent "<purpose>" --probe-kind payload
+--phase consume-test --timeout 30 -- curl …`, `--probe-kind exploit` after execution is confirmed.
 Detection signatures and per-language chains (ysoserial.net and Json.NET
 `TypeNameHandling`, phpggc output flags and phar, PyYAML, Ruby Psych and SnakeYAML gadgets, Ruby
 Marshal, node-serialize, ViewState with a known machineKey):

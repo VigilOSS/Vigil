@@ -40,8 +40,8 @@ emitted file to later ingestion so URLs to those hosts defer with
 `cluster_key=deferred:egress-blocked` instead of filling the work buffer:
 
 ```bash
-vigil assess ingest endpoints --egress-blocked-hosts "$DIR/scans/egress_blocked_hosts.txt" \
-  katana < "$DIR/scans/katana.txt"
+vigil assess ingest endpoints --egress-blocked-hosts "$ENGAGEMENT_DIR/scans/egress_blocked_hosts.txt" \
+  katana < "$ENGAGEMENT_DIR/scans/katana.txt"
 ```
 
 Record the operator's choice with its evidence-backed percentage:

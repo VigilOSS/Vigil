@@ -159,16 +159,17 @@ with per-row receipts, so launch only the rows that were captured.
 
 ```bash
 vigil assess agent start-swarm --role code-vuln-hunter \
-    --workers 10 --batch-size 50 \
+    --batch-size 50 \
     --items-file /engagements/$ENGAGEMENT_KEY/scans/exposed-bucket/files.txt \
     --skills code-vulnerability-analysis --model <selected-model> --reasoning low \
     --no-target-traffic \
     --task "scan batch for hardcoded credentials, API keys, exploitable patterns"
 ```
 
-Every worker is a concurrent subagent, so size `--workers` inside the concurrency budget
-(operator core "Dispatch Discipline") with room for lanes already running. `start-swarm` warns
-when a wave would exceed it. Match the reasoning level to the work:
+`--workers` is optional: by default the swarm covers every item (items ÷ batch size, rounded up).
+Every worker is a concurrent subagent, so when the wave exceeds the concurrency budget (operator
+core "Dispatch Discipline", with room for lanes already running), `start-swarm` warns and you launch
+the captured rows in batches inside it. Match the reasoning level to the work:
 
 - an exposed-bucket secret scan is pattern matching, so use low reasoning (500 files → 10 × 50)
 - a URL-shape classification sweep that one `surface-collector` couldn't finish before its

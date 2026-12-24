@@ -17,49 +17,49 @@ are the right exclusion set: a URL a prior run attempted needs no retry because 
 matches, and JSONL `matched-at` would list only URLs that hit.
 
 ```bash
-DIR="${ENGAGEMENT_DIR:?set by the engagement launcher}"
+: "${ENGAGEMENT_DIR:?set by the engagement launcher}"
 RID=$(date -u +%Y%m%dT%H%M%SZ)
 
 # 1. Live-URL universe from backend state (or splice in the file that triggered this sweep,
 #    e.g. subdomains_live.txt or katana output).
-vigil assess fetch summary > "$DIR/scans/_summary_$RID.json"
-jq -r '.. | .url? // empty' "$DIR/scans/_summary_$RID.json" | sort -u > "$DIR/scans/_all_live_$RID.txt"
+vigil assess fetch summary > "$ENGAGEMENT_DIR/scans/_summary_$RID.json"
+jq -r '.. | .url? // empty' "$ENGAGEMENT_DIR/scans/_summary_$RID.json" | sort -u > "$ENGAGEMENT_DIR/scans/_all_live_$RID.txt"
 
 # 2. Already attempted: every prior reactive and gap input list.
-find "$DIR/scans" \( -name 'nuclei_reactive_*.txt' -o -name 'nuclei_gap_*.txt' \) -print0 \
-  | xargs -0 -r cat 2>/dev/null | sort -u > "$DIR/scans/_already_scanned_$RID.txt"
+find "$ENGAGEMENT_DIR/scans" \( -name 'nuclei_reactive_*.txt' -o -name 'nuclei_gap_*.txt' \) -print0 \
+  | xargs -0 -r cat 2>/dev/null | sort -u > "$ENGAGEMENT_DIR/scans/_already_scanned_$RID.txt"
 #    `vigil assess command-run list --q nuclei --json` shows the runs themselves when a list is missing.
 
 # 3. Subtract, then scope-filter (wildcard-aware against scope.json; a plain grep -Ff treats
 #    `*.example.com` as a literal and is not a scope check).
-comm -23 "$DIR/scans/_all_live_$RID.txt" "$DIR/scans/_already_scanned_$RID.txt" \
-  | vigil assess scope filter - > "$DIR/scans/nuclei_reactive_$RID.txt"
+comm -23 "$ENGAGEMENT_DIR/scans/_all_live_$RID.txt" "$ENGAGEMENT_DIR/scans/_already_scanned_$RID.txt" \
+  | vigil assess scope filter - > "$ENGAGEMENT_DIR/scans/nuclei_reactive_$RID.txt"
 ```
 
 ## Phase 4a gap audit
 
 ```bash
-DIR="${ENGAGEMENT_DIR:?set by the engagement launcher}"
+: "${ENGAGEMENT_DIR:?set by the engagement launcher}"
 RID=$(date -u +%Y%m%dT%H%M%SZ)
-vigil assess fetch summary > "$DIR/scans/_summary_audit_$RID.json"
-jq -r '.. | .url? // empty' "$DIR/scans/_summary_audit_$RID.json" | sort -u \
-  | vigil assess scope filter - > "$DIR/scans/_in_scope_live_audit_$RID.txt"
-find "$DIR/scans" \( -name 'nuclei_reactive_*.txt' -o -name 'nuclei_gap_*.txt' \) -print0 \
-  | xargs -0 -r cat 2>/dev/null | sort -u > "$DIR/scans/_already_swept_audit_$RID.txt"
-comm -23 "$DIR/scans/_in_scope_live_audit_$RID.txt" "$DIR/scans/_already_swept_audit_$RID.txt" \
-  > "$DIR/scans/nuclei_gap_$RID.txt"
-if [ ! -s "$DIR/scans/nuclei_gap_$RID.txt" ]; then
-  COVERED=$(wc -l < "$DIR/scans/_in_scope_live_audit_$RID.txt")
+vigil assess fetch summary > "$ENGAGEMENT_DIR/scans/_summary_audit_$RID.json"
+jq -r '.. | .url? // empty' "$ENGAGEMENT_DIR/scans/_summary_audit_$RID.json" | sort -u \
+  | vigil assess scope filter - > "$ENGAGEMENT_DIR/scans/_in_scope_live_audit_$RID.txt"
+find "$ENGAGEMENT_DIR/scans" \( -name 'nuclei_reactive_*.txt' -o -name 'nuclei_gap_*.txt' \) -print0 \
+  | xargs -0 -r cat 2>/dev/null | sort -u > "$ENGAGEMENT_DIR/scans/_already_swept_audit_$RID.txt"
+comm -23 "$ENGAGEMENT_DIR/scans/_in_scope_live_audit_$RID.txt" "$ENGAGEMENT_DIR/scans/_already_swept_audit_$RID.txt" \
+  > "$ENGAGEMENT_DIR/scans/nuclei_gap_$RID.txt"
+if [ ! -s "$ENGAGEMENT_DIR/scans/nuclei_gap_$RID.txt" ]; then
+  COVERED=$(wc -l < "$ENGAGEMENT_DIR/scans/_in_scope_live_audit_$RID.txt")
   vigil assess log recon-specialist "Phase 4a nuclei coverage audit" \
     "Compared in-scope live URLs against every nuclei reactive/gap input list" \
     "Reactive sweeps covered all ${COVERED} in-scope live URLs; no rerun needed."
 fi
 ```
 
-When the gap file is non-empty, run the skill's standard invocation with
-`-l /engagements/$ENGAGEMENT_KEY/scans/nuclei_gap_$RID.txt`,
-`-o .../nuclei_gap_$RID.jsonl`, `--intent "Phase 4a gap-only nuclei coverage audit"` and
-`--phase consume-test`.
+When the gap file is non-empty, run both passes of the skill's standard invocation with
+`-l /engagements/$ENGAGEMENT_KEY/scans/nuclei_gap_$RID.txt`, a distinct `-o` per pass
+(`.../nuclei_gap_$RID.jsonl`, `.../nuclei_gap_fingerprint_$RID.jsonl`),
+`--intent "Phase 4a gap-only nuclei coverage audit"` and `--phase consume-test`.
 
 ## Phase-4 substrate sweep, one pass per directory
 
@@ -69,7 +69,7 @@ budget or to the nuclei column of the WAF-tier row in `agent/references/recon/ra
 whichever is lower.
 
 ```bash
-for D in http/takeovers/ http/exposed-panels/ http/default-logins/; do
+for D in http/takeovers/ http/default-logins/; do
   CAT=$(echo "$D" | tr '/' '_')
   vigil assess kali nuclei \
     -l /engagements/$ENGAGEMENT_KEY/scans/nuclei_substrate_$RID.txt \
@@ -82,4 +82,5 @@ done
 ```
 
 Each pass has its own `--timeout` (a hung category times out alone) and its own `-o` (no
-output-lock contention).
+output-lock contention). Panels and technologies are left to the reactive fingerprint pass, which
+runs them without a severity filter; at `high,critical` they select almost nothing.

@@ -7,7 +7,7 @@ vuln_class: bfla
 
 # AWS IAM Privilege Escalation
 
-> **Audit flags:** use `--technique AUTH` (cloud IAM privesc maps to the auth/authorization class in this taxonomy) on both execution routes. On `kali exec`, set `--destructive` whenever the call mutates IAM state (`iam create-*`, `iam attach-*`, `iam put-*`, `iam set-default-policy-version`, or a `sts assume-role` that activates a broader session); the `host-exec` equivalent is `--allow-destructive` (see Tools for exactly when it is required).
+> **Audit flags:** use `--technique AUTH` (cloud IAM privesc maps to the auth/authorization class in this taxonomy) on both execution routes. Signed IAM calls, every mutation included, run through `host-exec` (Tools says when it needs `--allow-destructive`); on `kali exec`, `--destructive` marks an unsigned call that writes.
 
 ## When to Activate
 

@@ -206,16 +206,16 @@ GET /_cat/indices?v
 GET /_aliases
 GET /*/_mapping
 
-# Document search
-GET /_search?size=100
-POST /_search {"query":{"match_all":{}},"_source":["*"]}
+# Document search: one document proves the read (agent/rules/hunting.md §10)
+GET /_search?size=1
+POST /_search {"size":1,"query":{"match_all":{}},"_source":["*"]}
 ```
 
 ### Aggregation Extraction
 
 ```json
-{"size": 0, "aggs": {"emails": {"terms": {"field": "email.keyword", "size": 10000}}}}
-{"size": 0, "aggs": {"roles": {"terms": {"field": "role.keyword", "size": 100}}}}
+{"size": 0, "aggs": {"emails": {"terms": {"field": "email.keyword", "size": 1}}}}
+{"size": 0, "aggs": {"roles": {"terms": {"field": "role.keyword", "size": 10}}}}
 ```
 
 ### Scripts

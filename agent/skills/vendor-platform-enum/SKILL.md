@@ -52,9 +52,9 @@ fingerprint markers, probe lists, chain-walk fields, the boundedness test and ra
    ID fails by construction and would always read as "bounded". Pexip's sequential IDs are the
    exception, where walking the integer range is the test.
 
-Rate: about 4 requests/s per dispatch, 1/s on 429/`Retry-After`/rate-limit headers; batch Aura
-actions in one envelope where the schema allows (`agent/references/runtime-guides/dispatch-resource-policy.md`
-Vendor SaaS row). Trying the vendor's documented default credentials (a handful of requests) is
+Rate: the per-vendor payload file's rate section sets the default and the back-off (Pexip's
+management plane is the slowest); back off further on 429, `Retry-After` or any 5xx, and batch Aura
+actions in one envelope where the schema allows. Trying the vendor's documented default credentials (a handful of requests) is
 not brute force; credential brute force is in scope unless the VDP forbids it
 (`agent/rules/hunting.md` §10).
 

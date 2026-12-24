@@ -56,7 +56,8 @@ accepted, extraction rate and feasibility, version indicators, and the attacker 
 recovered secret shown to work through the normal flow. Severity:
 `agent/references/finding-fp-and-severity-gate.md`; format:
 `agent/references/runtime-guides/web-finding-recording.md`. Slow or rate-limited blind extraction
-is still a confirmed injection: record it with the remaining extraction as the next test.
+is still a confirmed injection: record it normally with the remaining extraction in
+`details.required_followup`.
 
 ## Kill and escalate
 

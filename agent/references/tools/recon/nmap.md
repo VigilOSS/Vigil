@@ -26,9 +26,9 @@ TLS SANs in the `-sV` output surface staging and internal names; rDNS identifies
 ownership. Newly found names are intel until admitted to scope (the skill's "Adjacent hosts and ownership").
 
 ```bash
-grep -ohE 'DNS:[^ ,]+' "$DIR"/scans/nmap_initial.nmap | sed 's/DNS://' | sort -u > "$DIR/scans/nmap_san_hosts.txt"
-grep -oE 'Host: [0-9.]+ \([^)]+\)' "$DIR/scans/nmap_initial.gnmap" \
-  | sed -E 's/Host: ([0-9.]+) \(([^)]+)\)/\1\t\2/' | sort -u > "$DIR/scans/nmap_rdns.tsv"
+grep -ohE 'DNS:[^ ,]+' "$ENGAGEMENT_DIR"/scans/nmap_initial.nmap | sed 's/DNS://' | sort -u > "$ENGAGEMENT_DIR/scans/nmap_san_hosts.txt"
+grep -oE 'Host: [0-9.]+ \([^)]+\)' "$ENGAGEMENT_DIR/scans/nmap_initial.gnmap" \
+  | sed -E 's/Host: ([0-9.]+) \(([^)]+)\)/\1\t\2/' | sort -u > "$ENGAGEMENT_DIR/scans/nmap_rdns.tsv"
 ```
 
 ## XML-closure trap and the correct port-data presence gate
@@ -36,14 +36,14 @@ grep -oE 'Host: [0-9.]+ \([^)]+\)' "$DIR/scans/nmap_initial.gnmap" \
 `</nmaprun>` closure and a "Nmap scan report for" line both appear when a host hit
 `--host-timeout` with no port data captured: closure means the binary exited, not that every host
 finished. A `-iL` batch can mix finished hosts and timed-out ones, so check presence per host. Run
-both layers host-side against `$DIR/scans` before declaring a batch complete:
+both layers host-side against `$ENGAGEMENT_DIR/scans` before declaring a batch complete:
 
 ```bash
 # Layer 1: nmap's own per-host timeout line in the normal output.
-grep -H "due to host timeout" "$DIR"/scans/*.nmap
+grep -H "due to host timeout" "$ENGAGEMENT_DIR"/scans/*.nmap
 
 # Layer 2: per host in the XML, timed out or up with no <ports> element.
-for f in "$DIR"/scans/*.xml; do
+for f in "$ENGAGEMENT_DIR"/scans/*.xml; do
   xmllint --xpath '//host[@timedout="true" or (status/@state="up" and not(ports))]/address[@addrtype!="mac"]/@addr' "$f" 2>/dev/null \
     | grep -oE '"[^"]+"' | tr -d '"' | sed "s|^|GAP $f: |"
 done

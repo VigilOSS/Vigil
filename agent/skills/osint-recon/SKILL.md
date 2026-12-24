@@ -21,20 +21,21 @@ Every network lookup runs through `vigil assess kali exec --technique OSINT --in
 --probe-kind fingerprint --phase recon --timeout N -- <tool argv>`, so it lands in the audit
 history other specialists use as a coverage map. `--technique OSINT` is for passive third-party
 sources (CT logs, public APIs, registries, search engines); `--technique RECON` when the probe
-touches the target's own infrastructure (theHarvester DNS resolution, bbot active modules).
-Durable artefacts go under `/engagements/$ENGAGEMENT_KEY/scans/` (the host sees `$DIR/scans/`);
-`/tmp` in the container is lost on recreate. Tools in the image: searchsploit, theHarvester,
-h8mail, bbot, subfinder, whois, dig, gau, curl, jq; waymore when installed. For passive subdomains
+touches the target's own infrastructure (DNS resolution of discovered names, bbot active modules).
+Durable artefacts go under `/engagements/$ENGAGEMENT_KEY/scans/` (the host sees `$ENGAGEMENT_DIR/scans/`);
+`/tmp` in the container is lost on recreate. The runtime image ships bbot, subfinder, gau, whois,
+dig, curl and jq for this work; check anything else with `which <tool>` through `kali exec` before
+planning around it. For passive subdomains
 use `subfinder -all` plus bbot passive (`agent/skills/subdomain-enumeration/SKILL.md`): amass's
 graph database OOM-kills (RC137) under the shared cgroup. API-keyed sources (HIBP, SecurityTrails,
-Hunter, NVD, GitHub) need their keys in the runtime environment; a missing key is a coverage gap
-to report.
+Hunter, NVD, GitHub) are queried with curl and need their keys in the runtime environment; a
+missing key is a coverage gap to report.
 
 ## 1. CVE and exploit lookup
 
 For **every** component and version in `vigil assess intel list tech-component` (mandatory, not
-"if time allows": a CVE this pass misses surfaces only by chance later): searchsploit (`-j`), NVD,
-the GitHub Advisory Database and a public PoC search.
+"if time allows": a CVE this pass misses surfaces only by chance later): NVD, the GitHub Advisory
+Database and a public PoC search (Exploit-DB, GitHub), each over curl.
 
 **Per-product nuclei CVE pass** for products with public `http/cves/` coverage (ShinyProxy,
 R-Shiny, Jenkins, Confluence, GitLab, Grafana, Argo CD, Sentry, MinIO, Splunk Web, Spring Boot
@@ -57,12 +58,13 @@ rule in `agent/rules/hunting.md`). The operator dispatches `vulnerability-analys
 
 ## 2. Breach, infrastructure, social
 
-- **Breach and credentials:** theHarvester for emails, h8mail and HIBP (breaches, pastes) for
-  discovered addresses. A breached credential becomes a finding only with target-specific proof.
-- **Infrastructure history:** WHOIS, CT (crt.sh), DNS records per type, historical URLs (gau,
-  waymore), SecurityTrails subdomain and DNS history.
-- **Social and organisational:** theHarvester search-engine modules, GitHub user and org
-  search, Hunter email patterns, bbot email-enum.
+- **Breach and credentials:** bbot email modules and Hunter for addresses, then the HIBP API
+  (breaches, pastes) for each discovered address. A breached credential becomes a finding only
+  with target-specific proof.
+- **Infrastructure history:** WHOIS, CT (crt.sh), DNS records per type, historical URLs (gau),
+  SecurityTrails subdomain and DNS history.
+- **Social and organisational:** GitHub user and org search, Hunter email patterns, bbot
+  email-enum.
 
 ## 3. Org-name Pattern Enumeration
 
@@ -101,18 +103,13 @@ Per-vendor probe pipelines: `agent/references/payloads/version-fingerprint-probe
 sources disagree or are thin, say so and record the CVE as lower-confidence pending live
 validation.
 
-## Output Contract
+## Where the Output Goes
 
-The skill produces these sections in the osint-analyst's return payload. Backend writes are the
-durable record; this contract names what each markdown section holds.
-
-| Section | Holds |
-|---|---|
-| `#### Summary` | Components researched, CVE matches, breach hits, GitHub orgs enumerated, triangulation outcomes. |
-| `#### Findings` | Results already proved against the live target (a breached credential that logs in, a reproduced CVE PoC), each also recorded via `vigil assess finding record`. Version-only CVE matches stay in Intelligence. |
-| `#### Intelligence` | The bulk of the output, each row recorded by type (below). |
-| `#### Surface Candidates` | Historical URLs and hidden endpoints worth active probing, fed in with `vigil assess ingest endpoints`. |
-| `#### Coverage Gaps` | Missing API keys, rate-limited queries, failed modules, triangulation that could not pin a patch level. |
+The intel rows, ingested endpoints and handoff below are the durable record; the return is the
+reasoning the osint-analyst Output Contract asks for, citing those rows rather than restating them.
+A finding needs proof against the live target (a breached credential that logs in, a reproduced
+CVE PoC); version-only CVE matches stay intel. Missing API keys, rate-limited queries, failed
+modules and triangulation that could not pin a patch level go in the handoff `coverage_gaps`.
 
 ## Output Integration
 

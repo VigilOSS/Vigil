@@ -117,11 +117,11 @@ Use `--steps-file` for a bounded typed interaction sequence and
 `--storage-state` with `--identity` for approved authenticated flows. Check
 `vigil assess kali browser --help` for the step and capture controls.
 
-For a headed browser, ask the operator to start or confirm mitmproxy, then
-follow the engagement boundary in `agent/shared-constraints.md` §1. Do not
-continue through CAPTCHA, proof-of-human, policy-acceptance, or device-binding
-prompts unless the operator confirms that the engagement authorization covers
-it.
+A headed browser needs the operator's mitmproxy running (`vigil mitmproxy status`;
+when it is not, name that in the handoff), and follows the engagement boundary in
+`agent/shared-constraints.md` §1. Do not continue through CAPTCHA, proof-of-human,
+policy-acceptance, or device-binding prompts unless the dispatch or the engagement
+authorization covers them; otherwise return a blocked handoff naming the prompt.
 
 ### 5. Reduce to structured evidence
 
@@ -151,8 +151,8 @@ Return bounded facts, not a transcript dump:
 - Edge or bot-management block: surface an operator decision with the exact
   baseline/browser delta; a headed-stealth login (`agent/skills/browser-automation/SKILL.md`)
   runs only once the operator authorizes it, never as an improvised bypass.
-- Headed-only success: record the coverage gap and ask the operator whether
-  headed-browser collection is authorized for the engagement.
+- Headed-only success: record the coverage gap and put the question of whether
+  headed-browser collection is authorized in the handoff `open_questions`.
 
 ## Stop Conditions
 

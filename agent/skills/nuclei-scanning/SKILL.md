@@ -33,17 +33,29 @@ ingests URLs; subdomain enumeration or wildcard expansion adds live hosts.
 and drops hosts pulled in from passive sources, which would otherwise break the authorization
 envelope even if the finding were accurate.
 
-**Standard invocation** (reactive and gap audit use the same template set and severity, so
-coverage is comparable):
+**Standard invocation**: two passes over the same list (reactive and gap audit both run both, so
+coverage is comparable). `-severity` selects which templates run, and nearly every
+`http/technologies/` and `http/exposed-panels/` template is `info`, so the fingerprint pass carries
+no severity filter; a filtered pass over those directories runs almost none of them.
 
 ```bash
+# Vulnerability pass
 vigil assess kali nuclei \
   -l /engagements/$ENGAGEMENT_KEY/scans/nuclei_reactive_$RID.txt \
-  -t http/cves/,http/misconfiguration/,http/exposures/,http/default-logins/,http/technologies/,http/exposed-panels/ \
+  -t http/cves/,http/misconfiguration/,http/exposures/,http/default-logins/ \
   -severity medium,high,critical -as -stream -jsonl \
   -rate-limit 150 -c 25 -bs 25 --extra-args="-stats -si 30" \
   -o /engagements/$ENGAGEMENT_KEY/scans/nuclei_reactive_$RID.jsonl \
   --technique CVE-VALIDATION --intent "reactive nuclei sweep on URL delta" \
+  --probe-kind fingerprint --phase recon --timeout 600
+
+# Fingerprint pass: every technology and panel template, any severity
+vigil assess kali nuclei \
+  -l /engagements/$ENGAGEMENT_KEY/scans/nuclei_reactive_$RID.txt \
+  -t http/technologies/,http/exposed-panels/ -stream -jsonl \
+  -rate-limit 150 -c 25 -bs 25 --extra-args="-stats -si 30" \
+  -o /engagements/$ENGAGEMENT_KEY/scans/nuclei_reactive_fingerprint_$RID.jsonl \
+  --technique DISCOVERY --intent "reactive nuclei fingerprint pass on URL delta" \
   --probe-kind fingerprint --phase recon --timeout 600
 ```
 
@@ -79,7 +91,8 @@ positives (SSRF probes on patched endpoints, version-string collisions).
   verb; record with `vigil assess finding record <your-role> <finding.json> --agent-id <your-agent_id>`
   only if the re-test reproduces.
 - Medium: `vigil assess intel record note` with template id and URL; these usually seed Phase 4.
-- Tech fingerprints: `vigil assess intel record tech-component`; CVE matches `intel record cve`.
+- Fingerprint-pass hits: technologies → `vigil assess intel record tech-component`, exposed
+  panels → `intel record note` with template id and URL; CVE matches `intel record cve`.
 - **`http/takeovers/` hits are a signature, not a verdict.** Claimability depends on the
   provider's re-binding controls (CloudFront cert gate, Azure reserved labels, owned parent zones,
   S3 region pinning / taken global names). Route every hit through
@@ -92,7 +105,7 @@ positives (SSRF probes on patched endpoints, version-string collisions).
 An audit, not a second broad sweep: compute in-scope live URLs minus every prior reactive/gap
 input list. Empty gap → log the coverage summary (`vigil assess log recon-specialist …`) and
 advance; the logged absence of a run is coverage evidence for the report. Non-empty → run the
-standard invocation on the gap list only (`--phase consume-test`). Gaps usually come from late
+standard invocation's two passes on the gap list only (`--phase consume-test`). Gaps usually come from late
 ingestion, such as an endpoint a VA discovered mid-Phase-4. Triage as above.
 
 ## Phase-4 substrate sweep scoping
@@ -103,7 +116,9 @@ Scope every dimension:
 - **Severity** `high,critical` (the reactive and gap passes keep medium because their scope is
   already small).
 - **Directories, not tags.** One curated tag selection resolved to 1,515 templates × 155 hosts ≈
-  561k requests. Use cheap discovery directories (the standard set plus `http/takeovers/`).
+  561k requests. Use cheap discovery directories (`http/takeovers/`, `http/default-logins/`).
+  Technology and panel fingerprints come from the reactive fingerprint pass: at `high,critical`
+  those directories select almost nothing.
 - **Bound the host dimension.** `-as` and dedup never cap host count. Above ~25-50 live hosts,
   sweep a subset of dedicated/origin/non-CDN hosts (asnmap→cero origin IPs; Cloud-fronted vs
   Origin rows in `agent/references/recon/rate-calibration.md`), sized as templates × hosts ≈

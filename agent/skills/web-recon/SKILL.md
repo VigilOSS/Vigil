@@ -19,11 +19,11 @@ Exact invocations: `agent/references/recon/web-recon-commands.md` (load when you
 ## Ordering
 
 Default per live host on unknown internet-facing HTTP targets:
-`wafw00f → nmap → httpx → whatweb → nuclei → ffuf → (nikto, aem-hacker IF triggered)`.
+`wafw00f → nmap → httpx → whatweb → nuclei → ffuf → (nikto, AEM checks IF triggered)`.
 
 Declare an alternate ordering when the target shape warrants it, and record it with a one-line
-rationale under `#### Coverage Gaps` (or `#### Tool Sequencing`); an undeclared skip is a
-dispatch failure, a declared one is auditable:
+rationale in the handoff `coverage_gaps`; an undeclared skip is a dispatch failure, a declared
+one is auditable:
 
 - **IP-only scope** — start with nmap; the open ports decide whether HTTP fingerprinting applies.
 - **Non-standard ports** — httpx against the explicit port URLs before nmap.
@@ -53,9 +53,10 @@ rule). Only an observed blackhole's blocked-hosts file goes to
 `cluster_key=deferred:egress-blocked`). The appendix's manual sample is a fallback when the
 verdict is missing.
 
-**Step 1 — nmap.** `-T3` on shared infrastructure or an unknown WAF tier; the cautious profile
-above on CDN/WAF-fronted or regulated targets (`agent/skills/port-scanning/SKILL.md` owns
-profiles and the per-host port-data assertion). A cautious follow-up pass routinely captures
+**Step 1 — nmap.** `-T3` on shared infrastructure or an unknown WAF tier; the CDN, WAF or
+regulated row of `agent/references/recon/rate-calibration.md` on those targets
+(`agent/skills/port-scanning/SKILL.md` owns profile selection and the per-host port-data
+assertion). A cautious follow-up pass routinely captures
 what `-T4` trips over: TLS SAN expansion (staging/internal names), rDNS vendor ownership,
 per-host WAF tier, edge-auth identifiers (e.g. CDN-issued access JWTs), dense API clusters. The
 depth comes from the rate, not extra scripts. Feed nmap SAN hosts back into enumeration/httpx.
@@ -71,10 +72,10 @@ baseline and browser command-run ids (or the gap) and the delta.
 **Step 3 — whatweb** `-a 3` cross-validates httpx; it catches legacy ColdFusion, classic ASP and
 niche WebSphere banners httpx misses. The union feeds the nikto triggers.
 
-**Step 4 — nuclei, mandatory.** Run `agent/skills/nuclei-scanning/SKILL.md` "Reactive Sweep
-Mode" on the URL delta (live hosts, SAN expansions, vhost hits) with
-`-t http/cves/,http/exposures/,http/misconfiguration/,http/default-logins/,http/exposed-panels/,http/technologies/`,
-so hits become candidates before Phase 4 dispatches.
+**Step 4 — nuclei, mandatory.** Run both passes of `agent/skills/nuclei-scanning/SKILL.md`
+"Reactive Sweep Mode" (vulnerability templates at medium and above; technology and panel
+fingerprints at any severity) on the URL delta (live hosts, SAN expansions, vhost hits), so hits
+become candidates before Phase 4 dispatches.
 
 **Step 5 — directory fuzz, mandatory L1.** `raft-small-directories.txt` plus stack extensions
 (PHP `.phps,.phtml,.inc`; ASP `.aspx,.config,.asmx`; Java `.jsp,.do,.action`; generic
@@ -88,9 +89,10 @@ covers the common surface and blind nikto adds false positives.
 
 **Step 7 — product-specific probes.** On a CMS fingerprint run the quick CMS checks (WordPress
 login and `wp-json/wp/v2/users`, Joomla `/administrator/`, Drupal `CHANGELOG.txt`). On Adobe
-Experience Manager (`/crx/`, `/content/dam/`, `/libs/granite/`) run `aem-hacker` inventory/read-only
-checks through `vigil assess kali exec`; destructive or exploit modules need a VA/exploit-developer
-dispatch and explicit authorization.
+Experience Manager (`/crx/`, `/content/dam/`, `/libs/granite/`) run nuclei's AEM templates
+(`kali nuclei -tags aem`) and read-only curl checks of the AEM console and servlet paths through
+`vigil assess kali exec`; anything that writes or executes needs a VA/exploit-developer dispatch
+and explicit authorization.
 
 **Step 8 — TLS.** Pull SAN/CN/issuer/validity and supported protocol versions per host; SANs are adjacent surface.
 **TLS / SAN / vhost cross-host:** when SANs span tenants, a CDN/edge fingerprint appears, or rDNS
@@ -134,17 +136,11 @@ with `provenance.waf` and the `command_run_id` of a successful run whose target 
 hosts, rDNS vendor identification, JS handed to source-analyzer, surface candidates, and a
 coverage gap for every mandatory step that did not complete.
 
-## Output Contract
+## Where the Output Goes
 
-Backend writes (`finding record`, `intel record`, `record-surface`, `vigil assess agent handoff`)
-are the durable record; these sections make the return payload parseable downstream.
-
-| Section | Holds |
-|---|---|
-| `#### Summary` | What was scanned, WAF tier, live-host count, vendor-SaaS hits, egress block %. |
-| `#### Live Hosts` | Live in-scope hosts with status, title, server banner, tech-detect. |
-| `#### Findings` | Findings the recon pass already proved, each also recorded via `vigil assess finding record`. |
-| `#### Surface Candidates` | Routes/hosts evidenced by a real response, ready for `vigil assess record-surface`. |
-| `#### Intelligence` | Stack, TLS/SAN, rDNS vendor, versions, vendor-template CSP/CORS placeholders, build constants — each via `vigil assess intel record <type>`. |
-| `#### Coverage Gaps` | Every mandatory step not completed, conditional steps fired and why, declared skips, untriggered shared-frontend sub-procedures. |
-| `#### Recommended Phase 4 Ordering` | Risk-ranked surface clusters with the recommended specialist + skill. |
+The backend writes (`finding record`, `intel record`, `record-surface`, `vigil assess agent
+handoff`) are the durable record; the return is the reasoning the recon-specialist Output Contract
+asks for, citing those rows rather than restating them. The handoff `coverage_gaps` carries every
+mandatory step that did not complete (with why), conditional steps fired, declared skips and
+untriggered shared-frontend sub-procedures; `next_steps` carries the risk-ranked surface clusters
+with the recommended specialist and skill.

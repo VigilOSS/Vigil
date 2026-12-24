@@ -34,7 +34,7 @@ vigil assess finding report --mode draft --json     # interim draft before readi
 vigil assess chain list --json                      # chains: narrative, stated severity, step verification
 vigil assess fetch credentials                      # credentials captured during exploitation
 vigil assess fetch access-records                   # footholds confirmed by credential validation
-vigil assess fetch surfaces
+vigil assess fetch surfaces --paginate                 # every surface; without it, one bounded page
 vigil assess fetch summary
 ```
 
@@ -126,7 +126,7 @@ better than one padded to four.
 | Impact | 1-2 sentences |
 | Remediation | 1-2 sentences |
 
-A finding that needs more space is probably two findings. The executive summary is one page maximum.
+The executive summary is one page maximum.
 These ceilings govern `report.md` only; a submission follows `agent/references/submission-format.md`
 "Section budgets".
 
