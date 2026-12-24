@@ -286,3 +286,50 @@ def test_concurrency_allowed_with_override():
 def test_concurrency_cap():
     with pytest.raises(AssessError):
         ks._resolve_concurrency(SimpleNamespace(concurrency=99, allow_concurrent=True))
+
+
+# --------------------------------------------------------------------------- #
+# 9. each arm is named by the tool its command runs, and WAF arms cluster apart
+# --------------------------------------------------------------------------- #
+
+
+def test_sweep_names_each_arm_by_the_tool_its_command_runs(monkeypatch):
+    """A `bash -c "curl …"` template runs curl: the arm must be audited and
+    classified as curl, so a dead arm reads as a transport failure, not as a
+    reachable response from `bash`."""
+    calls = []
+
+    def recorder(cmd, *, tool_name, intent, **kwargs):
+        calls.append(tool_name)
+        return _mk_result(
+            run_id=len(calls),
+            stdout="000",
+            stderr="curl: (7) Failed to connect to t port 80: Connection refused",
+            rc=7,
+            tool_name="",
+        )
+
+    monkeypatch.setattr(ks, "kali_exec", recorder)
+
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        ks.run(_sweep_args(
+            values="1,2",
+            as_json=True,
+            command=["bash", "-c", "curl -sS -w '%{http_code}' http://t/item/{}"],
+        ))
+
+    assert calls == ["curl", "curl"]
+    payload = json.loads(out.getvalue())
+    assert [c["reachability_class"] for c in payload["clusters"]] == ["connection-refused"]
+
+
+def test_clustering_puts_waf_challenged_arms_in_their_own_class():
+    challenged = _mk_result(run_id=1, stdout="403 <title>Just a moment...</title>", rc=0)
+    challenged.waf_challenge = True
+    challenged.waf_challenge_detail = "cloudflare WAF/bot-challenge signature: 'just a moment'"
+    answered = _mk_result(run_id=2, stdout="200 ok", rc=0)
+
+    classes = {c["reachability_class"] for c in ks.cluster_results([("1", challenged), ("2", answered)])}
+
+    assert classes == {"waf-challenge", "reachable"}

@@ -773,8 +773,8 @@ def _warn_unattributed_navigations(
     ``discovered_hosts``) navigates it with NO attribution — the precise
     deconfliction failure the header exists to prevent, and silently, because
     ``kali_output`` reports ``browser`` as self-attributing so no injection
-    warning fires either. Warn, never refuse: naming the host and both remedies
-    keeps the operator in control of a call only they can make.
+    warning fires either. Warn, never refuse: naming the host and the operator's
+    remedy keeps the operator in control of a call only they can make.
     """
     if attribution_scope == "all" or not required_headers or not hosts:
         return
@@ -788,9 +788,10 @@ def _warn_unattributed_navigations(
     print(
         f"browser: {', '.join(missing)} will be navigated WITHOUT the mandated "
         f"header(s) {', '.join(sorted(required_headers))} — scope.json `hosts` does "
-        "not declare them (a discovered_hosts entry does not count). Declare the "
-        "host in scope.json, or pass --attribution-scope all, before treating "
-        "this run as deconflicted traffic.",
+        "not declare them (a discovered_hosts entry does not count). Authorization "
+        "roots are the operator's declaration: if the host is in scope, ask the "
+        "operator to declare it in scope.json `hosts` before treating this run as "
+        "deconflicted traffic.",
         file=sys.stderr,
     )
 
@@ -842,8 +843,8 @@ def run(args) -> None:
             raise AssessError(
                 f"browser cannot resolve the scope boundary that mandated header(s) {names} apply "
                 "to: scope.json declares no usable `hosts` entry, so in-scope traffic would be "
-                "sent unattributed. Declare the in-scope hosts, or pass --attribution-scope all "
-                "to attribute every origin the page touches."
+                "sent unattributed. The in-scope hosts are the operator's declaration: report "
+                "this to the operator so they declare them in scope.json `hosts`, then re-run."
             )
 
     operator_headers = _parse_header_args(getattr(args, "extra_headers", []) or [])

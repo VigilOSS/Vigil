@@ -423,6 +423,63 @@ def test_generic_shape_hard_block_status_flags_without_edge():
 # --------------------------------------------------------------------------- #
 
 
+def test_cloudflare_js_detection_script_reference_is_not_a_challenge():
+    """Cloudflare injects its bot-detection script (``/cdn-cgi/challenge-platform/
+    scripts/jsd/...``) into ordinary pages it fronts. A reference to it says
+    Cloudflare is in front, not that this response is a challenge."""
+    body = _REAL_APP_BODY.replace(
+        "</body>",
+        '<script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script></body>',
+    )
+    is_waf, reason = ko.detect_waf_challenge(body, "", None)
+    assert is_waf is False, reason
+
+
+def test_challenge_platform_corroborates_a_challenge_shape_as_an_edge_marker():
+    """The same path still counts as an edge fingerprint: on a JS-only shell that
+    bounces the client it corroborates a challenge through the shape pass."""
+    body = (
+        "<html><head><script src=\"/cdn-cgi/challenge-platform/h/g/orchestrate/x\">"
+        "</script><script>setTimeout(function(){location.reload();},3000);</script>"
+        "</head><body></body></html>"
+    )
+    is_waf, reason = ko.detect_waf_challenge(body, "", None)
+    assert is_waf is True
+    assert "edge='challenge-platform'" in reason
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        ["curl", "-sS", "-X", "POST", "-H", "X-Probe: 1", "https://api.example.com/v1"],
+        ["httpx", "-u", "https://api.example.com", "-json"],
+        ["wget", "-qO-", "https://api.example.com/"],
+        ["bash", "-lc", "curl -sS https://api.example.com/ | head -c 4000"],
+    ],
+)
+def test_one_target_response_runs_describe_one_response(cmd):
+    assert ko.output_describes_one_response(cmd[0], cmd) is True
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        ["httpx", "-l", "scans/live.txt", "-title"],
+        ["httpx", "-u", "https://a.example.com,https://b.example.com"],
+        ["httpx", "-u", "https://a.example.com", "-u", "https://b.example.com"],
+        ["katana", "-u", "https://app.example.com", "-d", "3"],
+        ["ffuf", "-u", "https://app.example.com/FUZZ", "-w", "words.txt"],
+        ["nuclei", "-u", "https://app.example.com", "-t", "http/"],
+        ["curl", "-sS", "https://a.example.com/", "https://b.example.com/"],
+        ["curl", "-sS", "https://a.example.com/", "--next", "-sS", "https://a.example.com/x"],
+        ["wget", "-r", "https://app.example.com/"],
+        ["bash", "-c", "for h in a b; do curl -sS https://$h.example.com/; done"],
+    ],
+)
+def test_multi_response_runs_do_not_describe_one_response(cmd):
+    assert ko.output_describes_one_response(cmd[0], cmd) is False
+
+
 def test_legit_spa_with_cdn_comment_is_not_flagged():
     """A body-substring CDN mention (``cloudflare`` in a build comment) on a
     normal SPA that ships a bundle <script>, with no client redirect and no block
@@ -913,3 +970,169 @@ def test_kali_exec_shell_without_http_client_is_not_inspected(monkeypatch, fake_
     )
     assert result.waf_challenge is False
     assert result.status == "completed"
+
+
+# --------------------------------------------------------------------------- #
+# 7. A WAF verdict needs one challenged exchange; a blocked probe earns no
+#    coverage; a failed process keeps its exit code; the JSON carries the detail.
+# --------------------------------------------------------------------------- #
+
+
+def _run_probe(
+    monkeypatch, kali, body: str, *, cmd, eng_dir, tool_name=None,
+    technique="RECON", probe_kind="baseline", returncode=0,
+):
+    def fake_popen(argv, **kwargs):
+        kwargs["stdout"].write(body.encode("utf-8"))
+        return _Proc(returncode)
+
+    monkeypatch.setattr(kali.subprocess, "Popen", fake_popen)
+    return kali.kali_exec(
+        cmd,
+        technique=technique,
+        intent="probe",
+        probe_kind=probe_kind,
+        phase="consume-test",
+        timeout=30,
+        engagement_dir=eng_dir,
+        tool_name=tool_name,
+    )
+
+
+def test_multi_host_output_with_a_bare_script_reference_is_not_withheld(
+    monkeypatch, fake_engagement, capsys
+):
+    kali, client = _setup(monkeypatch, fake_engagement)
+    crawl = "\n".join([
+        "https://app.example.com/",
+        "https://app.example.com/login",
+        "https://app.example.com/cdn-cgi/challenge-platform/scripts/jsd/main.js",
+        "https://docs.example.com/guide",
+    ])
+    result = _run_probe(
+        monkeypatch, kali, crawl,
+        cmd=["katana", "-list", "scans/live.txt", "-d", "2"], eng_dir=fake_engagement,
+    )
+    assert result.status == "completed"
+    assert result.waf_challenge is False
+    assert result.waf_challenge_detail == ""
+    assert client.decisions == []
+    assert "WAF" not in capsys.readouterr().err
+
+
+def test_multi_host_output_with_one_challenged_exchange_is_noted_not_relabelled(
+    monkeypatch, fake_engagement, capsys
+):
+    """One host of many answering with a challenge cannot relabel the whole run:
+    the other hosts' answers are real. The signature is still reported, on
+    stderr and in the result, so it is not lost."""
+    kali, client = _setup(monkeypatch, fake_engagement)
+    listing = "\n".join([
+        "https://app.example.com [200] [Acme Dashboard]",
+        "https://shop.example.com [403] [Just a moment...]",
+        "https://docs.example.com [200] [Acme Docs]",
+    ])
+    result = _run_probe(
+        monkeypatch, kali, listing,
+        cmd=["httpx", "-l", "scans/live.txt", "-title", "-status-code"],
+        eng_dir=fake_engagement,
+    )
+    assert result.status == "completed"
+    assert result.waf_challenge is False
+    assert "just a moment" in result.waf_challenge_detail.lower()
+    assert client.decisions == []
+    err = capsys.readouterr().err
+    assert "just a moment" in err.lower()
+    assert "alone" in err
+
+
+def test_waf_blocked_probe_is_recorded_blocked_with_no_coverage_credit(
+    monkeypatch, fake_engagement, capsys
+):
+    kali, client = _setup(monkeypatch, fake_engagement)
+    result = _run_probe(
+        monkeypatch, kali, _CLOUDFLARE_BODY,
+        cmd=["curl", "-sS", "https://api.example.com/search?q=1'"],
+        technique="SQLI", probe_kind="payload", eng_dir=fake_engagement,
+    )
+    assert result.status == "waf_challenge"
+    probe_rows = [payload for endpoint, payload in client.posts if endpoint == "probe-runs"]
+    assert len(probe_rows) == 1
+    assert probe_rows[0]["result_status"] == "blocked"
+    assert "no coverage credited" in capsys.readouterr().err
+
+
+def test_clean_probe_still_credits_coverage(monkeypatch, fake_engagement):
+    kali, client = _setup(monkeypatch, fake_engagement)
+    _run_probe(
+        monkeypatch, kali, _REAL_APP_BODY,
+        cmd=["curl", "-sS", "https://api.example.com/search?q=1'"],
+        technique="SQLI", probe_kind="payload", eng_dir=fake_engagement,
+    )
+    probe_rows = [payload for endpoint, payload in client.posts if endpoint == "probe-runs"]
+    assert [row["result_status"] for row in probe_rows] == ["tested"]
+
+
+def test_failed_process_with_a_waf_signature_keeps_its_failure_exit(
+    monkeypatch, fake_engagement
+):
+    kali, client = _setup(monkeypatch, fake_engagement)
+    result = _run_probe(
+        monkeypatch, kali, _CLOUDFLARE_BODY,
+        cmd=["curl", "-sS", "--fail-with-body", "https://api.example.com/"],
+        returncode=22, eng_dir=fake_engagement,
+    )
+    assert result.status == "failed"
+    assert result.waf_challenge is True
+    assert ko.kali_exit_code(result.status) == 3
+    assert client.patches[-1][1]["status"] == "failed"
+    assert len(client.decisions) == 1
+
+
+@pytest.mark.parametrize("technique", ["AUTH", "SQLI"])
+def test_emitted_probe_row_for_a_waf_block_is_blocked(technique, capsys):
+    kali = _import("assess.lib.kali")
+    posted: list = []
+    client = SimpleNamespace(post=lambda endpoint, payload: posted.append(payload))
+    kali._emit_probe_run(
+        client,
+        engagement_type="web",
+        technique=technique,
+        probe_kind="payload",
+        auth_context="anonymous",
+        tool_name="curl",
+        agent_name="va",
+        return_code=0,
+        timed_out=False,
+        cmd=["curl", "-i", "https://api.example.com/v1/objects/7"],
+        evidence_ref="scans/r.txt",
+        stdout_preview="HTTP/1.1 403 Forbidden\r\n\r\n" + _CLOUDFLARE_BODY,
+        waf_challenge=True,
+    )
+    assert [row["result_status"] for row in posted] == ["blocked"]
+    assert "no coverage credited" in capsys.readouterr().err
+
+
+def test_result_json_carries_waf_and_transport_detail(capsys):
+    kali = _import("assess.lib.kali")
+    result = ko.KaliResult(
+        run_id=3,
+        status="waf_challenge",
+        return_code=0,
+        stdout_path="o",
+        stderr_path="e",
+        duration_ms=1,
+        peak_rss_bytes=None,
+        stdout_preview="",
+        stderr_preview="",
+        timed_out=False,
+        partial_results=False,
+        waf_challenge=True,
+        waf_challenge_detail="cloudflare WAF/bot-challenge signature: 'cf-chl'",
+    )
+    kali.emit_result(result)
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["waf_challenge"] is True
+    assert payload["waf_challenge_detail"] == result.waf_challenge_detail
+    assert payload["transport_error"] is False
+    assert payload["transport_error_detail"] == ""

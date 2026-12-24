@@ -32,7 +32,7 @@ from .client import (
     AssessmentClient,
     require_command_run_finalize_response,
 )
-from .phases import AUDIT_PHASE_TAGS, code_audit_tag
+from .phases import AUDIT_PHASE_TAGS, CODE_PHASES, code_audit_tag
 from .scope import execution_policy_notes
 from .config import Config
 from .list_output import RemovedOptionAction
@@ -51,6 +51,31 @@ from .kali_output import (
 # is the one that gives the operator a clear error before a malformed row is
 # written.
 ALLOWED_PHASES: tuple[str, ...] = AUDIT_PHASE_TAGS
+
+# Appended to a `--phase` refusal so the caller learns the track spellings are
+# accepted too, without a second copy of the mapping.
+PHASE_INPUT_HINT = (
+    f"A code track phase ({', '.join(CODE_PHASES)}) is also accepted and "
+    "recorded as its code-* audit tag."
+)
+
+
+def audit_phase_tag(value: str) -> str:
+    """Normalise a ``--phase`` value to the audit tag a command run records.
+
+    A code track phase (``hunt``, the spelling ``agent start`` stores in a code
+    lane's packet) becomes its audit tag (``code-hunt``) and an input alias
+    (``consume``) its roster value, through ``phases.code_audit_tag``, the one
+    mapping. A changed value is echoed on stderr so the caller sees what the
+    row records. Anything else comes back trimmed and lower-cased for the enum
+    check to accept or refuse; this is the argparse ``type`` of every kali
+    ``--phase`` flag and the first step of ``kali_exec``'s own validation.
+    """
+    raw = str(value or "").strip()
+    tag = code_audit_tag(raw)
+    if tag in ALLOWED_PHASES and tag != raw.lower():
+        print(f"kali: --phase {raw} recorded as {tag} (audit tag)", file=sys.stderr)
+    return tag
 
 
 _INTENT_MAX_LEN = 400
@@ -71,22 +96,15 @@ def _enum_reject_message(
     values are upper-cased before ``difflib.get_close_matches`` so a lowercase
     ``--probe-kind`` typo or an upper-cased ``--technique`` both surface a
     suggestion, while the echoed suggestion and allowed list keep each enum's
-    own canonical casing. A ``--phase`` value that is a code track phase leads
-    with its audit tag (``code_audit_tag``) instead of an edit-distance match.
+    own canonical casing.
     """
     from .schema_validation import suggest_close_match
 
     bad_upper = (bad_value or "").upper()
     canonical_by_upper = {value.upper(): value for value in allowed}
     raw_suggestion = suggest_close_match(bad_upper, list(canonical_by_upper.keys()))
-    audit_tag = code_audit_tag(bad_value) if flag == "--phase" else ""
     upper_matches: list[str]
-    if audit_tag in allowed and audit_tag != bad_value:
-        # A code track phase (``verify-variant``) is tagged by its audit tag
-        # (``code-verify``); that mapping is exact, so it outranks a near
-        # spelling of a web phase (``verify``) that would mis-tag the run.
-        upper_matches = [audit_tag.upper()]
-    elif raw_suggestion:
+    if raw_suggestion:
         upper_matches = [token.strip() for token in raw_suggestion.split(",")]
     else:
         # Difflib's 0.55 edit-distance cutoff misses the "spelled-out
@@ -601,7 +619,9 @@ def _validate_inputs(
     if not phase:
         raise AssessError("--phase is required (no env-var fallback)")
     if phase not in ALLOWED_PHASES:
-        raise AssessError(_enum_reject_message("--phase", phase, ALLOWED_PHASES))
+        raise AssessError(
+            _enum_reject_message("--phase", phase, ALLOWED_PHASES, hint=PHASE_INPUT_HINT)
+        )
     if timeout is None or timeout <= 0:
         raise AssessError("--timeout (seconds) is required and must be > 0")
     if not agent_name:

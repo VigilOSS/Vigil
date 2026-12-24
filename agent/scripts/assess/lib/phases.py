@@ -156,8 +156,8 @@ def resolve_track_phase(phase: str) -> str:
     which is how a grant and a lane's own account of the phase it ran are
     compared. Anything else is returned as ``canonical_phase`` leaves it, so
     an unknown token stays visible to the caller that validates it. This is a
-    comparison and dispatch-grant normalisation, not an input alias: the audit
-    tag stays the spelling ``kali --phase`` and command-run rows require.
+    comparison and dispatch-grant normalisation, not an input alias: command-run
+    rows store the audit tag, which ``code_audit_tag`` maps back to.
     """
     key = canonical_phase(phase)
     if key in CODE_PHASE_AUDIT_TAGS:
@@ -171,9 +171,11 @@ def code_audit_tag(phase: str) -> str:
     ``canonical_phase`` first, then a ``CODE_PHASES`` entry maps to its
     index-aligned ``CODE_PHASE_AUDIT_TAGS`` entry (``hunt`` → ``code-hunt``,
     ``verify-variant`` → ``code-verify``). Anything else is returned as
-    ``canonical_phase`` leaves it. Catalogue lookups use it so the track
-    spelling ``agent start`` stores in a code lane's packet finds the commands
-    tagged for that phase; ``kali --phase`` still requires the audit tag itself.
+    ``canonical_phase`` leaves it. It is the one track-phase → audit-tag
+    mapping: catalogue lookups use it so the track spelling ``agent start``
+    stores in a code lane's packet finds the commands tagged for that phase,
+    and ``kali --phase`` (``kali_audit.audit_phase_tag``) uses it to accept that
+    spelling and record the audit tag.
     """
     key = canonical_phase(phase)
     if key in CODE_PHASES:

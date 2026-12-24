@@ -15,7 +15,8 @@ reports ONLY what was probed):
 
 The clustering reuses the project's EXISTING reachability taxonomy
 (``reachability`` + ``detect_transport_error``): LIVE / BLACKHOLED / TLS-reset /
-UNKNOWN, and the dns-fail vs connection-refused vs reachable split — no new
+UNKNOWN, and the dns-fail vs connection-refused vs reachable split, plus the
+WAF guard's verdict (``waf-challenge``: the answer was the WAF's) — no new
 "a filter/metadata service exists" hinting is introduced. ``filter-rejected`` is
 derived PURELY by clustering identical reachable responses (a deny-shaped status
 with an identical body marker repeated across values), never by any rule that
@@ -45,6 +46,7 @@ from assess.lib.kali import (
     kali_exec,
 )
 from assess.lib import reachability
+from assess.lib.kali_tool_naming import _derive_tool_name
 from assess.lib.kali_output import (
     KALI_EXIT_CODES,
     KaliResult,
@@ -59,12 +61,13 @@ _CONCURRENCY_CAP = 4
 _SAMPLE_VALUES = 5
 
 # Reachability buckets surfaced in the clustered table. These map onto the
-# EXISTING reachability/transport vocabulary — they are a presentation grouping
-# of those verdicts, not a new taxonomy.
+# EXISTING reachability/transport vocabulary and the WAF guard's flag — they are
+# a presentation grouping of those verdicts, not a new taxonomy.
 _CLASS_DNS_FAILURE = "dns-failure"
 _CLASS_CONNECTION_REFUSED = "connection-refused"
 _CLASS_TLS_RESET = "tls-reset"
 _CLASS_REACHABLE = "reachable"
+_CLASS_WAF_CHALLENGE = "waf-challenge"
 _CLASS_UNKNOWN = "unknown"
 _FILTER_REJECTED = "filter-rejected"
 
@@ -274,8 +277,12 @@ def _classify_reachability(result: KaliResult) -> str:
         is_te, detail = computed_te, computed_detail
 
     if not is_te:
-        # No transport failure → a real answer came back (LIVE, any HTTP code
-        # including 4xx walls). filter-rejected is decided later, by clustering.
+        # An answer came back. When the WAF guard labelled it, the answer is the
+        # WAF's, not the target's, so it never clusters with real responses.
+        if getattr(result, "waf_challenge", False):
+            return _CLASS_WAF_CHALLENGE
+        # Otherwise a real answer (LIVE, any HTTP code including 4xx walls).
+        # filter-rejected is decided later, by clustering.
         return _CLASS_REACHABLE
 
     haystack = f"{detail} {result.stderr_preview or ''}".lower()
@@ -522,7 +529,10 @@ def run(args) -> None:
 
     def _run_one(value: str) -> tuple[str, KaliResult]:
         cmd_i = _substitute(template, placeholder, value)
-        tool_name = cmd_i[0] if cmd_i else "command"
+        # The tool the command RUNS (`bash -c "curl …"` runs curl), derived the
+        # way kali_exec derives it, so the audit row, the transport guard and
+        # the clustering below all see the real HTTP client.
+        tool_name = _derive_tool_name(cmd_i) if cmd_i else "command"
         # The batch id + value rides in the per-row intent so a later
         # `vigil assess command-run list --intent-q "sweep <id>"` recovers the
         # whole fan-out, and each row links back to ITS value.

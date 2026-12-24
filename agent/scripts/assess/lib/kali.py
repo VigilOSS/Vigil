@@ -78,6 +78,7 @@ from .kali_audit import (
     _resolve_engagement_dir,
     _validate_inputs,
     _write_failed_audit_marker,
+    audit_phase_tag,
 )
 from .kali_cli import (
     ScopedErrorParser,
@@ -125,6 +126,7 @@ from .kali_output import (
     interpreter_script_argv,
     is_http_prober,
     output_describes_one_exchange,
+    output_describes_one_response,
     shell_script_body_gap,
     shell_script_file_argv,
 )
@@ -239,6 +241,7 @@ def _emit_probe_run(
     evidence_ref: str,
     stdout_preview: str = "",
     command_run_id: int | None = None,
+    waf_challenge: bool = False,
 ) -> None:
     """Best-effort auto-emit one probe_run from a finished Kali run.
 
@@ -255,11 +258,14 @@ def _emit_probe_run(
       * attack_family = TECHNIQUE_TO_CLASS[technique]; if None (operational
         technique like RECON/FUZZ/HEALTH) there is no vuln class to attribute,
         so SKIP — never invent a class.
-      * result_status: timed_out OR return_code not in (0, None) → "error"
-        (which is NOT in PROBE_RESULT_STATUSES_COVERING, so a failed probe never
-        counts as covered, S4); otherwise "tested". Operational/fingerprint
-        probes are already excluded, so a completed real-attack probe = the
-        class was honestly tested.
+      * result_status: timed_out → "error"; a run the WAF guard labelled
+        (``waf_challenge``) → "blocked", because a WAF/edge wall answered
+        instead of the application; any other return_code not in (0, None) →
+        "error"; otherwise "tested". Neither "error" nor "blocked" is in
+        PROBE_RESULT_STATUSES_COVERING, so a failed or blocked probe never
+        counts as covered (S4). Operational/fingerprint probes are already
+        excluded, so a completed real-attack probe = the class was honestly
+        tested.
       * observed_http_status: recovered from the run's OWN output when the probe
         surfaced headers (``curl -i``/``-D -``, ``httpx -json``), else null —
         never invented. A recovered 4xx/5xx demotes "tested" to "error" for every
@@ -288,7 +294,11 @@ def _emit_probe_run(
         attack_family = vuln_taxonomy.TECHNIQUE_TO_CLASS.get(technique)
         if attack_family is None:
             return
-        if timed_out or (return_code not in (0, None)):
+        if timed_out:
+            result_status = "error"
+        elif waf_challenge:
+            result_status = "blocked"
+        elif return_code not in (0, None):
             result_status = "error"
         else:
             result_status = "tested"
@@ -341,6 +351,13 @@ def _emit_probe_run(
             "command_run_id": command_run_id,
         }
         client.post("probe-runs", payload)
+        if result_status == "blocked":
+            print(
+                f"note: probe row for this {attack_family} run on {target_host} recorded "
+                "as `blocked`: a WAF/edge block answered instead of the application, "
+                "so no coverage credited.",
+                file=sys.stderr,
+            )
     except Exception as exc:  # noqa: BLE001 — best-effort, must never break a run
         # Stay non-fatal (a depth-ledger write must never fail a completed
         # probe) but stop being quiet about it. A 4xx means WE built a bad
@@ -2329,7 +2346,7 @@ def kali_exec(
     technique = normalize_technique(technique)
     probe_kind = normalize_probe_kind(probe_kind)
     if phase:
-        phase = phase.strip().lower()
+        phase = audit_phase_tag(phase)
     _validate_inputs(
         technique=technique,
         intent=intent,
@@ -2817,9 +2834,10 @@ def kali_exec(
                                 f"RUNTIME ERROR: {exe_name} takes no --resolve "
                                 "pin (not in the pinnable tool set), so the http=000 result "
                                 "cannot be retried with a host-resolved IP — leaving run "
-                                "flagged as a transport error (NOT a target verdict). Re-run "
-                                "via the host path / verify reachability before any negative "
-                                "disposition.",
+                                "flagged as a transport error (NOT a target verdict). Check "
+                                "reachability with `vigil assess egress-check --hosts "
+                                f"{pin_host or '<host>'}` and repeat the request with curl, "
+                                "which takes the pin, before any negative disposition.",
                                 file=sys.stderr,
                             )
                         else:
@@ -2837,9 +2855,9 @@ def kali_exec(
                         "RUNTIME ERROR: http=000/connection-failed "
                         + ("persisted after the host-resolved retry" if retried else "(not retried)")
                         + " — recording this run as a TRANSPORT "
-                        "ERROR, not a target verdict (404/patched/gated). Re-run "
-                        "via the host path / verify reachability before any negative "
-                        "disposition.",
+                        "ERROR, not a target verdict (404/patched/gated). Check "
+                        "reachability with `vigil assess egress-check --hosts "
+                        f"{pin_host or '<host>'}` before any negative disposition.",
                         file=sys.stderr,
                     )
 
@@ -2850,13 +2868,18 @@ def kali_exec(
         # marker whose SHAPE is a JS-only shell behind a CDN/edge). That body is
         # NOT a target verdict (404/patched/gated). Surfaced exactly like the
         # http=000 guard: out-of-band on the KaliResult + a loud stderr line +
-        # an agent-facing status='waf_challenge'. Runs whenever the command
-        # executes an HTTP client (directly, in a shell body or pipeline, or
-        # behind a launcher) regardless of runtime (a WAF challenge is not
+        # an agent-facing status='waf_challenge', and the auto-emitted probe row
+        # is recorded ``blocked`` so it credits no coverage. Runs whenever the
+        # command executes an HTTP client (directly, in a shell body or pipeline,
+        # or behind a launcher) regardless of runtime (a WAF challenge is not
         # Docker-Desktop-specific), but never on a transport error (no real body
         # to inspect) and never on a run that executes no HTTP client — in
         # particular NOT on the ``browser`` recovery verb, so re-rendering a
-        # flagged surface can never self-flag into a loop.
+        # flagged surface can never self-flag into a loop. The run is labelled
+        # only when its output is ONE response: a signature inside a crawl, a
+        # list run or a multi-arm request belongs to one response among several,
+        # so it is reported (stderr + ``waf_challenge_detail``) without
+        # relabelling the run or withholding the other responses.
         waf_challenge = False
         waf_challenge_detail = ""
         if http_response_clients(derived_tool_name, cmd) and not transport_error:
@@ -2872,7 +2895,7 @@ def kali_exec(
             is_waf, waf_detail = detect_waf_challenge(
                 snap.stdout_preview, snap.stderr_preview, probe_headers
             )
-            if is_waf:
+            if is_waf and output_describes_one_response(derived_tool_name, cmd):
                 waf_challenge = True
                 waf_challenge_detail = waf_detail
                 print(
@@ -2882,6 +2905,20 @@ def kali_exec(
                     "only for a JS/bot interstitial; a hard signature or edge block "
                     "requires a route, request-shape, or egress correction before "
                     "any negative disposition.",
+                    file=sys.stderr,
+                )
+            elif is_waf:
+                waf_challenge_detail = (
+                    f"not attributed to the run (its output carries several target "
+                    f"responses): {waf_detail}"
+                )
+                print(
+                    f"note: a WAF/challenge signature ({waf_detail}) appears in this "
+                    "run's output, which carries several target responses, so the run "
+                    "is not labelled waf_challenge and the other responses stand. "
+                    f"Find the affected response in {stdout_path} and re-probe that "
+                    "URL alone (one request) before reading its result as a target "
+                    "verdict.",
                     file=sys.stderr,
                 )
 
@@ -2917,12 +2954,13 @@ def kali_exec(
         # flags + loud stderr lines rather than overloading the backend status
         # enum. A WAF observation is also written separately after finalization,
         # bound to the command-run id and retained output artifact. The
-        # agent-facing status is overridden so it cannot be confused with a real
-        # terminal verdict.
+        # agent-facing status of a completed exchange is overridden so it cannot
+        # be confused with a real terminal verdict; a process that FAILED keeps
+        # ``failed`` (and its non-zero exit) and carries the WAF flag beside it.
         backend_status = terminal_status
         if transport_error and backend_status == "failed":
             terminal_status = "transport_error"
-        elif waf_challenge and backend_status in ("completed", "failed"):
+        elif waf_challenge and backend_status == "completed":
             terminal_status = "waf_challenge"
 
         if run_id is not None and not audit_failed:
@@ -2988,6 +3026,7 @@ def kali_exec(
                     evidence_ref=evidence_ref,
                     stdout_preview=stdout_preview,
                     command_run_id=int(run_id),
+                    waf_challenge=waf_challenge,
                 )
                 if waf_challenge:
                     _record_waf_observation(

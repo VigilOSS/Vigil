@@ -37,9 +37,11 @@ from assess.lib.kali import (
     _required_headers,
 )
 from assess.lib.kali_audit import (
+    PHASE_INPUT_HINT,
     _enum_reject_message,
     _extract_target_anchor,
     add_agent_id_argument,
+    audit_phase_tag,
 )
 from assess.lib.kali_jobs import (
     job_list,
@@ -85,7 +87,13 @@ def register(subparsers) -> None:
         required=True,
         choices=list(PROBE_KIND_ENUM) if PROBE_KIND_ENUM else None,
     )
-    start.add_argument("--phase", required=True, choices=list(ALLOWED_PHASES))
+    start.add_argument(
+        "--phase",
+        required=True,
+        type=audit_phase_tag,
+        choices=list(ALLOWED_PHASES),
+        help=f"Phase the job was authorized for. {PHASE_INPUT_HINT}",
+    )
     start.add_argument(
         "--target-host",
         dest="target_host",

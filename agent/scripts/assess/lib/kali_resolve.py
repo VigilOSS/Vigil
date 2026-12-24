@@ -58,8 +58,9 @@ from .kali_audit import _extract_target_anchor, _extract_target_url
 # v1.5.0 / httpx v1.9.0 / nuclei v3.7.1 all reject ``--resolve``. They STAY
 # http-probers (``is_http_prober`` / ``_HTTP_PROBER_TOOLS``), so the post-run
 # http=000 false-negative guard still arms and records a TRANSPORT ERROR (not a
-# target verdict), directing the operator to re-run via the host path — the
-# safety property holds without the broken pin, exactly as for ffuf below.
+# target verdict), directing the operator to check reachability with
+# ``vigil assess egress-check`` — the safety property holds without the broken
+# pin, exactly as for ffuf below.
 #
 # ffuf in particular (I-10): the image's ffuf (v2.x) has no ``--resolve`` flag
 # either, and rejects it the same way. It also supports the ``FUZZ`` keyword in the

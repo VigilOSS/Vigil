@@ -657,8 +657,11 @@ def test_run_refuses_mandated_attribution_with_an_unresolvable_boundary(eng_dir)
     # declares no host, so no request could be attributed. Refuse before
     # navigating rather than send unattributed in-scope traffic.
     _write_scope(eng_dir, hosts=[], required_headers={"X-HackerOne": "researcher"})
-    with pytest.raises(AssessError, match="cannot resolve the scope boundary"):
+    with pytest.raises(AssessError, match="cannot resolve the scope boundary") as exc:
         kb.run(_browser_args(engagement_dir=str(eng_dir)))
+    # The next step is the operator's declaration of the in-scope hosts.
+    assert "operator" in str(exc.value)
+    assert "scope.json `hosts`" in str(exc.value)
 
 
 def test_run_without_mandated_headers_tolerates_an_empty_scope(eng_dir, monkeypatch):
@@ -1091,7 +1094,7 @@ def test_target_not_declared_in_scope_hosts_warns_before_navigating(eng_dir, mon
     err = capsys.readouterr().err
     assert "app.example.com" in err
     assert "WITHOUT the mandated" in err
-    assert "--attribution-scope all" in err
+    assert "ask the operator to declare it in scope.json `hosts`" in err
     # It stays a warning: the run is still dispatched.
     config = json.loads(cap["cmd"][3])
     assert config["url"] == "https://app.example.com/dash"

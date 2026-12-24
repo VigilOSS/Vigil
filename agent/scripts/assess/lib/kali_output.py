@@ -59,7 +59,10 @@ class KaliResult:
     # recovery (browser for JS interstitials; route/request/egress correction for
     # hard blocks) before claiming an origin response. Stays
     # False for a genuine app body and for non-HTTP-prober tools (incl. the
-    # browser verb itself, so the recovery path never self-flags into a loop).
+    # browser verb itself, so the recovery path never self-flags into a loop),
+    # and for output that carries several target responses (a crawl, a list
+    # run): there a signature belongs to one response, so ``waf_challenge_detail``
+    # reports it as not attributed to the run while the flag stays False.
     waf_challenge: bool = False
     waf_challenge_detail: str = ""
     # The fully-resolved argv that actually ran inside the container, AFTER
@@ -120,7 +123,8 @@ REQUIRED_HEADER_STATUSES: dict[str, str] = {
 # WAF/challenge/edge block IS a complete HTTP exchange (the process exited 0),
 # but not the origin's verdict. Its evidence-specific recovery is already loud
 # on stderr and in `.status`/`.waf_challenge`; it does not abort a `&&` chain.
-# Non-zero is reserved for "no
+# A process that failed keeps `failed` even when its output matched a WAF
+# signature (`.waf_challenge` is still set). Non-zero is reserved for "no
 # complete output exists to interpret".
 #
 # 1 and 2 are deliberately unused here: `cli.main` exits 1 on an AssessError
@@ -341,6 +345,106 @@ def output_describes_one_exchange(cmd: list[str]) -> bool:
     return len(requesting) == 1 and is_http_prober(Path(requesting[0][0]).name)
 
 
+# HTTP clients that send many requests per run by design (crawl, fuzz, template
+# scan): their stdout is a mix of many target responses.
+_MULTI_RESPONSE_CLIENTS = frozenset({"katana", "ffuf", "nuclei", "nikto"})
+_HTTPX_LIST_FLAGS = frozenset({"l", "list"})
+_HTTPX_TARGET_FLAGS = frozenset({"u", "target"})
+_WGET_MULTI_FLAGS = frozenset(
+    {"-r", "--recursive", "-m", "--mirror", "-i", "--input-file", "-p", "--page-requisites"}
+)
+
+
+def _httpx_target_count(words: list[str]) -> int:
+    """How many targets one httpx argv names: a list file counts as many."""
+    count = 0
+    take_target = False
+    for token in words[1:]:
+        if take_target:
+            count += len([part for part in token.split(",") if part.strip()])
+            take_target = False
+            continue
+        if not token.startswith("-"):
+            continue
+        name, has_value, value = token.lstrip("-").partition("=")
+        if name in _HTTPX_LIST_FLAGS:
+            return 2
+        if name in _HTTPX_TARGET_FLAGS:
+            if has_value:
+                count += len([part for part in value.split(",") if part.strip()])
+            else:
+                take_target = True
+    return count
+
+
+def _curl_url_arm_count(words: list[str]) -> int:
+    """URL arms one curl argv requests; ``--next`` always means several."""
+    arms = 0
+    skip_next = False
+    for token in words[1:]:
+        if skip_next:
+            skip_next = False
+            continue
+        if token in _CURL_NEXT_FLAGS:
+            return 2
+        if token in _CURL_NON_ARM_URL_FLAGS:
+            skip_next = True
+            continue
+        if _URL_ARM_RE.match(token):
+            arms += 1
+    return arms
+
+
+def _wget_requests_several(words: list[str]) -> bool:
+    if any(token.split("=", 1)[0] in _WGET_MULTI_FLAGS for token in words[1:]):
+        return True
+    return sum(1 for token in words[1:] if _URL_ARM_RE.match(token)) > 1
+
+
+def output_describes_one_response(tool_name: str, cmd: list[str]) -> bool:
+    """True unless the run's stdout carries several target responses.
+
+    :func:`detect_waf_challenge` reads the stdout of a finished run as ONE
+    response. A crawler, fuzzer or template scanner, an httpx list or
+    multi-target run, a curl with several URL arms or ``--next``, a recursive or
+    list-driven wget, or a shell body that runs an HTTP client more than once
+    (two clients, a loop, ``xargs``) mixes many responses, so a signature in one
+    of them cannot label the whole run. Anything Vigil cannot read counts as
+    one response, which keeps the guard's lean-to-flag direction.
+    """
+    if Path(tool_name or "").name.lower() in _MULTI_RESPONSE_CLIENTS:
+        return False
+    script_index = _wrapped_shell_script_index(cmd)
+    if script_index is not None:
+        try:
+            script_words = shlex.split(cmd[script_index])
+        except ValueError:
+            script_words = []
+        if any(Path(word).name.lower() in _SHELL_REPEATING_WORDS for word in script_words):
+            return False
+    commands, ambiguous = _simple_commands(cmd)
+    if ambiguous:
+        return True
+    clients = [
+        words for words in commands if Path(words[0]).name.lower() in _WAF_INSPECTED_CLIENTS
+    ]
+    if len(clients) > 1:
+        return False
+    if not clients:
+        return True
+    words = clients[0]
+    head = Path(words[0]).name.lower()
+    if head in _MULTI_RESPONSE_CLIENTS:
+        return False
+    if head == "httpx":
+        return _httpx_target_count(words) <= 1
+    if head == "curl":
+        return _curl_url_arm_count(words) <= 1
+    if head == "wget":
+        return not _wget_requests_several(words)
+    return True
+
+
 # --------------------------------------------------------------------------- #
 # W1 — WAF / bot-challenge interstitial detection
 # --------------------------------------------------------------------------- #
@@ -390,7 +494,9 @@ _WAF_NAMED_SIGNATURES: tuple[tuple[str, str], ...] = (
     ("checking your browser", "cloudflare"),
     ("cf-mitigated", "cloudflare"),
     ("attention required! | cloudflare", "cloudflare"),
-    ("challenge-platform", "cloudflare"),
+    # ``/cdn-cgi/challenge-platform/`` is NOT here: Cloudflare injects its
+    # bot-detection script from that path into ordinary pages it fronts, so the
+    # path names the vendor, not a challenge. It is an edge marker below.
     # Other common bot-defense vendors — challenge/BLOCK-specific needles only.
     # The always-present fingerprints for these vendors (the DataDome ``datadome``
     # cookie + ``js.datadome.co`` sensor tag, the PerimeterX ``_px`` cookies +
@@ -423,13 +529,14 @@ _WAF_CORROBORATION_PHRASES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
 # sufficient — to call a JS-only shell a challenge. This tier ALSO owns the
 # always-present vendor session/edge fingerprints (Akamai ``_abck``/``ak_bmsc``/
 # ``bm_sz``, Imperva ``incap_ses``/``visid_incap``/``reese84``, DataDome
-# ``datadome``, PerimeterX ``_px``/``x-px``, Sucuri ``x-sucuri``) that were
-# previously (and inconsistently) treated as sufficient signatures: front ~every
-# response, they corroborate a challenge only when a real challenge SHAPE is
-# present, never on the name alone.
+# ``datadome``, PerimeterX ``_px``/``x-px``, Sucuri ``x-sucuri``, Cloudflare's
+# ``challenge-platform`` script path): they front ~every response, so they
+# corroborate a challenge only when a real challenge SHAPE is present, never on
+# the name alone.
 _CDN_EDGE_MARKERS: tuple[str, ...] = (
     "cf-ray",
     "cloudflare",
+    "challenge-platform",
     "akamaighost",
     "x-akamai",
     "akamai",

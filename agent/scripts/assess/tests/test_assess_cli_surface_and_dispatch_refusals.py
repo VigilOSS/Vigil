@@ -34,7 +34,7 @@ from assess.lib.parser_boundary import MAX_DEFAULT_PARSER_JOBS
 # --------------------------------------------------------------------------- #
 
 _EXPECTED_LEAF_COUNT = 201
-_EXPECTED_TREE_DIGEST = "d49aebe9132271da8ed9ac3733d3125272c12a11aede0ff4b711c1b8bd54baf9"
+_EXPECTED_TREE_DIGEST = "3afd34942a4d8ff8bba1200b800a35cc2adf5c352ef991504d787e1d66596ea9"
 
 
 def _stable(value: object) -> object:

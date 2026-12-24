@@ -90,26 +90,87 @@ def test_phase_reject_suggestion():
     assert "(allowed:" in msg
 
 
+def _parse_kali_flags(phase: str):
+    from assess.lib.kali_cli import ScopedErrorParser, add_required_kali_flags
+
+    parser = ScopedErrorParser(prog="kali probe")
+    add_required_kali_flags(parser)
+    return parser.parse_args([
+        "--technique", "RECON", "--intent", "x", "--probe-kind", "fingerprint",
+        "--phase", phase, "--timeout", "60",
+    ])
+
+
 @pytest.mark.parametrize("phase", CODE_PHASES)
-def test_a_code_track_phase_is_refused_and_pointed_at_its_audit_tag(phase):
+def test_a_code_track_phase_is_accepted_and_recorded_as_its_audit_tag(phase, capsys):
     # `agent start` stores the track spelling (`verify-variant`) in a code lane's
-    # packet; `kali --phase` still takes only the audit tag. The refusal must
-    # lead with that tag, never a near-spelled web phase (`verify`).
-    msg = _expect_validate_error(phase=phase)
-    lead = msg.split(" (allowed")[0]
-    assert f"Did you mean: {code_audit_tag(phase)}?" in lead, lead
-    assert "(allowed:" in msg
+    # packet, so `kali --phase` takes it and records the audit tag.
+    args = _parse_kali_flags(phase)
+    assert args.phase == code_audit_tag(phase)
+    assert f"recorded as {code_audit_tag(phase)}" in capsys.readouterr().err
 
 
-def test_scoped_parser_points_a_code_track_phase_at_its_audit_tag():
+def test_an_audit_tag_is_recorded_unchanged_and_silently(capsys):
+    args = _parse_kali_flags("code-hunt")
+    assert args.phase == "code-hunt"
+    assert capsys.readouterr().err == ""
+
+
+def test_kali_job_start_accepts_a_code_track_phase():
+    import argparse
+
+    from assess.commands import kali_job
+
+    root = argparse.ArgumentParser()
+    kali_job.register(root.add_subparsers(dest="verb"))
+    args = root.parse_args([
+        "job", "start", "--technique", "RECON", "--intent", "x",
+        "--probe-kind", "fingerprint", "--phase", "hunt", "--", "nmap", "t",
+    ])
+    assert args.phase == "code-hunt"
+
+
+def test_kali_exec_records_a_code_track_phase_as_its_audit_tag(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from assess.lib import kali
+
+    class _Stop(Exception):
+        pass
+
+    seen: dict = {}
+
+    def capture(**kwargs):
+        seen.update(kwargs)
+        raise _Stop
+
+    monkeypatch.setattr(kali, "_validate_inputs", capture)
+    config = SimpleNamespace(
+        base_url="http://127.0.0.1:18000",
+        engagement_dir=str(tmp_path),
+        engagement_key=tmp_path.name,
+        agent_root=str(tmp_path),
+    )
+    with pytest.raises(_Stop):
+        kali.kali_exec(
+            ["nmap", "t"], technique="RECON", intent="x", probe_kind="fingerprint",
+            phase="verify-variant", timeout=60, engagement_dir=tmp_path, config=config,
+        )
+    assert seen["phase"] == "code-verify"
+
+
+def test_an_unknown_phase_is_still_refused_with_the_valid_list():
     code, err = _run_cli([
         "kali", "nmap-scan",
         "--technique", "RECON", "--intent", "x",
-        "--probe-kind", "fingerprint", "--phase", "verify-variant",
+        "--probe-kind", "fingerprint", "--phase", "bogus-phase",
         "--timeout", "60", "--", "nmap", "t",
     ])
     assert code == 2
-    assert "Did you mean: code-verify?" in err.split(" (allowed")[0]
+    assert "--phase 'bogus-phase' is not valid" in err
+    allowed = err.split("(allowed: ", 1)[1]
+    assert all(tag in allowed for tag in ("recon", "code-hunt", "exploit-recon"))
+    assert all(phase in err for phase in CODE_PHASES)
 
 
 # --------------------------------------------------------------------------- #

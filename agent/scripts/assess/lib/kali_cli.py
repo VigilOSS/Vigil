@@ -25,10 +25,12 @@ from .audit_enums import PROBE_KIND_ENUM, TECHNIQUE_ENUM
 from .client import AssessError, default_runtime_container
 from .kali_audit import (
     ALLOWED_PHASES,
+    PHASE_INPUT_HINT,
     _INTENT_MAX_LEN,
     _enum_reject_message,
     _resolve_agent_name,
     add_agent_id_argument,
+    audit_phase_tag,
 )
 from .kali_output import KaliResult, kali_exit_code
 
@@ -42,6 +44,7 @@ _ENUM_FLAG_TO_VALUES: dict[str, tuple[str, ...]] = {
     "--probe-kind": PROBE_KIND_ENUM,
     "--phase": ALLOWED_PHASES,
 }
+_ENUM_FLAG_HINTS: dict[str, str] = {"--phase": PHASE_INPUT_HINT}
 
 # argparse renders an enum miss as:
 #   argument --probe-kind: invalid choice: 'BOGUS' (choose from 'a', 'b', ...)
@@ -79,10 +82,10 @@ class ScopedErrorParser(argparse.ArgumentParser):
                 # parity with argparse's own parse-error exit code (the
                 # AssessError path through cli.main exits 1; this is a parse-time
                 # SystemExit, deliberately distinct).
-                print(
-                    f"ERROR: {_enum_reject_message(flag, value, allowed)}",
-                    file=sys.stderr,
+                message = _enum_reject_message(
+                    flag, value, allowed, hint=_ENUM_FLAG_HINTS.get(flag, "")
                 )
+                print(f"ERROR: {message}", file=sys.stderr)
                 self.exit(2)
         # Not an enum miss we own — fall back to argparse's default rendering
         # (usage block + message) so missing-required / unrecognized-arg errors
@@ -122,11 +125,12 @@ def add_required_kali_flags(parser) -> None:
     parser.add_argument(
         "--phase",
         required=True,
-        type=str.lower,
+        type=audit_phase_tag,
         choices=list(ALLOWED_PHASES),
         help=(
-            "Phase the dispatching agent was authorized for. No env-var "
-            "fallback — pass explicitly. Case-insensitive."
+            "Phase the dispatching agent was authorized for (its "
+            "authorized_phase). No env-var fallback — pass explicitly. "
+            f"Case-insensitive. {PHASE_INPUT_HINT}"
         ),
     )
     parser.add_argument(
@@ -364,6 +368,13 @@ def emit_result(result: KaliResult) -> None:
                 "timed_out": result.timed_out,
                 "partial_results": result.partial_results,
                 "audit_finalized": result.audit_finalized,
+                # Why `status` is not a target verdict, for a caller that reads
+                # only the JSON: the WAF guard's and the http=000 guard's flags
+                # and their one-line reasons (also printed on stderr).
+                "waf_challenge": result.waf_challenge,
+                "waf_challenge_detail": result.waf_challenge_detail,
+                "transport_error": result.transport_error,
+                "transport_error_detail": result.transport_error_detail,
                 # The argv that ACTUALLY ran inside the container, after the
                 # transparent header / --resolve-pin / exclude-tags injections —
                 # so the operator sees what executed, not just what it typed.

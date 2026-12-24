@@ -3,7 +3,7 @@
 A shell script that makes several requests mixes their exit code, stderr and
 stdout, so one failed step must not relabel the whole run as "no real HTTP
 answer". A wrapped single request keeps the guard, and the WAF check still
-reads wrapped clients.
+reads wrapped clients (labelling the run only when its output is one response).
 """
 
 from __future__ import annotations
@@ -128,7 +128,9 @@ def test_one_failed_step_of_a_multi_request_script_is_not_a_transport_error(
     assert client.patches[-1][1]["status"] == "failed"
 
 
-def test_a_wrapped_single_request_keeps_the_transport_error_guard(monkeypatch, engagement):
+def test_a_wrapped_single_request_keeps_the_transport_error_guard(
+    monkeypatch, engagement, capsys
+):
     result, _client = _run(
         monkeypatch,
         engagement,
@@ -139,9 +141,13 @@ def test_a_wrapped_single_request_keeps_the_transport_error_guard(monkeypatch, e
 
     assert result.transport_error is True
     assert result.status == "transport_error"
+    # The recovery it names is a verb that exists.
+    assert "vigil assess egress-check --hosts app.example.com" in capsys.readouterr().err
 
 
 def test_a_multi_request_script_still_gets_the_waf_check(monkeypatch, engagement):
+    # Two responses share the output, so the signature is reported without
+    # relabelling the run (a single wrapped request is labelled).
     result, _client = _run(
         monkeypatch,
         engagement,
@@ -151,5 +157,6 @@ def test_a_multi_request_script_still_gets_the_waf_check(monkeypatch, engagement
         b"<body>Checking your browser before accessing. cf-chl</body></html>\n",
     )
 
-    assert result.waf_challenge is True
-    assert result.status == "waf_challenge"
+    assert result.waf_challenge is False
+    assert result.status == "completed"
+    assert "cloudflare" in result.waf_challenge_detail.lower()
