@@ -42,9 +42,10 @@ from typing import Any, NamedTuple
 
 from ..events import _engagement_or_404
 from . import _common
-from .coverage import coverage_readiness, per_host_coverage
+from .coverage import _engagement_scope_admission, coverage_readiness, per_host_coverage
+from .coverage_readiness import _active_coverage_deferrals
 from .depth_ledger import depth_ledger
-from .report_readiness import report_readiness
+from .report_readiness import coverage_gate_items, report_readiness
 
 # The canonical web-track roster, in order. It MIRRORS
 # ``agent/scripts/assess/lib/phases.py:WEB_PHASES`` — the backend does not
@@ -116,6 +117,9 @@ _STAGE_SPECS: tuple[_StageSpec, ...] = (
 
 # Reverse lookups derived once from the specs above.
 _STAGE_BY_ID: dict[str, _StageSpec] = {spec.stage: spec for spec in _STAGE_SPECS}
+#: Every pipeline stage id: the vocabulary a ``coverage_deferral`` row's
+#: ``deferred_stages`` may name.
+PIPELINE_STAGES: tuple[str, ...] = tuple(spec.stage for spec in _STAGE_SPECS)
 _TOOL_TO_STAGE: dict[str, str] = {
     tool: spec.stage for spec in _STAGE_SPECS for tool in spec.tool_bins
 }
@@ -127,6 +131,12 @@ PHASE_EXPECTED_STAGES: dict[str, tuple[str, ...]] = {
     "recon": ("subdomain_enum", "http_liveness", "crawl", "historical_urls", "secret_mining"),
     "collect": ("vuln_scan",),
 }
+
+# Scope entry kinds that grant hosts a subdomain/DNS enumeration can find: a
+# wildcard's children, a pattern's matches, a network's addresses. A literal
+# host or URL entry admits only itself, so enumerating around it finds nothing
+# in scope.
+_ENUMERABLE_SCOPE_KINDS = frozenset({"wildcard", "pattern", "cidr"})
 
 # Bound the offending command-run id list reported per gap so a runaway retry
 # loop cannot make the report unbounded.
@@ -146,16 +156,20 @@ def stage_completion_audit(engagement_id: int, phase: str) -> dict[str, Any]:
         {
           "applicable": bool,            # False when the phase has no checklist
           "phase": <phase>,
-          "expected_stages": [stage_id, ...],
+          "expected_stages": [stage_id, ...],    # checklist minus not-applicable
           "satisfied_stages": [stage_id, ...],   # ≥1 clean run recorded
+          "deferred_stages": [ {stage, label, decision_ids, reason}, ... ],
+          "not_applicable_stages": [ {stage, label, reason}, ... ],
           "gaps": [ {stage, label, disposition, command_run_ids, action,
                      detail}, ... ],
           "open_gap_count": int,
         }
 
     A stage is SATISFIED when ≥1 of its command runs terminated cleanly
-    (``success`` and not ``timed_out`` and not ``partial_results``). Otherwise it
-    is a GAP with the worst observed disposition:
+    (``success`` and not ``timed_out`` and not ``partial_results``), DEFERRED
+    when an active ``coverage_deferral`` names it in ``deferred_stages``, and
+    NOT APPLICABLE (left off ``expected_stages``) when the scope gives it
+    nothing to do. Otherwise it is a GAP with the worst observed disposition:
 
       * ``never_ran``       — expected but no command run matched the stage
       * ``timed_out``       — a run hit its deadline (likely partial corpus)
@@ -167,38 +181,95 @@ def stage_completion_audit(engagement_id: int, phase: str) -> dict[str, Any]:
     transition. The CLI maps an open gap to a non-zero exit only under
     ``--strict``.
     """
-    expected = PHASE_EXPECTED_STAGES.get(phase, ())
-    if not expected:
+    checklist = PHASE_EXPECTED_STAGES.get(phase, ())
+    if not checklist:
         return {
             "applicable": False,
             "phase": phase,
             "expected_stages": [],
             "satisfied_stages": [],
+            "deferred_stages": [],
+            "not_applicable_stages": [],
             "gaps": [],
             "open_gap_count": 0,
         }
 
     engagement = _engagement_or_404(engagement_id)
+    not_applicable = _not_applicable_stages(engagement, checklist)
+    expected = [stage for stage in checklist if stage not in not_applicable]
     runs_by_stage = _pipeline_runs_by_stage(engagement.id)
+    deferrals = _stage_deferrals(engagement.id)
 
     satisfied: list[str] = []
+    deferred: list[dict[str, Any]] = []
     gaps: list[dict[str, Any]] = []
     for stage_id in expected:
         spec = _STAGE_BY_ID[stage_id]
         runs = runs_by_stage.get(stage_id, [])
         if any(_run_is_clean_success(run) for run in runs):
             satisfied.append(stage_id)
-            continue
-        gaps.append(_build_stage_gap(spec, runs))
+        elif stage_id in deferrals:
+            deferred.append({"stage": stage_id, "label": spec.label, **deferrals[stage_id]})
+        else:
+            gaps.append(_build_stage_gap(spec, runs))
 
     return {
         "applicable": True,
         "phase": phase,
-        "expected_stages": list(expected),
+        "expected_stages": expected,
         "satisfied_stages": satisfied,
+        # Skipped on purpose: an active coverage_deferral names the stage.
+        "deferred_stages": deferred,
+        # On the checklist, but the scope gives the stage nothing to do.
+        "not_applicable_stages": [
+            {"stage": stage, "label": _STAGE_BY_ID[stage].label, "reason": reason}
+            for stage, reason in not_applicable.items()
+        ],
         "gaps": gaps,
         "open_gap_count": len(gaps),
     }
+
+
+def _not_applicable_stages(engagement: Any, checklist: tuple[str, ...]) -> dict[str, str]:
+    """Checklist stages the engagement's scope gives nothing to do, with why.
+
+    ``subdomain_enum`` applies only when scope.json grants hosts beyond its
+    literal entries (a wildcard, pattern or CIDR entry). When the scope cannot
+    be read or classified the stage stays expected.
+    """
+    if "subdomain_enum" not in checklist:
+        return {}
+    from ..scope_admission import _entries  # the canonical scope-entry classifier
+
+    admission = _engagement_scope_admission(engagement)
+    entries = _entries(admission[0]) if admission is not None else ()
+    if not entries or any(entry["entry_kind"] in _ENUMERABLE_SCOPE_KINDS for entry in entries):
+        return {}
+    return {
+        "subdomain_enum": (
+            "scope.json lists only literal hosts and URLs (no wildcard, pattern or "
+            "CIDR entry), so no enumerated subdomain would be in scope"
+        )
+    }
+
+
+def _stage_deferrals(engagement_id: int) -> dict[str, dict[str, Any]]:
+    """Pipeline stages named by an active ``coverage_deferral`` row's
+    ``deferred_stages``, with the deciding row ids and the newest reason."""
+    out: dict[str, dict[str, Any]] = {}
+    for row in _active_coverage_deferrals(engagement_id):  # newest first
+        payload = row.get("payload") or {}
+        stages = payload.get("deferred_stages") if isinstance(payload, dict) else None
+        if not isinstance(stages, list):
+            continue
+        for stage in stages:
+            if not isinstance(stage, str) or stage not in _STAGE_BY_ID:
+                continue
+            entry = out.setdefault(
+                stage, {"decision_ids": [], "reason": str(payload.get("reason") or "")}
+            )
+            entry["decision_ids"].append(int(row.get("id") or 0))
+    return out
 
 
 def _pipeline_runs_by_stage(engagement_id: int) -> dict[str, list[dict[str, Any]]]:
@@ -256,6 +327,16 @@ def _run_is_clean_success(row: dict[str, Any]) -> bool:
     )
 
 
+def _stage_gap_next_step(stage: str) -> str:
+    """The two records that close a stage gap: a clean re-run, or a deferral."""
+    return (
+        "re-run the stage, or if it is skipped on purpose record `vigil assess agent "
+        "decision --kind coverage_deferral --surfaced-to-user --payload-json "
+        f"'{{\"engagement_wide\": true, \"deferred_stages\": [\"{stage}\"], "
+        "\"reason\": \"<why>\"}'`, which reports the stage as deferred."
+    )
+
+
 def _build_stage_gap(spec: _StageSpec, runs: list[dict[str, Any]]) -> dict[str, Any]:
     """Build one gap record for an EXPECTED stage that has no clean run."""
     if not runs:
@@ -264,11 +345,10 @@ def _build_stage_gap(spec: _StageSpec, runs: list[dict[str, Any]]) -> dict[str, 
             "label": spec.label,
             "disposition": "never_ran",
             "command_run_ids": [],
-            "action": "re-run-or-accept",
+            "action": "re-run-or-defer",
             "detail": (
                 f"{spec.label} is expected for this phase but no command run is "
-                "recorded; re-run the stage, or for a host objective skipped on purpose "
-                "record a coverage_deferral decision and name this gap in the handoff."
+                f"recorded; {_stage_gap_next_step(spec.stage)}"
             ),
         }
 
@@ -294,12 +374,11 @@ def _build_stage_gap(spec: _StageSpec, runs: list[dict[str, Any]]) -> dict[str, 
         "label": spec.label,
         "disposition": disposition,
         "command_run_ids": offending_ids,
-        "action": "re-run-or-accept",
+        "action": "re-run-or-defer",
         "detail": (
-            f"{spec.label} {why}; re-run the stage, or for a host objective skipped "
-            "on purpose record a coverage_deferral decision and name this gap in the "
-            f"handoff (offending run id(s): "
-            f"{', '.join(str(i) for i in offending_ids) or 'n/a'})."
+            f"{spec.label} {why} (offending run id(s): "
+            f"{', '.join(str(i) for i in offending_ids) or 'n/a'}); "
+            f"{_stage_gap_next_step(spec.stage)}"
         ),
     }
 
@@ -332,7 +411,10 @@ def phase_readiness(engagement_id: int, phase: str) -> dict[str, Any]:
           "phase": <normalized phase>,
           "engagement_key": <key>,
           "ready": bool,                 # phase-appropriate gate verdict
-          "blockers": [ ... ],           # phase-appropriate blockers
+          "blockers": [ ... ],           # report: the report gate's blockers;
+                                         # other phases: the surface-coverage
+                                         # blocker, ``blocks_at: "report"``
+          "advisories": [ ... ],         # the same gate's advisories
           "require_stage": <stage|None>, # the old --require-stage mapping
           ... phase-specific structured payloads (see below) ...
         }
@@ -367,7 +449,11 @@ def phase_readiness(engagement_id: int, phase: str) -> dict[str, Any]:
     coverage = coverage_readiness(engagement_id)
     out["coverage"] = coverage
     out["ready"] = bool(coverage.get("ready", False))
-    out["blockers"] = list(coverage.get("blockers") or [])
+    # The surface-coverage items the report gate raises, stamped with the edge
+    # that refuses on them: no earlier transition reads surface coverage.
+    coverage_blockers, coverage_advisories = coverage_gate_items(coverage)
+    out["blockers"] = [{**item, "blocks_at": "report"} for item in coverage_blockers]
+    out["advisories"] = coverage_advisories
 
     if normalized in ("recon", "collect", "consume-test"):
         out["per_host_coverage"] = per_host_coverage(engagement_id)
@@ -409,4 +495,5 @@ __all__ = [
     "PHASE_INPUT_ALIASES",
     "PHASE_REQUIRE_STAGE",
     "PHASE_EXPECTED_STAGES",
+    "PIPELINE_STAGES",
 ]

@@ -995,6 +995,70 @@ def report_qc_state(engagement_id: int) -> dict[str, Any]:
     return state
 
 
+_SURFACE_BLOCKER_BUCKETS: tuple[str, ...] = (
+    "unresolved_surfaces",
+    "partially_covered_surfaces",
+    "high_risk_deferred_surfaces",
+)
+
+
+def _surface_ids(rows: list[dict[str, Any]]) -> list[int]:
+    return [int(row["id"]) for row in rows if row.get("id") is not None]
+
+
+def coverage_gate_items(
+    coverage: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The report gate's surface-coverage blocker and advisory items.
+
+    One definition, read by ``report_readiness`` and by the ``phase-readiness``
+    assembly, so the earlier phases preview exactly what blocks at ``report``.
+    """
+    blockers: list[dict[str, Any]] = []
+    advisories: list[dict[str, Any]] = []
+    if not coverage.get("ready", True):
+        bucket_rows = {key: list(coverage.get(key) or []) for key in _SURFACE_BLOCKER_BUCKETS}
+        bucket_counts = {key: len(rows) for key, rows in bucket_rows.items()}
+        blockers.append(_item(
+            "coverage",
+            f"{coverage['blocker_count']} surface coverage blocker(s) remain: "
+                f"{bucket_counts['unresolved_surfaces']} discovered and "
+                f"{bucket_counts['partially_covered_surfaces']} partially-covered "
+                "surface(s) linked to a reportable finding (a finding recorded with "
+                "the surface id, a `finding link --target-kind surface`, or the "
+                "finding's request variant linked to the surface), "
+                f"{bucket_counts['high_risk_deferred_surfaces']} high-risk deferred "
+                "surface(s). List them with `vigil assess fetch coverage-readiness` "
+                "and resolve each with `vigil assess resolve surface <id> --status "
+                "covered|not_applicable --rationale \"...\"`; a high-risk deferred "
+                "surface type can instead be exempted with `vigil assess agent decision "
+                "--kind surface_deferral_exemption --payload-json "
+                "'{\"surface_types\": [\"<type>\"]}'`.",
+            blocker_count=coverage["blocker_count"],
+            surface_ids=[
+                surface_id
+                for key in _SURFACE_BLOCKER_BUCKETS
+                for surface_id in _surface_ids(bucket_rows[key])
+            ],
+            **bucket_counts,
+        ))
+    host_rows = list(coverage.get("finding_host_surfaces") or [])
+    if host_rows:
+        advisories.append(_item(
+            "surfaces_on_finding_hosts",
+            f"{len(host_rows)} open surface(s) share a host with a reportable finding "
+                "but no structured link ties them to one, so they do not block. List "
+                "them under `finding_host_surfaces` in `vigil assess fetch "
+                "coverage-readiness`; resolve each with `vigil assess resolve surface "
+                "<id> --status covered|not_applicable --rationale \"...\"`, or link the "
+                "surface a finding was found on with `vigil assess finding link <slug> "
+                "--target-kind surface --target-id <id>`.",
+            surface_count=len(host_rows),
+            surface_ids=_surface_ids(host_rows),
+        ))
+    return blockers, advisories
+
+
 def report_readiness(engagement_id: int) -> dict[str, Any]:
     """The final-report gate: blockers, advisories and their counts."""
     engagement = _engagement_or_404(engagement_id)
@@ -1006,32 +1070,9 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
     blockers: list[dict[str, Any]] = []
     advisories: list[dict[str, Any]] = []
     blockers.extend(_finding_merge_integrity_blockers(engagement_id))
-    if not coverage["ready"]:
-        bucket_counts = {
-            key: len(coverage.get(key) or [])
-            for key in (
-                "unresolved_surfaces",
-                "partially_covered_surfaces",
-                "high_risk_deferred_surfaces",
-            )
-        }
-        blockers.append(_item(
-            "coverage",
-            f"{coverage['blocker_count']} surface coverage blocker(s) remain: "
-                f"{bucket_counts['unresolved_surfaces']} discovered and "
-                f"{bucket_counts['partially_covered_surfaces']} partially-covered "
-                "surface(s) on hosts with a reportable finding, "
-                f"{bucket_counts['high_risk_deferred_surfaces']} high-risk deferred "
-                "surface(s); the rows are this payload's `coverage` block. List them "
-                "with `vigil assess check-phase-readiness --phase consume-test` and "
-                "resolve each with `vigil assess resolve surface <id> --status "
-                "covered|not_applicable --rationale \"...\"`; a high-risk deferred "
-                "surface type can instead be exempted with `vigil assess agent decision "
-                "--kind surface_deferral_exemption --payload-json "
-                "'{\"surface_types\": [\"<type>\"]}'`.",
-            blocker_count=coverage["blocker_count"],
-            **bucket_counts,
-        ))
+    coverage_blockers, coverage_advisories = coverage_gate_items(coverage)
+    blockers.extend(coverage_blockers)
+    advisories.extend(coverage_advisories)
 
     reportable_statuses = {"active", "blocked", "exploited", "contained", "eradicated", "recovered", "reported"}
     current_receipts: dict[int, list[dict[str, Any]]] = {}

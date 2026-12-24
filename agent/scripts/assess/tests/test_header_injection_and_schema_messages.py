@@ -565,9 +565,9 @@ def test_surface_coverage_blocker_lines() -> None:
     assert ready is False
     assert ok_lines == []
     assert blockers == [
-        "Uncovered surfaces remain:",
+        "Discovered surfaces linked to a reportable finding:",
         "  - http_api | api.acme.example",
-        "Partially covered surfaces need follow-up:",
+        "Partially covered surfaces linked to a reportable finding need follow-up:",
         "  - login | www.acme.example | retest after MFA rollout",
         "High-risk surfaces cannot remain deferred:",
         "  - admin | admin.acme.example",
@@ -591,9 +591,37 @@ def test_surface_coverage_empty_blocks_emit_no_header() -> None:
         }
     )
     assert blockers == [
-        "Partially covered surfaces need follow-up:",
+        "Partially covered surfaces linked to a reportable finding need follow-up:",
         "  - login | www.acme.example | retest",
     ]
+
+
+def test_surface_coverage_names_surfaces_that_only_share_a_finding_host() -> None:
+    """The advisory rides the info lines whether or not the gate is ready, counts
+    every surface, and names the read that lists the ids it leaves out."""
+    rows = [{"id": n, "surface_type": "api", "target_descriptor": "api.acme.example"} for n in range(1, 13)]
+    ready, info, blockers = coverage_checks.render_surface_coverage(
+        {"ready": True, "surface_count": 12, "finding_host_surfaces": rows}
+    )
+    assert ready is True and blockers == []
+    assert info[0] == "surface coverage: ok (12 surfaces checked)"
+    assert len(info) == 2
+    assert "12 open surface(s)" in info[1]
+    assert "surface 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 2 more" in info[1]
+    assert "vigil assess fetch coverage-readiness" in info[1]
+
+    ready, info, blockers = coverage_checks.render_surface_coverage(
+        {
+            "ready": False,
+            "high_risk_deferred_surfaces": [
+                {"id": 20, "surface_type": "privileged_write", "target_descriptor": "admin.acme.example"}
+            ],
+            "finding_host_surfaces": rows[:1],
+        }
+    )
+    assert ready is False
+    assert len(info) == 1 and "1 open surface(s)" in info[0]
+    assert all("open surface(s)" not in line for line in blockers)
 
 
 def test_vendor_saas_pending_decision_precedence_and_order() -> None:

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from assess import cli
+from assess.lib import frontmatter
 
 export_triage_packet = importlib.import_module(
     "assess.commands.export_triage_packet"
@@ -130,6 +131,10 @@ def test_blind_triage_packet_uses_exact_canonical_inputs_and_truthful_manifest(
     assert manifest["inputs"]["verdict_rubric"]["sha256"] == hashlib.sha256(
         rubric.read_bytes()
     ).hexdigest()
+    installed_rubric = Path(export_triage_packet.__file__).resolve().parents[3] / "skills" / "blind-triage" / "SKILL.md"
+    declared_version = frontmatter.parse(installed_rubric)["rubric_version"]
+    assert declared_version
+    assert manifest["inputs"]["verdict_rubric"]["rubric_version"] == declared_version
     assert submission_bytes.decode() in (packet_dir / "packet.md").read_text(
         encoding="utf-8"
     )
@@ -175,6 +180,49 @@ def test_blind_triage_packet_excludes_operator_only_reference_from_reviewer_inpu
     assert external_body in reviewer_input
     assert b"Internal proof that a recipient will not see" not in reviewer_input
     assert (packet_dir / "submission.md").read_bytes() == external_body
+
+
+@pytest.mark.parametrize(
+    "rubric",
+    [
+        "# Rubric without frontmatter\n",
+        "---\nname: blind-triage\n---\n# Rubric\n",
+        "---\nname: blind-triage\nrubric_version: next\n---\n# Rubric\n",
+        "# Rubric\nrubric_version: 3\n",
+    ],
+)
+def test_blind_triage_packet_refuses_a_rubric_without_a_rubric_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rubric: str
+) -> None:
+    engagement, _argv = _seed_packet_inputs(tmp_path)
+    rubric_root = tmp_path / "rubric-root"
+    target = rubric_root / "skills" / "blind-triage" / "SKILL.md"
+    target.parent.mkdir(parents=True)
+    target.write_text(rubric, encoding="utf-8")
+    monkeypatch.setattr(export_triage_packet, "_RUBRIC_ROOT", rubric_root)
+
+    with pytest.raises(SystemExit, match="rubric_version"):
+        export_triage_packet.build_packet(engagement, "VA-001")
+
+    assert not (engagement / "submissions" / "VA-001" / "blind-triage").exists()
+
+
+def test_blind_triage_packet_records_the_rubric_version_it_embeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engagement, _argv = _seed_packet_inputs(tmp_path)
+    rubric_root = tmp_path / "rubric-root"
+    target = rubric_root / "skills" / "blind-triage" / "SKILL.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("---\nname: blind-triage\nrubric_version: 7\n---\n# Rubric\n", encoding="utf-8")
+    monkeypatch.setattr(export_triage_packet, "_RUBRIC_ROOT", rubric_root)
+
+    first = export_triage_packet.build_packet(engagement, "VA-001")
+    manifest = json.loads(Path(first["manifest"]).read_text(encoding="utf-8"))
+    assert manifest["inputs"]["verdict_rubric"]["rubric_version"] == "7"
+
+    target.write_text("---\nname: blind-triage\nrubric_version: 8\n---\n# Rubric\n", encoding="utf-8")
+    assert export_triage_packet.build_packet(engagement, "VA-001")["packet_id"] != first["packet_id"]
 
 
 def test_blind_triage_packet_binds_selected_attachment_bytes(tmp_path: Path) -> None:

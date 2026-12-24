@@ -1818,6 +1818,219 @@ def test_unchanged_historical_packet_keeps_acceptance_after_rubric_update(
     assert "blind triage" in rejected.json()["detail"].lower()
 
 
+_RUBRIC_PATH = "agent/skills/blind-triage/SKILL.md"
+
+
+def _serve_installed_rubric(monkeypatch, transform) -> None:
+    """Have the export gate read the installed rubric through ``transform``."""
+    from app.services import submission_versions
+
+    original_read = submission_versions._read_stable_file
+
+    def read(root, relative, **kwargs):
+        path, contents = original_read(root, relative, **kwargs)
+        if relative == _RUBRIC_PATH:
+            contents = transform(contents)
+        return path, contents
+
+    monkeypatch.setattr(submission_versions, "_read_stable_file", read)
+
+
+def _bump_rubric_version(contents: bytes) -> bytes:
+    import re
+
+    return re.sub(
+        rb"(?m)^rubric_version: (\d+)$",
+        lambda match: b"rubric_version: " + str(int(match.group(1)) + 1).encode(),
+        contents,
+        count=1,
+    )
+
+
+def _readiness_items(client, slug: str = "VA-001") -> dict[str, dict]:
+    response = client.get(f"{BASE}/submissions/{slug}/readiness")
+    assert response.status_code == 200, response.text
+    return {item["code"]: item for item in response.json()["items"]}
+
+
+def test_rubric_edit_without_a_version_bump_keeps_the_blind_triage_accept(
+    client, isolate_settings, monkeypatch
+) -> None:
+    finding = _seed_reportable_finding(client, isolate_settings)
+    submission_path, context_path = _write_workspace(client, isolate_settings, finding)
+    _serve_installed_rubric(monkeypatch, lambda contents: contents + b"\nClarified wording.\n")
+
+    assert _readiness_items(client) == {}
+    response = _export(client, "VA-001", submission_path, context_path)
+    assert response.status_code == 201, response.text
+
+
+def test_rubric_version_bump_requires_a_new_blind_review_with_its_own_cause(
+    client, isolate_settings, monkeypatch
+) -> None:
+    finding = _seed_reportable_finding(client, isolate_settings)
+    submission_path, context_path = _write_workspace(client, isolate_settings, finding)
+    _serve_installed_rubric(monkeypatch, _bump_rubric_version)
+
+    items = _readiness_items(client)
+    assert set(items) == {"blind_triage_rubric_changed"}
+    item = items["blind_triage_rubric_changed"]
+    assert "rubric_version" in item["message"]
+    assert "triage-packet VA-001" in item["command"]
+    assert item["fix"]
+    rejected = _export(client, "VA-001", submission_path, context_path)
+    assert rejected.status_code == 409, rejected.text
+    assert item["message"] in rejected.json()["detail"]
+
+
+def test_program_brief_change_names_the_brief_not_the_rubric(client, isolate_settings) -> None:
+    finding = _seed_reportable_finding(client, isolate_settings)
+    _write_workspace(client, isolate_settings, finding)
+    root = (isolate_settings["engagements_dir"] / ENGAGEMENT_KEY).resolve()
+    (root / "ENGAGEMENT.md").write_text("# Updated Acme program facts\n", encoding="utf-8")
+
+    items = _readiness_items(client)
+    assert set(items) == {"blind_triage_brief_changed", "submission_qc_brief_changed"}
+    for item in items.values():
+        assert "ENGAGEMENT.md" in item["message"]
+        assert "rubric" not in item["message"]
+        assert "triage-packet VA-001" in item["command"]
+
+
+def _legacy_packet_without_rubric_version(isolate_settings, slug: str, packet_id: str) -> str:
+    """Re-issue ``packet_id`` as a packet built before rubric_version existed."""
+    from app.services import submission_versions
+
+    root = (isolate_settings["engagements_dir"] / ENGAGEMENT_KEY).resolve()
+    packets = root / "submissions" / slug / "blind-triage"
+    manifest = json.loads((packets / packet_id / "manifest.json").read_text(encoding="utf-8"))
+    del manifest["inputs"]["verdict_rubric"]["rubric_version"]
+    identity = {key: value for key, value in manifest.items() if key not in {"packet_id", "outputs"}}
+    legacy_id = hashlib.sha256(submission_versions._canonical_json(identity).encode("utf-8")).hexdigest()
+    manifest["packet_id"] = legacy_id
+    (packets / legacy_id).mkdir()
+    (packets / legacy_id / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return legacy_id
+
+
+def test_packet_without_a_rubric_version_keeps_the_rubric_byte_check(
+    client, isolate_settings, monkeypatch
+) -> None:
+    finding = _seed_reportable_finding(client, isolate_settings)
+    _write_workspace(client, isolate_settings, finding)
+    accepted = client.get(f"{BASE}/submissions/VA-001").json()["blind_triage"]["packet_id"]
+    legacy_id = _legacy_packet_without_rubric_version(isolate_settings, "VA-001", accepted)
+    decision = client.post(f"{BASE}/dispatch-decisions", json={
+        "kind": "blind_triage_verdict",
+        "payload": {"finding_slug": "VA-001", "verdict": "Accept@P3", "packet_id": legacy_id,
+                    **_triage_dispatches(client, "VA-001")},
+    })
+    assert decision.status_code == 201, decision.text
+    assert _readiness_items(client) == {}
+
+    _serve_installed_rubric(monkeypatch, lambda contents: contents + b"\nClarified wording.\n")
+
+    items = _readiness_items(client)
+    assert set(items) == {"blind_triage_rubric_changed"}
+    assert "triage-packet VA-001" in items["blind_triage_rubric_changed"]["command"]
+
+
+def test_backend_reads_rubric_version_with_the_packet_builders_rule() -> None:
+    from app.services import submission_versions
+
+    scripts = Path(__file__).resolve().parents[3] / "agent" / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    packet_module = importlib.import_module("assess.commands.export_triage_packet")
+    installed = (Path(__file__).resolve().parents[3] / _RUBRIC_PATH).read_bytes()
+    cases = [
+        installed,
+        b"---\nname: blind-triage\nrubric_version: 12\n---\n# Rubric\n",
+        b"---\nrubric_version:  4 \n---\n",
+        b"---\nname: blind-triage\n---\nrubric_version: 2\n",
+        b"---\nrubric_version: 0\n---\n",
+        b"---\nrubric_version: two\n---\n",
+        b"# Rubric\nrubric_version: 3\n",
+        b"",
+    ]
+    for raw in cases:
+        assert submission_versions._rubric_version(raw) == packet_module.rubric_version(raw), raw
+    assert submission_versions._rubric_version(installed)
+
+
+def test_every_readiness_item_carries_a_code_with_guidance(client, isolate_settings) -> None:
+    finding = _seed_reportable_finding(client, isolate_settings)
+    _write_workspace(client, isolate_settings, finding, platform="acme-bounty", reviewed=False, rehearsed=False)
+
+    response = client.get(f"{BASE}/submissions/VA-001/readiness")
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert len(payload["items"]) == len(payload["blockers"])
+    assert [item["message"] for item in payload["items"]] == payload["blockers"]
+    codes = {item["code"]: item for item in payload["items"]}
+    platform = codes["platform_unsupported"]
+    assert platform["message"] == "submission context names no supported platform"
+    assert "--platform" in platform["command"]
+    assert "reproduction_unchecked" in codes
+    assert all(item["fix"] for item in payload["items"])
+
+
+def test_report_readiness_relay_is_routed_by_code_not_its_detail_text(
+    client, isolate_settings, monkeypatch
+) -> None:
+    from app.services import submission_versions
+
+    finding = _seed_reportable_finding(client, isolate_settings)
+    _write_workspace(client, isolate_settings, finding)
+    monkeypatch.setattr(submission_versions, "report_readiness", lambda _engagement_id: {
+        "blockers": [{"slug": "VA-001", "kind": "acme_gap", "detail": "reproduction evidence is stale for the blind triage"}],
+    })
+
+    items = _readiness_items(client)
+    assert set(items) == {"report_readiness"}
+    relay = items["report_readiness"]
+    assert relay["message"] == "report readiness: reproduction evidence is stale for the blind triage"
+    assert "report-readiness" in relay["fix"]
+
+
+def test_unknown_blocker_code_gets_neutral_guidance_naming_it() -> None:
+    from app.services import submission_versions
+
+    item = submission_versions._blocker_guidance(
+        submission_versions.Blocker("acme_unregistered_code", "submission held for an acme reason"),
+        slug="VA-001", platform="bugcrowd", attachment_ids=[],
+    )
+    assert item["code"] == "acme_unregistered_code"
+    assert item["message"] == "submission held for an acme reason"
+    assert "acme_unregistered_code" in item["fix"]
+    assert item["command"] == ""
+
+
+def test_every_blocker_code_the_module_emits_has_guidance() -> None:
+    """Structural: each code literal a ``Blocker`` is built with has a guidance row."""
+    import ast
+
+    from app.services import submission_versions
+
+    tree = ast.parse(Path(submission_versions.__file__).read_text(encoding="utf-8"))
+    emitted = {
+        node.args[0].value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "Blocker"
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+    }
+    emitted |= {
+        code
+        for causes in submission_versions._REVIEW_BLOCKER_CODES.values()
+        for code in causes.values()
+    }
+    assert emitted, "no blocker codes found"
+    assert emitted <= set(submission_versions._BLOCKER_GUIDANCE)
+
+
 def _register_file(
     client,
     isolate_settings,

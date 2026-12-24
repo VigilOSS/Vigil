@@ -157,3 +157,214 @@ def test_class_depth_blocker_names_open_coverage_items_and_the_resolve_verb():
     assert "sqli: coverage items 77, 78" in detail
     assert "idor: coverage item 91" in detail
     assert "vigil assess resolve coverage-item <id>" in detail
+
+
+# -- refusal routing: each refusal says what to do next ------------------------
+
+
+def _run_wired(monkeypatch, tmp_path, *, scope, blockers, force=False, reason=""):
+    """Run ``transition_phase.run`` with fixed precondition items."""
+    import json
+    from types import SimpleNamespace
+
+    (tmp_path / "scope.json").write_text(json.dumps(scope), encoding="utf-8")
+    recorded: list[dict] = []
+
+    class _Recorder:
+        def __init__(self, *_a, **_k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_e):
+            return False
+
+        def record_decision(self, payload):
+            recorded.append(payload)
+            return {"id": len(recorded)}
+
+        def get(self, path):
+            raise RuntimeError(f"no backend in this test ({path})")
+
+        def get_all_pages(self, path, **_k):
+            raise RuntimeError(f"no backend in this test ({path})")
+
+    monkeypatch.setattr(transition_phase, "AssessmentClient", _Recorder)
+    monkeypatch.setattr(transition_phase, "load_config", lambda *_a, **_k: SimpleNamespace(
+        base_url="http://example.test", engagement_dir=str(tmp_path),
+        engagement_key="eng", agent_root=str(tmp_path)))
+    monkeypatch.setattr(transition_phase, "_check_preconditions", lambda *_a, **_k: list(blockers))
+    transition_phase.run(SimpleNamespace(
+        engagement_dir=str(tmp_path), target_phase=scope.pop("_target"), force=force,
+        reason=reason, track="auto"))
+    return recorded
+
+
+def test_a_plain_refusal_names_the_audited_override(monkeypatch, tmp_path, capsys):
+    blocker = {"kind": "finding_field_quality", "detail": "VA-001: missing structured fields"}
+    with pytest.raises(SystemExit) as exit_info:
+        _run_wired(monkeypatch, tmp_path, blockers=[blocker], scope={
+            "engagement_type": "web", "current_phase": "exploit", "_target": "report"})
+    assert exit_info.value.code == 1
+    err = capsys.readouterr().err
+    footer = err.split("[finding_field_quality]", 1)[1]
+    assert "--force --reason" in footer
+    assert "forced_transition_override" in footer
+
+
+def test_unverified_high_findings_name_the_verifier_route():
+    findings = [{"slug": "VA-001", "severity": "high", "verification_status": "unreviewed",
+                 "workflow_status": "active"}]
+    detail = _blocker(
+        transition_phase._check_web_preconditions("exploit", _Client(findings=findings)),
+        "unverified_high_findings")
+    assert "--role vulnerability-analyst" in detail and "--finding-slugs VA-001" in detail
+    assert "vigil assess finding verify" in detail
+
+
+def test_a_non_overrideable_blocker_is_not_called_an_integrity_blocker(
+    monkeypatch, tmp_path, capsys
+):
+    blocker = {"kind": "analysis_queue_active", "detail": "3 queue item(s) still active.",
+               "overrideable": False}
+    with pytest.raises(SystemExit):
+        _run_wired(monkeypatch, tmp_path, blockers=[blocker], scope={
+            "engagement_type": "code", "current_phase": "hunt", "_target": "verify-variant"})
+    err = capsys.readouterr().err
+    assert "integrity" not in err
+    assert "cannot be overridden" in err and "[analysis_queue_active]" in err
+
+
+@pytest.mark.parametrize(
+    ("key", "label"),
+    [("sample_paths", "src/acme/0.py"), ("sample_slugs", "CVH-0"), ("sample_item_ids", "7000")],
+)
+def test_code_readiness_blockers_render_every_sample_key(key, label):
+    values = {
+        "sample_paths": [f"src/acme/{i}.py" for i in range(10)],
+        "sample_slugs": [f"CVH-{i}" for i in range(10)],
+        "sample_item_ids": [7000 + i for i in range(10)],
+    }[key]
+    readiness = {"target_phase": "verify-variant", "transition_ready": False, "blockers": [{
+        "code": "analysis_queue_active", "message": "12 queue item(s) still active.",
+        "overrideable": True, key: values, "omitted": 2,
+        "full_list": "vigil assess code-dispatch list --status pending",
+    }]}
+
+    class _Readiness:
+        def get(self, _path):
+            return readiness
+
+    (blocker,) = [item for item in transition_phase._check_code_preconditions(
+        "verify-variant", _Readiness()) if item["kind"] == "analysis_queue_active"]
+    assert blocker["detail"].startswith("12 ")
+    assert label in blocker["detail"]
+    assert "+9 more" in blocker["detail"]
+    assert "code-dispatch list --status pending" in blocker["detail"]
+    assert blocker[key] == values and blocker["omitted"] == 2
+
+
+def test_a_forced_override_records_the_blocked_item_ids(monkeypatch, tmp_path):
+    blocker = {
+        "kind": "analysis_queue_active", "detail": "12 queue item(s) still active.",
+        "overrideable": True, "sample_item_ids": [7000, 7001], "omitted": 10,
+        "full_list": "vigil assess code-dispatch list --status pending",
+    }
+    recorded = _run_wired(monkeypatch, tmp_path, blockers=[blocker], force=True,
+                          reason="Acme accepted the queue", scope={
+                              "engagement_type": "code", "current_phase": "hunt",
+                              "_target": "verify-variant"})
+    (override,) = [row for row in recorded if row["kind"] == "forced_transition_override"]
+    (entry,) = override["payload"]["overridden_blockers"]
+    assert entry["sample_item_ids"] == [7000, 7001]
+    assert entry["omitted"] == 10
+    assert entry["full_list"] == "vigil assess code-dispatch list --status pending"
+
+
+# -- code `complete` runs blind triage as deliverable QC ------------------------
+
+
+def test_code_complete_runs_blind_triage_as_forceable_deliverable_qc():
+    findings = [{"slug": "CVH-1", "severity": "high", "verification_status": "confirmed",
+                 "workflow_status": "active"}]
+    items = transition_phase._deliverable_qc_blockers(_Client(findings=findings))
+    (blind,) = [item for item in items if item["kind"] == "missing_blind_triage"]
+    assert blind["gate"] == transition_phase._DELIVERABLE_QC_GATE
+    assert "CVH-1" in blind["detail"]
+
+
+# -- blue respond -> report -----------------------------------------------------
+
+
+class _BlueClient(_Client):
+    def __init__(self, *, findings, entries):
+        super().__init__(findings=findings)
+        self._entries = entries
+
+    def get_engagement(self, *_a, **_k):
+        return {"items": list(self._entries)}
+
+
+def _confirmed_blue(slug):
+    return _blue(slug, verification_status="confirmed")
+
+
+def test_a_no_containment_row_naming_another_finding_does_not_close_the_only_high():
+    findings = [_confirmed_blue("FIND-001"), _blue("FIND-002", severity="medium",
+                                                   verification_status="confirmed")]
+    entries = [{"action": "no_containment_required", "title": "mitigated upstream",
+                "metadata": {"finding_slug": "FIND-002"}}]
+    blockers = transition_phase._blue_check_respond_to_report(
+        _BlueClient(findings=findings, entries=entries))
+    assert "FIND-001" in _blocker(blockers, "missing_containment_closure")
+
+
+def test_a_no_containment_row_whose_text_names_another_finding_does_not_close_the_only_high():
+    findings = [_confirmed_blue("FIND-001"), _blue("FIND-002", severity="medium",
+                                                   verification_status="confirmed")]
+    entries = [{"action": "no_containment_required", "title": "FIND-002 mitigated upstream"}]
+    blockers = transition_phase._blue_check_respond_to_report(
+        _BlueClient(findings=findings, entries=entries))
+    assert "FIND-001" in _blocker(blockers, "missing_containment_closure")
+
+
+def test_an_unnamed_no_containment_row_closes_the_only_high():
+    findings = [_confirmed_blue("FIND-001")]
+    entries = [{"action": "no_containment_required", "title": "mitigated upstream"}]
+    blockers = transition_phase._blue_check_respond_to_report(
+        _BlueClient(findings=findings, entries=entries))
+    assert not [row for row in blockers if row["kind"] == "missing_containment_closure"]
+
+
+def test_an_unnamed_no_containment_row_closes_nothing_when_two_highs_are_open():
+    findings = [_confirmed_blue("FIND-001"), _confirmed_blue("FIND-003")]
+    entries = [{"action": "no_containment_required", "title": "mitigated upstream"}]
+    detail = _blocker(transition_phase._blue_check_respond_to_report(
+        _BlueClient(findings=findings, entries=entries)), "missing_containment_closure")
+    assert "FIND-001" in detail and "FIND-003" in detail
+
+
+def test_the_blue_report_edge_advises_on_findings_with_no_review_verdict():
+    findings = [_blue("FIND-004", severity="low"), _blue("FIND-005", severity="medium"),
+                _blue("FIND-006", verification_status="false_positive")]
+    items = transition_phase._blue_check_respond_to_report(_BlueClient(findings=findings, entries=[]))
+    (advisory,) = [row for row in items if row["kind"] == "findings_without_review_verdict"]
+    assert advisory["severity"] == "advisory"
+    assert "FIND-004" in advisory["detail"] and "FIND-005" in advisory["detail"]
+    assert "FIND-006" not in advisory["detail"]
+    assert "vigil blue verify" in advisory["detail"]
+
+
+def test_the_review_advisory_is_dropped_when_the_walk_already_blocks_on_it(
+    monkeypatch, tmp_path, capsys
+):
+    unreviewed = {"kind": "unreviewed_findings", "detail": "1 active finding(s) unreviewed: FIND-007"}
+    advisory = {"kind": "findings_without_review_verdict", "severity": "advisory",
+                "detail": "1 finding(s) have no review verdict: FIND-007"}
+    with pytest.raises(SystemExit):
+        _run_wired(monkeypatch, tmp_path, blockers=[unreviewed, advisory], scope={
+            "engagement_type": "blue", "current_phase": "verify", "_target": "report"})
+    err = capsys.readouterr().err
+    assert "[unreviewed_findings]" in err
+    assert "findings_without_review_verdict" not in err

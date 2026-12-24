@@ -83,6 +83,23 @@ def code_phase_doc(phase: str) -> str:
     return f"agent/phases/{docs[0].name if docs else f'code-phase-{index}-{phase}.md'}"
 
 
+def web_phase_doc(phase: str) -> str:
+    """The repository-relative operator doc of a web phase.
+
+    Docs are ``agent/phases/phase-<number>-<phase>.md``, one per working phase;
+    the numbers follow the operator's phase index, where folded sub-phases (3
+    Perimeter, 7 Athena) live inside their parent's doc, so they skip.
+    ``orchestrator/backend/tests/test_phase_roster.py`` pins one doc per phase.
+    Raises ``ValueError`` for a phase outside ``WEB_PHASES``.
+    """
+    if phase not in WEB_PHASES:
+        raise ValueError(f"{phase!r} is not a web phase")
+    docs = sorted((Path(__file__).resolve().parents[3] / "phases").glob(f"phase-[0-9]*-{phase}.md"))
+    if len(docs) != 1:
+        raise ValueError(f"expected one operator doc for web phase {phase!r}, found {len(docs)}")
+    return f"agent/phases/{docs[0].name}"
+
+
 #: Ordered blue incident-response working phases (``scope.json.current_phase``).
 BLUE_PHASES: tuple[str, ...] = (
     "intake",
@@ -197,5 +214,7 @@ __all__ = [
     "WEB_TRANSITION_PHASES",
     "canonical_phase",
     "code_audit_tag",
+    "code_phase_doc",
     "resolve_track_phase",
+    "web_phase_doc",
 ]

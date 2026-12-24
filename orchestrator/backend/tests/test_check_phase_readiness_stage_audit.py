@@ -93,7 +93,7 @@ def test_render_stage_audit_reports_each_gap_and_open_flag():
                 "label": "katana crawl",
                 "disposition": "timed_out",
                 "command_run_ids": [12],
-                "action": "re-run-or-accept",
+                "action": "re-run-or-defer",
                 "detail": "katana crawl timed out",
             },
             {
@@ -101,7 +101,7 @@ def test_render_stage_audit_reports_each_gap_and_open_flag():
                 "label": "gau historical-URL mining",
                 "disposition": "never_ran",
                 "command_run_ids": [],
-                "action": "re-run-or-accept",
+                "action": "re-run-or-defer",
                 "detail": "gau never ran",
             },
         ],
@@ -113,6 +113,45 @@ def test_render_stage_audit_reports_each_gap_and_open_flag():
     assert "2 open stage gap(s)" in body
     assert "crawl" in body and "timed_out" in body and "#12" in body
     assert "historical_urls" in body and "never ran" in body
+
+
+def test_render_stage_audit_names_deferred_and_not_applicable_stages():
+    """Every resolution the text offers is a record the audit reads: the
+    deferral it advises is the one that reports a stage deferred."""
+    cc = _load_cc()
+    audit = {
+        "applicable": True,
+        "phase": "recon",
+        "expected_stages": ["crawl", "historical_urls"],
+        "satisfied_stages": [],
+        "deferred_stages": [
+            {"stage": "historical_urls", "label": "gau historical-URL mining",
+             "decision_ids": [41], "reason": "archive mining forbidden"},
+        ],
+        "not_applicable_stages": [
+            {"stage": "subdomain_enum", "label": "subdomain/DNS enumeration",
+             "reason": "scope.json lists only literal hosts and URLs"},
+        ],
+        "gaps": [
+            {"stage": "crawl", "label": "katana crawl", "disposition": "never_ran",
+             "command_run_ids": [], "action": "re-run-or-defer", "detail": ""},
+        ],
+        "open_gap_count": 1,
+    }
+    has_open, lines = cc.render_stage_audit(audit)
+    assert has_open is True
+    body = "\n".join(lines)
+    assert "historical_urls" in body and "deferred" in body and "decision 41" in body
+    assert "subdomain_enum" in body and "not applicable" in body
+    assert '"deferred_stages"' in cc.STAGE_GAP_RESOLUTION
+    assert '"engagement_wide": true' in cc.STAGE_GAP_RESOLUTION
+
+    audit["gaps"] = []
+    audit["open_gap_count"] = 0
+    has_open, lines = cc.render_stage_audit(audit)
+    assert has_open is False
+    body = "\n".join(lines)
+    assert "ok" in body and "decision 41" in body and "subdomain_enum" in body
 
 
 def test_render_stage_audit_not_applicable_renders_nothing():
@@ -232,7 +271,7 @@ _GAP_AUDIT = {
             "label": "katana crawl",
             "disposition": "timed_out",
             "command_run_ids": [12],
-            "action": "re-run-or-accept",
+            "action": "re-run-or-defer",
             "detail": "katana crawl timed out",
         },
         {
@@ -240,7 +279,7 @@ _GAP_AUDIT = {
             "label": "gau historical-URL mining",
             "disposition": "never_ran",
             "command_run_ids": [],
-            "action": "re-run-or-accept",
+            "action": "re-run-or-defer",
             "detail": "gau never ran",
         },
     ],

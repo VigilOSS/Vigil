@@ -327,7 +327,7 @@ it("links each attention count to exactly the records it counts", async () => {
   expect(document.activeElement).toBe(blockers);
   fireEvent.click(within(attention).getByRole("button", { name: /9 surfaces block the coverage check/ }));
   expect(scrolled).toHaveBeenCalledTimes(2);
-  expect(blockers.textContent).toContain("6 discovered surfaces on hosts with active findings");
+  expect(blockers.textContent).toContain("6 discovered surfaces linked to a reportable finding");
   expect(blockers.textContent).toContain("2 partially covered");
   expect(blockers.textContent).toContain("1 deferred high-risk");
 });
@@ -532,6 +532,7 @@ it("says whether a WAF fronts each host whose WAF tier was measured, and names m
         host("shop.acme.example", outcome(true, { waf_detected: true, evidence: ["detected: Acme Edge WAF (intel #41, run #7)(host)"] })),
         host("api.acme.example", outcome(true, { waf_detected: false, evidence: ["none_detected: wafw00f sweep (intel #42, run #8)(host)"] })),
         host("old.acme.example", outcome(false, { waf_detected: false })),
+        host("edge.acme.example", outcome(false, { waf_detected: null, engagement_waf_intel: true, evidence: ["Cloudflare"] })),
       ],
       engagement_signals: {
         waf_intel_count: 0, waf_measurement_count: 2, tech_scan_intel_count: 3, osint_intel_total: 4,
@@ -547,6 +548,8 @@ it("says whether a WAF fronts each host whose WAF tier was measured, and names m
     expect((await cell("api.acme.example")).textContent).toBe("YNo WAF detected");
     // An unmeasured host has no verdict to show.
     expect((await cell("old.acme.example")).textContent).toBe("N");
+    // Vendor intel that names no host measures none: the host stays unknown.
+    expect((await cell("edge.acme.example")).textContent).toBe("NWAF not measured on this host");
     // Other objectives carry no WAF verdict.
     expect(screen.getByTestId("readiness-cell-shop.acme.example-osint").closest("td")!.textContent).toBe("Y");
 

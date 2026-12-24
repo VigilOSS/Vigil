@@ -23,7 +23,7 @@ def _confirmed_high(slug: str, finding_id: int) -> dict:
 
 def _wire(monkeypatch, tmp_path, *, current_phase, services=(), work_items=(),
           findings=(), readiness=None, chains=(), chain_links=(), dispatches=(),
-          stage_audits=None):
+          stage_audits=None, scope_reports=None, work_stats=None):
     (tmp_path / "scope.json").write_text(
         json.dumps({"engagement_type": "web", "current_phase": current_phase}),
         encoding="utf-8",
@@ -51,6 +51,8 @@ def _wire(monkeypatch, tmp_path, *, current_phase, services=(), work_items=(),
             requested.append(path)
             if path == "services":
                 return list(services)
+            if path == "work-items/stats?by=status":
+                return work_stats or {"by": "status", "status": [], "total": 0}
             if path.startswith("phase-readiness?phase="):
                 phase = path.split("=", 1)[1]
                 return {"stage_audit": (stage_audits or {}).get(
@@ -80,6 +82,12 @@ def _wire(monkeypatch, tmp_path, *, current_phase, services=(), work_items=(),
             recorded.append(payload)
             return {"id": len(recorded)}
 
+    def _scope_gate(_client, *, engagement_dir, engagement_key, stage):
+        requested.append(f"scope-gate:{stage}")
+        return (scope_reports or {}).get(stage, {"ready": True, "entries": [], "overall_gaps": []})
+
+    monkeypatch.setattr(transition_phase.coverage_checks, "build_scope_gate_report", _scope_gate,
+                        raising=False)
     monkeypatch.setattr(transition_phase, "AssessmentClient", _Client)
     monkeypatch.setattr(transition_phase, "load_config", lambda *_a, **_k: SimpleNamespace(
         base_url="http://example.test", engagement_dir=str(tmp_path),
@@ -431,3 +439,135 @@ def test_a_file_counting_blocker_names_its_sample_paths_and_full_list():
     assert "src/acme/0.py" in blocker["detail"] and "src/acme/3.py" not in blocker["detail"]
     assert "+9 more" in blocker["detail"]
     assert "accounting=unclassified" in blocker["detail"]
+
+
+
+# -- the edge prints what comes next -------------------------------------------
+
+
+def test_a_successful_transition_prints_the_tracker_doc_counts_and_preview(
+    monkeypatch, tmp_path, capsys
+):
+    from pathlib import Path
+
+    _wire(monkeypatch, tmp_path, current_phase="collect", work_items=[{"id": 1}],
+          findings=[{"slug": "VA-060", "workflow_status": "draft"},
+                    {"slug": "VA-061", "workflow_status": "active"}],
+          work_stats={"by": "status", "status": [{"status": "done", "count": 3},
+                                                  {"status": "pending", "count": 1}], "total": 4})
+
+    _run(tmp_path, "consume-test")
+
+    out = capsys.readouterr().out
+    tracker = next(line for line in out.splitlines() if "Phases:" in line)
+    marks = [tracker.index(f"] {phase}") for phase in transition_phase.WEB_PHASES]
+    assert marks == sorted(marks)
+    assert "[x] collect" in tracker and "[>] consume-test" in tracker and "[ ] verify" in tracker
+    doc = next(token.strip("`.") for token in out.split() if token.startswith("agent/phases/"))
+    assert (Path(transition_phase.__file__).resolve().parents[3] / doc.removeprefix("agent/")).is_file()
+    assert "consume-test" in doc
+    assert "active=1" in out and "draft=1" in out
+    assert "3/4 done" in out
+    assert "check-phase-readiness --phase verify" in out
+
+
+def test_the_next_block_names_a_count_it_could_not_read(monkeypatch, tmp_path, capsys):
+    _wire(monkeypatch, tmp_path, current_phase="collect", work_items=[{"id": 1}],
+          work_stats={"by": "status"})
+
+    _run(tmp_path, "consume-test")
+
+    out = capsys.readouterr().out
+    assert "[work-buffer] count unavailable" in out
+    assert "work-buffer stats --by status" in out
+
+
+def test_leaving_a_stage_prints_its_scope_entry_gaps_as_an_advisory(monkeypatch, tmp_path, capsys):
+    report = {"ready": False, "entries": [{"scope_entry": "app.acme.example"}],
+              "overall_gaps": ["scope-entry: app.acme.example — no-collection-evidence"]}
+    requested, _ = _wire(monkeypatch, tmp_path, current_phase="collect", work_items=[{"id": 1}],
+                         scope_reports={"collection": report})
+
+    _run(tmp_path, "consume-test")
+
+    err = capsys.readouterr().err
+    assert _phase(tmp_path) == "consume-test"
+    assert "scope-gate:collection" in requested
+    line = next(row for row in err.splitlines() if "[scope_stage_gaps]" in row)
+    assert "app.acme.example" in line and "no-collection-evidence" in line
+    assert "check-phase-readiness --phase collect --auto-redispatch" in line
+
+
+def test_an_unreadable_scope_gate_is_an_advisory_that_names_itself(monkeypatch, tmp_path, capsys):
+    _wire(monkeypatch, tmp_path, current_phase="consume-test", findings=[
+        {"slug": "VA-062", "workflow_status": "active"}])
+
+    def _broken(*_a, **_k):
+        raise RuntimeError("surfaces unavailable")
+
+    monkeypatch.setattr(transition_phase.coverage_checks, "build_scope_gate_report", _broken,
+                        raising=False)
+    _run(tmp_path, "verify")
+
+    err = capsys.readouterr().err
+    assert _phase(tmp_path) == "verify"
+    assert "consume-test scope-entry consumption gate check failed: surfaces unavailable" in err
+
+
+def _service(host: str) -> dict:
+    return {"id": hash(host) % 1000, "endpoint": f"https://{host}:443"}
+
+
+def test_the_phase_exit_review_is_a_separate_dispatch_at_scale(monkeypatch, tmp_path, capsys):
+    services = [_service(f"h{n}.acme.example") for n in range(3)]
+    _wire(monkeypatch, tmp_path, current_phase="recon", services=services)
+
+    _run(tmp_path, "collect")
+
+    line = next(row for row in capsys.readouterr().err.splitlines() if "[phase_exit_review]" in row)
+    assert "3 live host(s)" in line
+    assert "dispatch a read-only `recon-specialist` review" in line
+    assert "mode=review" in line
+
+
+def test_the_phase_exit_review_is_inline_below_the_line(monkeypatch, tmp_path, capsys):
+    _wire(monkeypatch, tmp_path, current_phase="recon", services=[_service("app.acme.example")])
+
+    _run(tmp_path, "collect")
+
+    line = next(row for row in capsys.readouterr().err.splitlines() if "[phase_exit_review]" in row)
+    assert "1 live host(s)" in line and "review inline" in line
+
+
+def test_the_next_block_points_each_track_at_its_doc_and_preview(monkeypatch):
+    from types import SimpleNamespace as _NS
+
+    class _Findings:
+        def __init__(self, *_a, **_k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_e):
+            return False
+
+        def get(self, path):
+            assert path == "findings?view=list", path
+            return [{"slug": "FIND-1", "verification_status": "confirmed"}]
+
+    monkeypatch.setattr(transition_phase, "AssessmentClient", _Findings)
+    cfg = _NS(base_url="http://example.test", engagement_key="eng")
+
+    code = "\n".join(transition_phase._next_block(
+        cfg, "code", "hunt", transition_phase.CODE_PHASES, []))
+    assert transition_phase.code_phase_doc("hunt") in code
+    assert "code-coverage --require-transition-ready verify-variant" in code
+
+    blue = "\n".join(transition_phase._next_block(
+        cfg, "blue", "respond", transition_phase.BLUE_PHASES, []))
+    assert "agent/operator-core-blue.md" in blue and "confirmed=1" in blue
+
+    done = "\n".join(transition_phase._next_block(
+        cfg, "web", "complete", transition_phase.WEB_PHASES, []))
+    assert "[>] complete" in done and "check-phase-readiness" not in done

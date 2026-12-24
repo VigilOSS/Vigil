@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import ipaddress
 import itertools
+import json
 from pathlib import Path
 from typing import Any
 
@@ -48,23 +49,54 @@ from assess.lib.scope import (
 # its header, and whether each item also carries its follow-up condition. Only
 # the high-risk block adds the resolve-them line after its items.
 _SURFACE_COVERAGE_BLOCKS: tuple[tuple[str, str, bool], ...] = (
-    ("unresolved_surfaces", "Uncovered surfaces remain:", False),
-    ("partially_covered_surfaces", "Partially covered surfaces need follow-up:", True),
+    ("unresolved_surfaces", "Discovered surfaces linked to a reportable finding:", False),
+    (
+        "partially_covered_surfaces",
+        "Partially covered surfaces linked to a reportable finding need follow-up:",
+        True,
+    ),
     ("high_risk_deferred_surfaces", "High-risk surfaces cannot remain deferred:", False),
 )
+
+#: Surface ids printed inline in the finding-host advisory before the rest are
+#: counted and pointed at the full read.
+_FINDING_HOST_SURFACE_ID_LIMIT = 10
+
+
+def _finding_host_surface_lines(readiness: dict) -> list[str]:
+    """The advisory for open surfaces that only share a host with a finding."""
+    rows = [row for row in readiness.get("finding_host_surfaces") or [] if isinstance(row, dict)]
+    if not rows:
+        return []
+    ids = [str(row.get("id")) for row in rows if row.get("id") is not None]
+    shown = ", ".join(ids[:_FINDING_HOST_SURFACE_ID_LIMIT])
+    omitted = len(ids) - min(len(ids), _FINDING_HOST_SURFACE_ID_LIMIT)
+    more = f" and {omitted} more" if omitted else ""
+    return [
+        f"surface coverage advisory: {len(rows)} open surface(s) share a host with a "
+        f"reportable finding but no finding link (surface {shown}{more}); they do not "
+        "block. `vigil assess fetch coverage-readiness` lists every one under "
+        "finding_host_surfaces. Resolve each with `vigil assess resolve surface <id> "
+        "--status covered|not_applicable --rationale \"...\"`, or link the surface a "
+        "finding was found on with `vigil assess finding link <slug> --target-kind "
+        "surface --target-id <id>`."
+    ]
 
 
 def render_surface_coverage(readiness: Any) -> tuple[bool, list[str], list[str]]:
     """Render the surface-coverage gate from a ``/coverage-readiness`` payload.
 
-    Returns ``(ready, ok_lines, blocker_lines)``. ``ready`` is the gate verdict;
-    ``blocker_lines`` enumerate uncovered / partially-covered / high-risk-deferred
-    surfaces (the old ``check-coverage`` stderr block) and ``ok_lines`` carry the
-    success line. The caller decides exit code + stream.
+    Returns ``(ready, info_lines, blocker_lines)``. ``ready`` is the gate
+    verdict; ``blocker_lines`` enumerate the finding-linked discovered and
+    partially-covered surfaces and the high-risk deferred ones. ``info_lines``
+    carry the success line when ready and, either way, the advisory for open
+    surfaces that only share a host with a finding. The caller decides exit
+    code + stream.
     """
     if not isinstance(readiness, dict):
         return False, [], ["surface-coverage: unexpected response from backend"]
 
+    advisory = _finding_host_surface_lines(readiness)
     if readiness.get("ready", False):
         count = readiness.get("surface_count")
         if count == 0:
@@ -76,8 +108,8 @@ def render_surface_coverage(readiness: Any) -> tuple[bool, list[str], list[str]]
                 "endpoints <source>`"
             ], []
         if type(count) is int:
-            return True, [f"surface coverage: ok ({count} surfaces checked)"], []
-        return True, ["surface coverage: ok"], []
+            return True, [f"surface coverage: ok ({count} surfaces checked)", *advisory], []
+        return True, ["surface coverage: ok", *advisory], []
 
     blockers: list[str] = []
     for key, header, with_followup in _SURFACE_COVERAGE_BLOCKS:
@@ -97,7 +129,7 @@ def render_surface_coverage(readiness: Any) -> tuple[bool, list[str], list[str]]
         blockers.append(
             "Resolve them as covered or not_applicable before finishing Test/Report."
         )
-    return False, [], blockers
+    return False, advisory, blockers
 
 
 # ===========================================================================
@@ -237,12 +269,13 @@ def render_stage_audit(audit: Any) -> tuple[bool, list[str]]:
     phase = str(audit.get("phase") or "")
     expected = [s for s in (audit.get("expected_stages") or [])]
     gaps = [g for g in (audit.get("gaps") or []) if isinstance(g, dict)]
+    settled = _settled_stage_lines(audit)
 
     if not gaps:
         return False, [
-            f"stage-completion audit ({phase} pipeline): ok — all "
-            f"{len(expected)} expected stage(s) ran to completion"
-        ]
+            f"stage-completion audit ({phase} pipeline): ok — none of the "
+            f"{len(expected)} expected stage(s) is open"
+        ] + settled
 
     lines = [
         f"stage-completion audit ({phase} pipeline): {len(gaps)} open stage gap(s) "
@@ -250,18 +283,37 @@ def render_stage_audit(audit: Any) -> tuple[bool, list[str]]:
     ]
     lines.extend(f"  - {line}" for line in stage_gap_lines(gaps))
     lines.append(f"  {STAGE_GAP_RESOLUTION}")
+    lines.extend(settled)
     return True, lines
 
 
-#: How an open pipeline-stage gap is resolved. A coverage deferral records an
-#: intentionally skipped host objective; it does not mark the stage complete,
-#: so the gap also goes in the handoff (agent/skills/phase-qc/SKILL.md).
+def _settled_stage_lines(audit: dict) -> list[str]:
+    """Stages that are not gaps without a clean run: deferred on record, or
+    left off the checklist because the scope gives them nothing to do."""
+    lines: list[str] = []
+    for row in audit.get("deferred_stages") or []:
+        if not isinstance(row, dict):
+            continue
+        ids = ", ".join(str(i) for i in row.get("decision_ids") or [])
+        lines.append(
+            f"  ~ {row.get('stage')} ({row.get('label')}): deferred by coverage_deferral "
+            f"decision {ids}: {row.get('reason') or 'no reason recorded'}"
+        )
+    for row in audit.get("not_applicable_stages") or []:
+        if isinstance(row, dict):
+            lines.append(
+                f"  ~ {row.get('stage')} ({row.get('label')}): not applicable: {row.get('reason')}"
+            )
+    return lines
+
+
+#: How an open pipeline-stage gap is resolved: a clean re-run satisfies the
+#: stage, and a stage deferral (the record the audit reads) reports it deferred.
 STAGE_GAP_RESOLUTION = (
-    "Re-run each stage that is still worth running; for a host objective skipped "
-    "on purpose, record `vigil assess agent decision --kind coverage_deferral "
-    "--surfaced-to-user --payload-json '{\"host\":\"<host>\",\"deferred_objectives\":"
-    "[\"<objective>\"],\"reason\":\"<why>\"}'` and name the remaining stage gap in "
-    "the handoff."
+    "Re-run each stage that is still worth running; for a stage skipped on purpose "
+    "record `vigil assess agent decision --kind coverage_deferral --surfaced-to-user "
+    "--payload-json '{\"engagement_wide\": true, \"deferred_stages\": [\"<stage>\"], "
+    "\"reason\": \"<why>\"}'`, which reports the stage as deferred."
 )
 
 
@@ -1475,15 +1527,66 @@ def build_scope_coverage_report(
     }
 
 
+def build_scope_gate_report(
+    client: AssessmentClient,
+    *,
+    engagement_dir: str,
+    engagement_key: str,
+    stage: str,
+    strict_vendor_saas: bool = False,
+) -> dict[str, Any]:
+    """Read scope.json and the backend rows the per-scope-entry gate needs,
+    then build its report.
+
+    Raises ``ValueError`` naming the problem when scope.json is missing,
+    unreadable or has a non-list ``hosts``; backend read errors
+    (``AssessError``) propagate. Callers decide how a failure exits.
+    """
+    scope_path = Path(engagement_dir) / "scope.json"
+    if not scope_path.is_file():
+        raise ValueError(f"scope.json not found at {scope_path}")
+    try:
+        scope_data = json.loads(scope_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"unable to read scope.json: {exc}") from exc
+    if not isinstance(scope_data, dict) or not isinstance(scope_data.get("hosts") or [], list):
+        raise ValueError("scope.json `hosts` must be a list")
+
+    services = client.get("services")
+    pager = getattr(client, "get_all_pages", None)
+    surfaces = pager("surfaces") if callable(pager) else client.get("surfaces")
+    decided_hosts = _vendor_saas_decided_hosts(client)
+    work_by_host = _load_work_items_by_host(client)
+    return build_scope_coverage_report(
+        engagement_key=engagement_key,
+        scope_data=scope_data,
+        services=services if isinstance(services, list) else [],
+        surfaces=surfaces if isinstance(surfaces, list) else [],
+        work_by_host=work_by_host,
+        decided_hosts=decided_hosts,
+        required_stage=stage,
+        # The backend work buffer is the single store: "present" means it has rows.
+        buffer_present=bool(work_by_host),
+        strict_vendor_saas=strict_vendor_saas,
+    )
+
+
 def render_scope_coverage_text(report: dict[str, Any], *, verbose: bool) -> list[str]:
     """Render the per-scope-entry report as text lines (old _render_text)."""
     lines: list[str] = []
     entries = report["entries"]
     ready = report["ready"]
     stage = report["required_stage"]
-    header = f"scope-coverage: {'ok' if ready else 'blocked'}"
-    if stage:
-        header = f"{header} (stage={stage})"
+    if ready:
+        header = "scope-coverage: ok"
+        if stage:
+            header = f"{header} (stage={stage})"
+    else:
+        where = f"stage={stage}; " if stage else ""
+        header = (
+            f"scope-coverage: gaps ({where}advisory: transition-phase does not "
+            "refuse on these)"
+        )
     lines.append(header)
     if not entries:
         lines.append("  (no scope entries in scope.json `hosts`)")
@@ -1571,7 +1674,11 @@ def annotate_by_host_payload(payload: dict[str, Any]) -> dict[str, Any]:
                     "deferred": bool(cell.get("deferred")),
                 }
                 if "waf_detected" in cell:
-                    outcomes[name]["waf_detected"] = bool(cell["waf_detected"])
+                    # None is "not measured on this host" (ADR 0015), never False.
+                    detected = cell["waf_detected"]
+                    outcomes[name]["waf_detected"] = None if detected is None else bool(detected)
+                if "engagement_waf_intel" in cell:
+                    outcomes[name]["engagement_waf_intel"] = bool(cell["engagement_waf_intel"])
             unmet = [
                 name
                 for name in objectives
@@ -1720,6 +1827,7 @@ def render_per_host_section(section: dict[str, Any], warnings: list[str]) -> lis
         return lines
     if hosts:
         lines.append("  objectives: " + ", ".join(objectives))
+        unknown_waf = False
         for row in hosts:
             host = row.get("host", "")
             outcomes = row.get("outcomes", {})
@@ -1730,10 +1838,18 @@ def render_per_host_section(section: dict[str, Any], warnings: list[str]) -> lis
                     marker = "D"
                 elif cell.get("met"):
                     marker = "Y"
+                elif cell.get("waf_detected") is None and cell.get("engagement_waf_intel"):
+                    marker = "?"
+                    unknown_waf = True
                 else:
                     marker = "N"
                 cells.append(f"{objective}={marker}")
             lines.append(f"  - {host}: {', '.join(cells)}")
+        if unknown_waf:
+            lines.append(
+                "  ? waf_tier: not measured on this host; engagement-level WAF intel names "
+                "no host, so whether a WAF fronts it is unknown (still unmet)."
+            )
     if discovered_summary:
         count = discovered_summary.get("discovered_count", 0)
         with_unmet = discovered_summary.get("hosts_with_unmet_count", 0)
@@ -1911,13 +2027,26 @@ def dispatched_hosts_from_rows(
     return out
 
 
+def _waf_cell(per_host_row: dict[str, Any] | None) -> dict[str, Any]:
+    return ((per_host_row or {}).get("outcomes") or {}).get("waf_tier") or {}
+
+
 def _host_waf_flag(per_host_row: dict[str, Any] | None) -> bool:
-    if not per_host_row:
-        return False
-    # ``met`` says the tier was measured (a measured negative is met);
-    # ``waf_detected`` says whether a WAF fronts the host.
-    cell = (per_host_row.get("outcomes") or {}).get("waf_tier") or {}
-    return bool(cell.get("waf_detected"))
+    """Whether a WAF fronts, or may front, the host.
+
+    ``waf_detected`` is the measured answer; on an unmeasured host (None)
+    engagement-level WAF intel still routes a thin host to a browser reprobe,
+    which ``_host_waf_measured`` lets the ledger mark as unconfirmed.
+    """
+    cell = _waf_cell(per_host_row)
+    detected = cell.get("waf_detected")
+    if detected is None:
+        return bool(cell.get("engagement_waf_intel"))
+    return bool(detected)
+
+
+def _host_waf_measured(per_host_row: dict[str, Any] | None) -> bool:
+    return _waf_cell(per_host_row).get("waf_detected") is not None
 
 
 def build_coverage_ledger(
@@ -2000,6 +2129,7 @@ def build_coverage_ledger(
         has_recorded_verdict = bool(verdict and verdict.get("cleared")) or bool(clearing_records)
         per_host_row = per_host_rows.get(host)
         waf = _host_waf_flag(per_host_row)
+        waf_measured = _host_waf_measured(per_host_row)
         lane_roles = sorted(dispatched_hosts.get(host, []))
         dedicated_lane = bool(lane_roles)
         deferral_ids = [
@@ -2033,6 +2163,7 @@ def build_coverage_ledger(
                 "real_app_reason": real_app_reason,
                 "api_auth_graphql": api_auth_graphql,
                 "waf": waf,
+                "waf_measured": waf_measured,
                 "needs_browser_reprobe": state == COVERAGE_STATE_NEEDS_BROWSER_REPROBE,
                 "dedicated_lane": dedicated_lane,
                 "lane_roles": lane_roles,
@@ -2125,7 +2256,7 @@ def render_coverage_ledger_text(ledger: dict[str, Any]) -> list[str]:
         vshort = "+".join(parts) if row.get("has_recorded_verdict") and parts else "-"
         flags = []
         if row.get("waf"):
-            flags.append("waf")
+            flags.append("waf" if row.get("waf_measured", True) else "waf?")
         if row.get("api_auth_graphql"):
             flags.append("api/auth")
         if row.get("dedicated_lane"):
@@ -2398,6 +2529,7 @@ def render_dispatch_coverage_block(
 __all__ = [
     "BUCKET_SKILLS",
     "render_surface_coverage",
+    "build_scope_gate_report",
     "render_report_readiness",
     "render_intel_readiness",
     "render_stage_audit",

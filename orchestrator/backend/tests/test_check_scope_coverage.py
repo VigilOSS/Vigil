@@ -403,6 +403,7 @@ def _run(
     include_discovered: bool = False,
     auto_redispatch: bool = False,
     max_recommendations: int = 10,
+    strict: bool = True,
     per_host_payload=None,
     work_items=None,
     work_items_error=None,
@@ -445,7 +446,9 @@ def _run(
                     depth=False,
                     by_app_unit=False,
                     include_intel=False,
-                    strict=False,
+                    # The stage gate is advisory: --strict is what makes a
+                    # failed gate exit 1, which most cases here assert.
+                    strict=strict,
                     strict_deep=False,
                 )
             )
@@ -827,7 +830,7 @@ def test_unreadable_work_buffer_fails_closed_instead_of_claiming_readiness(monke
     assert exit_code == 1
 
     captured = capsys.readouterr()
-    assert "unable to read work buffer" in captured.err
+    assert "failed to read work buffer" in captured.err
     assert "terminal_reason" in captured.err
 
 

@@ -134,8 +134,8 @@ def register_blue_parser(sub: argparse._SubParsersAction) -> None:
             "  verify         verify a finding (blue vocab -> CLI storage)\n"
             "  propose-contain  record a containment proposal (operator-approved before execute)\n"
             "  contain        record an approved, already-executed containment action\n"
-            "  report         dispatch report-writer to render the incident report\n"
-            "  closeout       dispatch report-writer to render a customer-facing closeout\n"
+            "  report         register a report-writer dispatch for the incident report\n"
+            "  closeout       register a report-writer dispatch for a customer-facing closeout\n"
             "\n"
             "Typical human start:\n"
             "  vigil blue engage                                   # interactive picker\n"
@@ -326,14 +326,14 @@ def register_blue_parser(sub: argparse._SubParsersAction) -> None:
     contain_p.add_argument("-k", "--engagement-key", default=None)
     contain_p.add_argument("--select", action="store_true")
 
-    report_p = blue_sub.add_parser("report", help="(operator) Dispatch report-writer to render the blue incident report")
+    report_p = blue_sub.add_parser("report", help="(operator) Register a report-writer dispatch for the blue incident report; launch it from the printed launch message")
     report_p.add_argument("-k", "--engagement-key", default=None)
     report_p.add_argument("--select", action="store_true")
     report_p.add_argument("--template", default=None)
     report_p.add_argument("--agent-id", default=None)
     _add_report_dispatch_options(report_p)
 
-    closeout_p = blue_sub.add_parser("closeout", help="(operator) Dispatch report-writer to render a customer-facing closeout summary")
+    closeout_p = blue_sub.add_parser("closeout", help="(operator) Register a report-writer dispatch for a customer-facing closeout summary; launch it from the printed launch message")
     closeout_p.add_argument("-k", "--engagement-key", default=None)
     closeout_p.add_argument("--select", action="store_true")
     closeout_p.add_argument("--agent-id", default=None)
@@ -1645,7 +1645,7 @@ def _cmd_report(args: argparse.Namespace, install_root: Path) -> None:
     report_context = _blue_report_prompt_context(scope, eng_dir, "incident report")
     report_context.update(_operator_prompt_context(args, eng_dir))
     # Pre-flight: emit the gathered report-findings table so the operator sees
-    # the input set before report-writer is dispatched.
+    # the input set before the report-writer dispatch is registered.
     preflight_rc = _run_assess(install_root, eng_dir, ["finding", "report", "--mode", "final"], check=False)
     if preflight_rc != 0:
         raise SystemExit(preflight_rc)
@@ -1663,32 +1663,7 @@ def _cmd_report(args: argparse.Namespace, install_root: Path) -> None:
     # dispatch without operator-supplied --agent-id, and so the operator can
     # reference the id later (handoff, done, render-handoff).
     agent_id = getattr(args, "agent_id", None) or f"report-writer-{uuid.uuid4().hex[:8]}"
-    print(f"[vigil blue] dispatched with agent-id={agent_id}", file=sys.stderr)
-    rc = _run_assess(
-        install_root,
-        eng_dir,
-        [
-            "agent",
-            "start",
-            "--role",
-            "report-writer",
-            "--skills",
-            "report-generation",
-            "--task",
-            task,
-            "--dispatch-mode",
-            "deep-manual",
-            "--agent-id",
-            agent_id,
-            "--no-target-traffic",
-            *_report_dispatch_passthrough(args),
-            "--prompt-context-json",
-            json.dumps(report_context),
-        ],
-        check=False,
-    )
-    if rc != 0:
-        raise SystemExit(rc)
+    _register_report_writer(install_root, eng_dir, args, agent_id, task, report_context)
 
 
 # ---------------------------------------------------------------------------
@@ -1716,7 +1691,22 @@ def _cmd_closeout(args: argparse.Namespace, install_root: Path) -> None:
         "Use active blue-team language and avoid red-team report vocabulary."
     )
     agent_id = getattr(args, "agent_id", None) or f"closeout-writer-{uuid.uuid4().hex[:8]}"
-    print(f"[vigil blue] dispatched with agent-id={agent_id}", file=sys.stderr)
+    _register_report_writer(install_root, eng_dir, args, agent_id, task, closeout_context)
+
+
+def _register_report_writer(
+    install_root: Path,
+    eng_dir: Path,
+    args: argparse.Namespace,
+    agent_id: str,
+    task: str,
+    prompt_context: dict,
+) -> None:
+    """Register a report-writer dispatch through `agent start` and say what it did.
+
+    `agent start` records the dispatch and prints its launch receipt; it starts
+    no process, so the operator still has to launch the writer in their client.
+    """
     rc = _run_assess(
         install_root,
         eng_dir,
@@ -1736,12 +1726,24 @@ def _cmd_closeout(args: argparse.Namespace, install_root: Path) -> None:
             "--no-target-traffic",
             *_report_dispatch_passthrough(args),
             "--prompt-context-json",
-            json.dumps(closeout_context),
+            json.dumps(prompt_context),
         ],
         check=False,
     )
     if rc != 0:
+        print(
+            f"[vigil blue] report-writer dispatch agent-id={agent_id} was not registered "
+            f"(vigil assess agent start exited {rc}; its error is above).",
+            file=sys.stderr,
+        )
         raise SystemExit(rc)
+    print(
+        f"[vigil blue] registered report-writer dispatch agent-id={agent_id}; nothing is running "
+        "yet. Launch the writer by giving the receipt's launch message (printed above under "
+        '"## Launch message") to a report-writer subagent in your client. A receipt with '
+        "launch_required=false authorizes no new launch: follow its note instead.",
+        file=sys.stderr,
+    )
 
 
 def _report_dispatch_passthrough(args: argparse.Namespace) -> list[str]:

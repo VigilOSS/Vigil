@@ -416,8 +416,8 @@ def test_partially_covered_surface_not_finding_linked_is_advisory(client, isolat
 
 
 def test_partially_covered_surface_linked_to_active_finding_blocks(client, isolate_settings):
-    """L1-2 — a partially-covered surface DOES block when it is linked to an
-    active (reportable) finding on the same host: the finding makes the residual
+    """L1-2 — a partially-covered surface DOES block when a structured link ties
+    it to an active (reportable) finding: the finding makes the residual
     follow-up load-bearing."""
     created, surface_id = _seeded_surface(client, isolate_settings)
 
@@ -431,6 +431,7 @@ def test_partially_covered_surface_linked_to_active_finding_blocks(client, isola
         "evidence_ref": "findings.md",
         "source_name": "test",
         "provenance": {"agent_id": AUTHOR_AGENT_ID},
+        "surface_id": surface_id,
     }
     resp = client.post(f"{ASSESSMENT_BASE}/findings", json=finding)
     assert resp.status_code in {200, 201}, resp.text

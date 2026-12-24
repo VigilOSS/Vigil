@@ -10,9 +10,10 @@ composition and the stable-name invariant.
 """
 from __future__ import annotations
 
-import pytest
-
+import json
 import importlib
+
+import pytest
 
 from app.services import state_manager
 from tests.test_engagements_api import write_engagement
@@ -226,6 +227,14 @@ def _seed_command_run(
     )
 
 
+def _set_scope_hosts(isolate_settings, hosts: list[str]) -> None:
+    scope_path = isolate_settings["engagements_dir"] / ENGAGEMENT_KEY / "scope.json"
+    scope = json.loads(scope_path.read_text(encoding="utf-8"))
+    scope["scope_hosts"] = list(hosts)
+    scope["scope"] = list(hosts)
+    scope_path.write_text(json.dumps(scope), encoding="utf-8")
+
+
 def _seed_clean_recon_pipeline(eng_id: int) -> None:
     """Record one cleanly-successful run for every recon EXPECTED stage."""
     for command in (
@@ -238,12 +247,13 @@ def _seed_clean_recon_pipeline(eng_id: int) -> None:
         _seed_command_run(eng_id, command=command, status="completed", return_code=0)
 
 
-def test_stage_audit_flags_timed_out_crawl_and_never_run_historical(eng_id):
+def test_stage_audit_flags_timed_out_crawl_and_never_run_historical(isolate_settings, eng_id):
     """A recon ledger with a timed-out katana AND no gau run flags BOTH gaps.
 
     This is the exact false-GREEN the audit exists to catch: katana timed out
     (partial corpus) and gau never ran, yet the durable-state gate was green.
     """
+    _set_scope_hosts(isolate_settings, ["*.example.com"])
     # Stages that ran cleanly so they are NOT flagged.
     _seed_command_run(eng_id, command="dnsx -l hosts.txt", status="completed", return_code=0)
     _seed_command_run(eng_id, command="httpx -l hosts.txt", status="completed", return_code=0)
@@ -266,8 +276,9 @@ def test_stage_audit_flags_timed_out_crawl_and_never_run_historical(eng_id):
     assert set(audit["satisfied_stages"]) == {"subdomain_enum", "http_liveness", "secret_mining"}
 
 
-def test_stage_audit_clean_ledger_has_no_gaps(eng_id):
+def test_stage_audit_clean_ledger_has_no_gaps(isolate_settings, eng_id):
     """When every EXPECTED recon stage ran cleanly the audit reports no gaps."""
+    _set_scope_hosts(isolate_settings, ["*.example.com"])
     _seed_clean_recon_pipeline(eng_id)
     audit = pr_mod.stage_completion_audit(eng_id, "recon")
     assert audit["applicable"] is True
@@ -305,6 +316,89 @@ def test_stage_audit_flags_partial_results(eng_id):
     assert int(running["id"]) in gaps["crawl"]["command_run_ids"]
 
 
+@pytest.mark.parametrize(
+    "hosts,expects_enum",
+    [
+        (["example.com"], False),
+        (["https://app.example.com/login", "api.example.com"], False),
+        (["*.example.com"], True),
+        (["*test*.example.com"], True),
+        (["192.0.2.0/28"], True),
+        (["api.example.com", "*.example.com"], True),
+    ],
+)
+def test_subdomain_enum_is_expected_only_where_scope_has_hosts_to_enumerate(
+    isolate_settings, eng_id, hosts, expects_enum
+):
+    """A scope of literal hosts admits no subdomain an enumeration could find,
+    so the stage is listed as not applicable instead of reported as a gap no
+    record can close."""
+    _set_scope_hosts(isolate_settings, hosts)
+    audit = pr_mod.stage_completion_audit(eng_id, "recon")
+    gap_stages = {gap["stage"] for gap in audit["gaps"]}
+    not_applicable = {row["stage"]: row for row in audit["not_applicable_stages"]}
+    if expects_enum:
+        assert "subdomain_enum" in audit["expected_stages"]
+        assert "subdomain_enum" in gap_stages
+        assert "subdomain_enum" not in not_applicable
+    else:
+        assert "subdomain_enum" not in audit["expected_stages"]
+        assert "subdomain_enum" not in gap_stages
+        assert not_applicable["subdomain_enum"]["reason"]
+    assert audit["open_gap_count"] == len(audit["gaps"])
+
+
+def test_stage_deferral_marks_the_stage_deferred_and_closes_its_gap(client, isolate_settings, eng_id):
+    _set_scope_hosts(isolate_settings, ["*.example.com"])
+    response = client.post(
+        f"{ASSESSMENT_BASE}/dispatch-decisions",
+        json={
+            "kind": "coverage_deferral",
+            "payload": {
+                "engagement_wide": True,
+                "deferred_stages": ["historical_urls"],
+                "reason": "program forbids archive mining",
+            },
+            "surfaced_to_user": True,
+        },
+    )
+    assert response.status_code in {200, 201}, response.text
+    decision_id = int(response.json()["id"])
+
+    audit = pr_mod.stage_completion_audit(eng_id, "recon")
+    assert "historical_urls" not in {gap["stage"] for gap in audit["gaps"]}
+    deferred = {row["stage"]: row for row in audit["deferred_stages"]}
+    assert deferred["historical_urls"]["decision_ids"] == [decision_id]
+    assert deferred["historical_urls"]["reason"] == "program forbids archive mining"
+    assert "historical_urls" in audit["expected_stages"]
+    assert audit["open_gap_count"] == len(audit["gaps"])
+    # The deferral is a stage record only: no host reads it as a deferred objective.
+    state_manager.record_service(
+        eng_id, endpoint="app.example.com", protocol="tcp", port=None, service="",
+        state="up", coverage_status="pending", banner="", notes="",
+        discovered_by="test", target_identity=None,
+    )
+    per_host = state_manager.per_host_coverage(eng_id)
+    assert per_host["hosts"]
+    assert all(not row["deferrals"] for row in per_host["hosts"])
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"engagement_wide": True, "deferred_stages": ["not_a_stage"], "reason": "x"},
+        {"host": "app.example.com", "deferred_stages": ["crawl"], "reason": "x"},
+        {"engagement_wide": True, "reason": "x"},
+    ],
+)
+def test_malformed_stage_deferral_is_refused(client, eng_id, payload):
+    response = client.post(
+        f"{ASSESSMENT_BASE}/dispatch-decisions",
+        json={"kind": "coverage_deferral", "payload": payload, "surfaced_to_user": True},
+    )
+    assert response.status_code == 422, response.text
+
+
 def test_stage_audit_not_applicable_for_phase_without_expected_stages(eng_id):
     """Phases with no EXPECTED-STAGE checklist (verify) report applicable=False."""
     audit = pr_mod.stage_completion_audit(eng_id, "verify")
@@ -322,3 +416,45 @@ def test_phase_readiness_folds_stage_audit_into_recon_and_collect_only(eng_id):
     for phase in ("consume-test", "verify", "exploit", "report"):
         payload = state_manager.phase_readiness(eng_id, phase)
         assert "stage_audit" not in payload, phase
+
+
+# ---------------------------------------------------------------------------
+# G-04: the phase payload's ``blockers`` carry the coverage blocker the report
+# gate raises, so ``ready: false`` never arrives with an empty list.
+# ---------------------------------------------------------------------------
+
+
+def test_non_report_phase_blockers_name_the_coverage_blocker_and_where_it_blocks(client, eng_id):
+    surface = client.post(
+        f"{ASSESSMENT_BASE}/surfaces",
+        json={
+            "surface_type": "privileged_write",
+            "target_descriptor": "https://example.com/admin",
+            "source_name": "recon-specialist",
+            "rationale": "admin panel",
+        },
+    ).json()
+    patched = client.patch(
+        f"{ASSESSMENT_BASE}/surfaces/{surface['id']}",
+        json={"status": "deferred", "rationale": "out of the test window"},
+    )
+    assert patched.status_code == 200, patched.text
+
+    for phase in ("recon", "consume-test", "exploit"):
+        payload = state_manager.phase_readiness(eng_id, phase)
+        assert payload["ready"] is False
+        assert [b["kind"] for b in payload["blockers"]] == ["coverage"], payload["blockers"]
+        blocker = payload["blockers"][0]
+        assert blocker["blocks_at"] == "report"
+        assert blocker["high_risk_deferred_surfaces"] == 1
+        assert blocker["surface_ids"] == [surface["id"]]
+
+    report = state_manager.phase_readiness(eng_id, "report")
+    coverage = [b for b in report["blockers"] if b["kind"] == "coverage"]
+    assert coverage and coverage[0]["surface_ids"] == [surface["id"]]
+
+
+def test_ready_phase_has_no_blockers(eng_id):
+    payload = state_manager.phase_readiness(eng_id, "consume-test")
+    assert payload["ready"] is True
+    assert payload["blockers"] == []

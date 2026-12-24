@@ -11,6 +11,7 @@ import secrets
 import stat
 import zipfile
 from contextlib import nullcontext
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Mapping
@@ -99,6 +100,23 @@ def _canonical_json(value: Any) -> str:
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+@dataclass(frozen=True)
+class Blocker:
+    """One export blocker: a stable ``code`` that selects its guidance, and the
+    message that says what is wrong. Readiness payloads keep ``blockers`` as the
+    messages and add the code to each ``items`` row."""
+
+    code: str
+    message: str
+
+    def __str__(self) -> str:
+        return self.message
+
+
+class _MissingFile(HTTPException):
+    """``_read_stable_file`` found no file at the path, as opposed to one it refused."""
 
 
 def _normalize_package_relative_path(path_value: str) -> str:
@@ -235,7 +253,7 @@ def _read_stable_file(
     )
     descriptor = artifact_index._open_registered_artifact(root, normalized)
     if descriptor is None:
-        raise HTTPException(
+        raise _MissingFile(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"{label} is missing: {normalized}",
         )
@@ -416,7 +434,7 @@ def _workspace_state(
         )
     markdown_sha256 = _sha256(markdown)
     context = _load_context(context_bytes)
-    blockers: list[str] = []
+    blockers: list[Blocker] = []
     guidance = context.get("recipient_guidance")
     if guidance is not None and (
         not isinstance(guidance, dict)
@@ -437,20 +455,24 @@ def _workspace_state(
         )
     except HTTPException as exc:
         external_body = b""
-        blockers.append(str(exc.detail))
+        blockers.append(Blocker("external_body_unreadable", str(exc.detail)))
     if str(context.get("slug") or "") != slug:
-        blockers.append("submission context names a different finding")
+        blockers.append(Blocker("workspace_unbound", "submission context names a different finding"))
     if str(context.get("submission_path") or "") != normalized_submission:
-        blockers.append("submission context names a different Markdown path")
+        blockers.append(Blocker("workspace_unbound", "submission context names a different Markdown path"))
     if str(context.get("submission_sha256") or "") != markdown_sha256:
-        blockers.append("submission context does not bind the current Markdown bytes")
+        blockers.append(Blocker("workspace_unbound", "submission context does not bind the current Markdown bytes"))
     if str(context.get("external_body_sha256") or "") != _sha256(external_body):
-        blockers.append("submission context does not bind the current external body bytes")
+        blockers.append(Blocker(
+            "workspace_unbound", "submission context does not bind the current external body bytes",
+        ))
     if str(context.get("mode") or "") != "final":
-        blockers.append("workspace is a draft render; create a final render before export")
+        blockers.append(Blocker(
+            "draft_render", "workspace is a draft render; create a final render before export",
+        ))
     source = context.get("source_finding")
     if not isinstance(source, dict):
-        blockers.append("submission context has no source finding snapshot")
+        blockers.append(Blocker("workspace_unbound", "submission context has no source finding snapshot"))
         source = {}
     expected_source = {
         "id": finding.get("id"),
@@ -460,38 +482,52 @@ def _workspace_state(
         "verification_status": finding.get("verification_status"),
     }
     if any(source.get(key) != value for key, value in expected_source.items()):
-        blockers.append("submission workspace is stale relative to the current finding")
+        blockers.append(Blocker(
+            "workspace_stale", "submission workspace is stale relative to the current finding",
+        ))
     if finding.get("workflow_status") not in _REPORTABLE_STATUSES:
-        blockers.append(
-            f"finding workflow_status={finding.get('workflow_status')!r} is not reportable"
-        )
+        blockers.append(Blocker(
+            "finding_not_reportable",
+            f"finding workflow_status={finding.get('workflow_status')!r} is not reportable",
+        ))
     if finding.get("verification_status") not in {"confirmed", "downgraded"}:
-        blockers.append("finding is not currently verified as confirmed or downgraded")
+        blockers.append(Blocker(
+            "finding_unverified", "finding is not currently verified as confirmed or downgraded",
+        ))
     if context.get("missing") != []:
-        blockers.append("submission context still has proof-critical missing fields")
+        blockers.append(Blocker(
+            "missing_fields", "submission context still has proof-critical missing fields",
+        ))
     proof = context.get("proof")
     if not isinstance(proof, dict) or proof.get("has_durable_proof") is not True:
-        blockers.append("submission context has no durable proof")
+        blockers.append(Blocker("no_durable_proof", "submission context has no durable proof"))
     if context.get("hygiene_warnings") != []:
-        blockers.append("submission context still has hygiene warnings")
+        blockers.append(Blocker("hygiene_warnings", "submission context still has hygiene warnings"))
     if context.get("readiness_blockers") != [] or str(
         context.get("readiness_error") or ""
     ):
-        blockers.append("submission context still has readiness blockers")
+        blockers.append(Blocker(
+            "render_readiness_blockers", "submission context still has readiness blockers",
+        ))
     audit = finding.get("verification_audit")
     if not isinstance(audit, dict) or int(audit.get("proof_receipt_total") or 0) < 1:
-        blockers.append("finding has no current verification proof receipt")
+        blockers.append(Blocker(
+            "no_proof_receipt", "finding has no current verification proof receipt",
+        ))
     if isinstance(audit, dict) and audit.get("claim_review_pending"):
-        blockers.append("finding claim change awaits an independent equivalence review or new verification")
+        blockers.append(Blocker(
+            "claim_review_pending",
+            "finding claim change awaits an independent equivalence review or new verification",
+        ))
     with get_connection() as connection:
         proof_issues = proof_evidence_health_issues_for_finding(
             connection, engagement_id, int(finding["id"])
         )
     if proof_issues:
-        blockers.append("finding has unhealthy required proof evidence")
+        blockers.append(Blocker("unhealthy_proof", "finding has unhealthy required proof evidence"))
     for row in _target_readiness_blockers(engagement_id, slug, report):
         detail = str(row.get("detail") or row.get("kind") or "readiness blocker")
-        blockers.append(f"report readiness: {detail}")
+        blockers.append(Blocker("report_readiness", f"report readiness: {detail}"))
 
     artifact = None
     if require_registered:
@@ -648,6 +684,51 @@ _PACKET_REVIEW_LABELS = {
     "blind_triage_verdict": "blind triage",
     "submission_qc_verdict": "submission QC",
 }
+# The blocker code each review's currency causes carry, per decision kind.
+_REVIEW_BLOCKER_CODES = {
+    "blind_triage_verdict": {
+        "missing": "blind_triage_missing",
+        "not_accepted": "blind_triage_not_accepted",
+        "packet_invalid": "blind_triage_packet_invalid",
+        "package_changed": "blind_triage_package_changed",
+        "brief_unreadable": "blind_triage_brief_unreadable",
+        "brief_changed": "blind_triage_brief_changed",
+        "rubric_unreadable": "blind_triage_rubric_unreadable",
+        "rubric_changed": "blind_triage_rubric_changed",
+    },
+    "submission_qc_verdict": {
+        "missing": "submission_qc_missing",
+        "not_accepted": "submission_qc_not_accepted",
+        "packet_invalid": "submission_qc_packet_invalid",
+        "package_changed": "submission_qc_package_changed",
+        "brief_unreadable": "submission_qc_brief_unreadable",
+        "brief_changed": "submission_qc_brief_changed",
+    },
+}
+_RUBRIC_PATH = "agent/skills/blind-triage/SKILL.md"
+_RUBRIC_VERSION = re.compile(r"[1-9][0-9]*")
+
+
+def _rubric_version(rubric: bytes) -> str | None:
+    """The positive-integer ``rubric_version`` in the rubric's frontmatter, else None.
+
+    The same rule as ``export triage-packet``'s ``rubric_version``, which records
+    the value in each packet under ``inputs.verdict_rubric.rubric_version``.
+    """
+    try:
+        lines = rubric.decode("utf-8").splitlines()
+    except UnicodeDecodeError:
+        return None
+    if not lines or lines[0].strip() != "---":
+        return None
+    for line in lines[1:]:
+        if line.strip() == "---":
+            return None
+        key, separator, value = line.partition(":")
+        if separator and key.strip() == "rubric_version":
+            value = value.strip()
+            return value if _RUBRIC_VERSION.fullmatch(value) else None
+    return None
 
 
 def submission_qc_required(root: Path) -> bool:
@@ -699,7 +780,7 @@ def _packet_review_issue(
     connection: Any | None = None,
     *,
     decision_kind: str = "blind_triage_verdict",
-) -> str | None:
+) -> Blocker | None:
     """The export blocker a required packet review leaves for this package."""
     if decision_kind == "submission_qc_verdict":
         if not submission_qc_required(root):
@@ -721,80 +802,137 @@ def _packet_currency_issue(
     attachments: list[tuple[dict[str, Any], bytes]],
     *,
     decision_kind: str,
-) -> str | None:
+) -> Blocker | None:
     """Compare the latest verdict with the exact external package being exported."""
     is_qc = decision_kind == "submission_qc_verdict"
     label = _PACKET_REVIEW_LABELS[decision_kind]
+    codes = _REVIEW_BLOCKER_CODES[decision_kind]
     if decision is None:
-        return f"{label} has no verdict for the current finding"
+        return Blocker(codes["missing"], f"{label} has no verdict for the current finding")
     payload = json.loads(decision["payload_json"])
     accepted = (
         payload.get("verdict") == "pass" if is_qc
         else bool(re.fullmatch(r"Accept@P[1-5]", str(payload.get("verdict") or "")))
     )
     if not accepted:
-        return f"latest {label} verdict does not accept this finding"
+        return Blocker(codes["not_accepted"], f"latest {label} verdict does not accept this finding")
     manifest, issue = _packet_manifest(root, slug, str(payload.get("packet_id") or ""), label)
     if manifest is None:
-        return issue
+        return Blocker(codes["packet_invalid"], str(issue))
     inputs = manifest.get("inputs")
     if not isinstance(inputs, dict):
-        return f"{label} packet inputs are missing"
+        return Blocker(codes["packet_invalid"], f"{label} packet inputs are missing")
     if (
         manifest.get("platform") != platform
         or (inputs.get("submission") or {}).get("sha256") != workspace["external_body_sha256"]
     ):
-        return f"{label} verdict covers a different submission body or platform"
+        return Blocker(
+            codes["package_changed"], f"{label} verdict covers a different submission body or platform",
+        )
     if (inputs.get("recipient_guidance") or {}).get("sha256") != workspace.get("recipient_guidance_sha256"):
-        return f"{label} verdict covers different recipient guidance"
+        return Blocker(codes["package_changed"], f"{label} verdict covers different recipient guidance")
     if (inputs.get("platform_fields") or {}).get("sha256") != workspace.get("platform_fields_sha256"):
-        return f"{label} verdict covers different platform fields"
+        return Blocker(codes["package_changed"], f"{label} verdict covers different platform fields")
     selected = sorted(
         (int(row["artifact_id"]), str(row["sha256"]), int(row["size_bytes"]))
         for row, _ in attachments
     )
     packet_attachments = inputs.get("attachments")
     if not isinstance(packet_attachments, list):
-        return f"{label} packet does not declare selected attachments"
+        return Blocker(codes["packet_invalid"], f"{label} packet does not declare selected attachments")
     reviewed = _packet_attachment_identities(packet_attachments)
     if reviewed is None:
-        return f"{label} packet attachments do not identify registered artifacts"
+        return Blocker(
+            codes["packet_invalid"], f"{label} packet attachments do not identify registered artifacts",
+        )
     if selected != reviewed:
-        return f"{label} verdict covers different external attachments"
-    _, brief = _read_stable_file(
-        root, "ENGAGEMENT.md", max_bytes=WORKSPACE_MARKDOWN_MAX_BYTES,
-        label="blind triage program brief",
-    )
+        return Blocker(codes["package_changed"], f"{label} verdict covers different external attachments")
+    try:
+        _, brief = _read_stable_file(
+            root, "ENGAGEMENT.md", max_bytes=WORKSPACE_MARKDOWN_MAX_BYTES,
+            label="program brief",
+        )
+    except HTTPException as exc:
+        return Blocker(codes["brief_unreadable"], str(exc.detail))
     if (inputs.get("program_brief") or {}).get("sha256") != _sha256(brief):
-        return f"{label} verdict covers an older program brief or rubric"
-    # The rubric is the blind reviewer's; QC reviews against the report-writer
-    # checklist. Stored pre-attribution Accepts retain their original rubric when
-    # the exact external package and program brief still match; an upgrade must
-    # not fabricate audit history.
-    if not is_qc and payload.get("reviewer_dispatch_agent_id"):
-        prompt_root = Path(__file__).resolve().parents[4]
+        return Blocker(
+            codes["brief_changed"],
+            f"{label} verdict covers an older program brief (ENGAGEMENT.md changed after the review)",
+        )
+    if is_qc:
+        # QC reviews against the report-writer checklist, not this rubric.
+        return None
+    return _rubric_currency_issue(payload, inputs.get("verdict_rubric"), codes, label)
+
+
+def _rubric_currency_issue(
+    payload: Mapping[str, Any],
+    packet_rubric: Any,
+    codes: Mapping[str, str],
+    label: str,
+) -> Blocker | None:
+    """Whether a blind-triage verdict still covers the installed rubric.
+
+    A packet that records ``rubric_version`` is current while the installed
+    rubric declares the same version: a rubric edit that could change a verdict
+    bumps the version, and other edits leave reviews current. A packet built
+    before the version existed keeps the byte comparison, applied (as before)
+    only to verdicts that name their reviewer dispatch: stored pre-attribution
+    Accepts retain their original rubric when the exact external package and
+    program brief still match, because an upgrade must not fabricate audit history.
+    """
+    packet_rubric = packet_rubric if isinstance(packet_rubric, dict) else {}
+    recorded_version = packet_rubric.get("rubric_version")
+    if recorded_version is None and not payload.get("reviewer_dispatch_agent_id"):
+        return None
+    prompt_root = Path(__file__).resolve().parents[4]
+    try:
         _, rubric = _read_stable_file(
-            prompt_root, "agent/skills/blind-triage/SKILL.md",
+            prompt_root, _RUBRIC_PATH,
             max_bytes=WORKSPACE_MARKDOWN_MAX_BYTES, label="blind triage verdict rubric",
         )
-        if (inputs.get("verdict_rubric") or {}).get("sha256") != _sha256(rubric):
-            return f"{label} verdict covers an older program brief or rubric"
+    except HTTPException as exc:
+        return Blocker(codes["rubric_unreadable"], str(exc.detail))
+    if recorded_version is None:
+        if packet_rubric.get("sha256") != _sha256(rubric):
+            return Blocker(
+                codes["rubric_changed"],
+                f"{label} verdict covers an older blind-triage rubric ({_RUBRIC_PATH} changed "
+                "after the review, and the packet predates rubric_version)",
+            )
+        return None
+    installed_version = _rubric_version(rubric)
+    if installed_version is None:
+        return Blocker(
+            codes["rubric_unreadable"],
+            f"the installed blind-triage rubric ({_RUBRIC_PATH}) declares no rubric_version",
+        )
+    if str(recorded_version) != installed_version:
+        return Blocker(
+            codes["rubric_changed"],
+            f"{label} verdict was reviewed under blind-triage rubric_version {recorded_version}; "
+            f"the installed rubric is rubric_version {installed_version}",
+        )
     return None
 
 
 def _reproduction_issue(
     engagement_id: int, slug: str, finding: dict[str, Any],
     connection: Any | None = None,
-) -> str | None:
+) -> Blocker | None:
     """A report can only publish the reproduction last checked by a tester."""
     decision = _latest_decision(engagement_id, "repro_rehearsal", slug, connection)
     if decision is None:
-        return "reproduction has no independent check"
+        return Blocker("reproduction_unchecked", "reproduction has no independent check")
     payload = json.loads(decision["payload_json"])
     if payload.get("verdict") not in {"followed", "equivalent"}:
-        return "latest reproduction check did not confirm the authored steps"
+        return Blocker(
+            "reproduction_not_confirmed", "latest reproduction check did not confirm the authored steps",
+        )
     if payload.get("reproduction_sha256") != reproduction_sha256(finding):
-        return "reproduction steps changed after the latest independent check"
+        return Blocker(
+            "reproduction_changed", "reproduction steps changed after the latest independent check",
+        )
     return None
 
 
@@ -1386,7 +1524,7 @@ def _complete_version(engagement_id: int, row: Mapping[str, Any]) -> dict[str, A
             raise HTTPException(
                 status_code=409,
                 detail="submission review changed during finalization: " + "; ".join(
-                    issue for issue in review_issues if issue
+                    issue.message for issue in review_issues if issue
                 ),
             )
         artifact = artifact_index.register_artifact(
@@ -1478,11 +1616,15 @@ def export_version(
         require_registered=True,
     )
     if str(workspace["context"].get("platform") or "") != platform:
-        workspace["blockers"].append("submission platform differs from its rendered context")
+        workspace["blockers"].append(
+            Blocker("platform_mismatch", "submission platform differs from its rendered context")
+        )
     if workspace["blockers"]:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="submission export is not final-ready: " + "; ".join(workspace["blockers"]),
+            detail="submission export is not final-ready: " + "; ".join(
+                blocker.message for blocker in workspace["blockers"]
+            ),
         )
     engagement = _engagement_or_404(engagement_id)
     root = Path(engagement.engagement_root).expanduser().resolve()
@@ -1510,13 +1652,13 @@ def export_version(
         if review_issue:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="submission export is not final-ready: " + review_issue,
+                detail="submission export is not final-ready: " + review_issue.message,
             )
     reproduction_issue = _reproduction_issue(engagement_id, slug, workspace["finding"])
     if reproduction_issue:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="submission export is not final-ready: " + reproduction_issue,
+            detail="submission export is not final-ready: " + reproduction_issue.message,
         )
     package, package_format, media_type, manifest = _build_package(
         slug, workspace["external_body"], attachments
@@ -1636,8 +1778,8 @@ def _workspace_or_error(
     engagement_id: int,
     slug: str,
     report: Mapping[str, Any] | None = None,
-) -> tuple[dict[str, Any] | None, str]:
-    """The rendered workspace for ``slug``, or why it cannot be read."""
+) -> tuple[dict[str, Any] | None, Blocker | None]:
+    """The rendered workspace for ``slug``, or the blocker that says why it cannot be read."""
     submission_path, context_path = _workspace_paths(slug)
     try:
         workspace = _workspace_state(
@@ -1648,9 +1790,11 @@ def _workspace_or_error(
             require_registered=False,
             report=report,
         )
+    except _MissingFile as exc:
+        return None, Blocker("workspace_missing", str(exc.detail))
     except HTTPException as exc:
-        return None, str(exc.detail)
-    return workspace, ""
+        return None, Blocker("workspace_unreadable", str(exc.detail))
+    return workspace, None
 
 
 def _serialize_attachment_row(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -1900,7 +2044,7 @@ def _submission_qc_state(
     root: Path,
     attachment_ids: list[int],
     workspace: dict[str, Any] | None,
-    workspace_error: str,
+    workspace_error: Blocker | None,
 ) -> dict[str, Any]:
     """The latest independent QC review, judged against this attachment selection."""
     decision = _latest_decision(engagement_id, "submission_qc_verdict", slug)
@@ -1925,19 +2069,16 @@ def _submission_qc_state(
         state.update(status="blocked", issue="latest submission QC verdict does not accept this finding")
         return state
     if workspace is None:
-        state.update(status="stale", issue=workspace_error or "submission workspace is unavailable")
+        state.update(status="stale", issue=(workspace_error or _WORKSPACE_UNAVAILABLE).message)
         return state
-    try:
-        rows, errors, _total = _resolve_attachments(
-            engagement_id, root, attachment_ids, verify_bytes=True,
-        )
-        issue = errors[0] if errors else _packet_currency_issue(
-            decision, slug, root, workspace, str(workspace["context"].get("platform") or ""),
-            [(row, b"") for row in rows], decision_kind="submission_qc_verdict",
-        )
-    except HTTPException as exc:
-        issue = str(exc.detail)
-    state.update(status="stale" if issue else "current", issue=issue or "")
+    rows, errors, _total = _resolve_attachments(
+        engagement_id, root, attachment_ids, verify_bytes=True,
+    )
+    issue = errors[0] if errors else _packet_currency_issue(
+        decision, slug, root, workspace, str(workspace["context"].get("platform") or ""),
+        [(row, b"") for row in rows], decision_kind="submission_qc_verdict",
+    )
+    state.update(status="stale" if issue else "current", issue=issue.message if issue else "")
     return state
 
 
@@ -1947,7 +2088,7 @@ def _resolve_attachments(
     ids: list[int],
     *,
     verify_bytes: bool,
-) -> tuple[list[dict[str, Any]], list[str], int]:
+) -> tuple[list[dict[str, Any]], list[Blocker], int]:
     """Package rows for ``ids`` plus every problem that would refuse export.
 
     ``verify_bytes`` re-reads and re-hashes each file without recording a
@@ -1955,10 +2096,11 @@ def _resolve_attachments(
     listing pre-screen; export always re-hashes).
     """
     rows: list[dict[str, Any]] = []
-    errors: list[str] = []
+    errors: list[Blocker] = []
     total = 0
-    limit_error = (
-        f"selected attachments exceed the {ATTACHMENTS_TOTAL_MAX_BYTES}-byte total limit"
+    limit_error = Blocker(
+        "attachments_over_limit",
+        f"selected attachments exceed the {ATTACHMENTS_TOTAL_MAX_BYTES}-byte total limit",
     )
     if verify_bytes:
         for artifact_id in ids:
@@ -1967,7 +2109,7 @@ def _resolve_attachments(
                     engagement_id, root, artifact_id, record_mismatch=False,
                 )
             except HTTPException as exc:
-                errors.append(str(exc.detail))
+                errors.append(Blocker("attachment_unavailable", str(exc.detail)))
                 continue
             total += len(data)
             rows.append(row)
@@ -1980,13 +2122,20 @@ def _resolve_attachments(
     for artifact_id in ids:
         record = registered.get(artifact_id)
         if record is None:
-            errors.append(f"attachment artifact {artifact_id} was not found in this engagement")
+            errors.append(Blocker(
+                "attachment_unavailable",
+                f"attachment artifact {artifact_id} was not found in this engagement",
+            ))
             continue
         if not record["present"]:
-            errors.append(f"attachment artifact {artifact_id} is indexed as missing")
+            errors.append(Blocker(
+                "attachment_unavailable", f"attachment artifact {artifact_id} is indexed as missing",
+            ))
             continue
         if len(str(record.get("sha256") or "")) != _SHA256_LENGTH:
-            errors.append(f"attachment artifact {artifact_id} changed since registration")
+            errors.append(Blocker(
+                "attachment_unavailable", f"attachment artifact {artifact_id} changed since registration",
+            ))
             continue
         relative_path = str(record["relative_path"])
         total += int(record.get("size_bytes") or 0)
@@ -2059,104 +2208,148 @@ def _captured_version_number(
 _RENDER_FINAL = "vigil assess export submission {slug} --platform {platform}"
 _RENDER_DRAFT = _RENDER_FINAL + " --draft"
 _RECORD_DECISION = "vigil assess contract agent decision"
-# First matching fragment wins; order keeps decision-specific messages (which
-# can mention bodies, attachments, or platforms) ahead of workspace ones.
-_BLOCKER_GUIDANCE: tuple[tuple[tuple[str, ...], str, str], ...] = (
-    (
-        ("submission qc",),
-        "Have a report-writer dispatch separate from the writer review the triage "
-        "packet for exactly this body and attachment selection, then record its "
-        "submission_qc_verdict. Fixes go back to the writer and need a new packet and review.",
-        _RECORD_DECISION,
+_REBUILD_PACKET = "vigil assess export triage-packet {slug}{attachment_args}"
+_QC_REVIEW = (
+    "Have a report-writer dispatch separate from the writer review the triage "
+    "packet for exactly this body and attachment selection, then record its "
+    "submission_qc_verdict. Fixes go back to the writer and need a new packet and review."
+)
+_BLIND_REVIEW = (
+    "Build a blind-triage packet for exactly this body and attachment selection, "
+    "then record the independent reviewer's Accept verdict."
+)
+_BRIEF_UNREADABLE = (
+    "Restore the engagement's ENGAGEMENT.md program brief. If its content changed, "
+    "build a new triage packet and repeat the review."
+)
+_REHEARSE = (
+    "Have an independent tester rehearse the authored steps and record a "
+    "repro_rehearsal decision."
+)
+_VERIFY = (
+    "Verify the finding with healthy durable proof (see Proof work), "
+    "then render the final submission again."
+)
+_RERENDER = (
+    "The workspace files no longer match their render or registration. "
+    "Render the final submission again so the CLI rewrites and registers them."
+)
+_REDRAFT = "Render a draft submission, review it, then render the final submission."
+_DESELECT = "Deselect the attachment, or register its current bytes again before exporting."
+# (fix, command) per blocker code. Commands are formatted with the finding's
+# slug, platform, and attachment selection.
+_BLOCKER_GUIDANCE: dict[str, tuple[str, str]] = {
+    "submission_qc_missing": (_QC_REVIEW, _RECORD_DECISION),
+    "submission_qc_not_accepted": (_QC_REVIEW, _RECORD_DECISION),
+    "submission_qc_packet_invalid": (_QC_REVIEW, _RECORD_DECISION),
+    "submission_qc_package_changed": (_QC_REVIEW, _RECORD_DECISION),
+    "submission_qc_brief_unreadable": (_BRIEF_UNREADABLE, _REBUILD_PACKET),
+    "submission_qc_brief_changed": (
+        "The program brief (ENGAGEMENT.md) changed after the QC review. Build a new "
+        "triage packet, then have a report-writer dispatch separate from the writer "
+        "review it and record submission_qc_verdict.",
+        _REBUILD_PACKET,
     ),
-    (
-        ("blind triage",),
-        "Build a blind-triage packet for exactly this body and attachment selection, "
-        "then record the independent reviewer's Accept verdict.",
-        "vigil assess export triage-packet {slug}{attachment_args}",
+    "blind_triage_missing": (_BLIND_REVIEW, _REBUILD_PACKET),
+    "blind_triage_not_accepted": (_BLIND_REVIEW, _REBUILD_PACKET),
+    "blind_triage_packet_invalid": (_BLIND_REVIEW, _REBUILD_PACKET),
+    "blind_triage_package_changed": (_BLIND_REVIEW, _REBUILD_PACKET),
+    "blind_triage_brief_unreadable": (_BRIEF_UNREADABLE, _REBUILD_PACKET),
+    "blind_triage_brief_changed": (
+        "The program brief (ENGAGEMENT.md) changed after the blind review. Build a new "
+        "triage packet, then record an independent blind-reviewer's Accept verdict on it.",
+        _REBUILD_PACKET,
     ),
-    (
-        ("reproduction",),
-        "Have an independent tester rehearse the authored steps and record a "
-        "repro_rehearsal decision.",
-        _RECORD_DECISION,
+    "blind_triage_rubric_unreadable": (
+        f"Restore the installed blind-triage rubric ({_RUBRIC_PATH}) with its "
+        "rubric_version frontmatter field, then check readiness again.",
+        "",
     ),
-    (
-        ("claim change awaits",),
+    "blind_triage_rubric_changed": (
+        "The blind-triage rubric changed in a way that can change a verdict. Build a new "
+        "triage packet, which embeds the installed rubric, then record an independent "
+        "blind-reviewer's Accept verdict on it.",
+        _REBUILD_PACKET,
+    ),
+    "reproduction_unchecked": (_REHEARSE, _RECORD_DECISION),
+    "reproduction_not_confirmed": (_REHEARSE, _RECORD_DECISION),
+    "reproduction_changed": (_REHEARSE, _RECORD_DECISION),
+    "claim_review_pending": (
         "Record an independent claim-equivalence review, or verify the finding again.",
         _RECORD_DECISION,
     ),
-    (
-        ("report readiness:", "still has readiness blockers"),
+    "report_readiness": (
         "Resolve the report-readiness blocker named for this finding (Overview), "
         "then render the final submission again.",
         _RENDER_FINAL,
     ),
-    (
-        ("attachment artifact", "selected attachments exceed"),
-        "Deselect the attachment, or register its current bytes again before exporting.",
-        "",
-    ),
-    (
-        ("submission workspace is missing", "submission context is missing"),
-        "Render a draft submission, review it, then render the final submission.",
-        _RENDER_DRAFT,
-    ),
-    (
-        ("draft render",),
-        "Render the final submission once the draft has no open markers.",
+    "render_readiness_blockers": (
+        "Resolve the report-readiness blockers the render captured for this finding "
+        "(Overview), then render the final submission again.",
         _RENDER_FINAL,
     ),
-    (
-        ("proof-critical missing fields",),
-        "Author the fields the draft marks as missing, then render again.",
-        _RENDER_DRAFT,
+    "attachment_unavailable": (_DESELECT, ""),
+    "attachments_over_limit": (_DESELECT, ""),
+    "workspace_missing": (_REDRAFT, _RENDER_DRAFT),
+    "workspace_unreadable": (_RERENDER, _RENDER_FINAL),
+    "workspace_unregistered": (_RERENDER, _RENDER_FINAL),
+    "workspace_unbound": (_RERENDER, _RENDER_FINAL),
+    "external_body_unreadable": (_RERENDER, _RENDER_FINAL),
+    "draft_render": ("Render the final submission once the draft has no open markers.", _RENDER_FINAL),
+    "missing_fields": ("Author the fields the draft marks as missing, then render again.", _RENDER_DRAFT),
+    "hygiene_warnings": (
+        "Remove the internal identifiers the render flagged, then render again.", _RENDER_DRAFT,
     ),
-    (
-        ("hygiene warnings",),
-        "Remove the internal identifiers the render flagged, then render again.",
-        _RENDER_DRAFT,
-    ),
-    (
-        ("not reportable",),
+    "finding_not_reportable": (
         "Move the finding to a reportable workflow status before exporting.",
         "vigil assess contract finding update",
     ),
-    (
-        ("not currently verified", "no durable proof", "verification proof receipt",
-         "unhealthy required proof evidence"),
-        "Verify the finding with healthy durable proof (see Proof work), "
-        "then render the final submission again.",
-        "vigil assess contract finding verify",
+    "finding_unverified": (_VERIFY, "vigil assess contract finding verify"),
+    "no_durable_proof": (_VERIFY, "vigil assess contract finding verify"),
+    "no_proof_receipt": (_VERIFY, "vigil assess contract finding verify"),
+    "unhealthy_proof": (_VERIFY, "vigil assess contract finding verify"),
+    "workspace_stale": (
+        "The finding changed after this render. Render the final submission again.", _RENDER_FINAL,
     ),
-    (
-        ("stale relative to the current finding",),
-        "The finding changed after this render. Render the final submission again.",
+    "platform_unsupported": (
+        "Render the final submission again with a supported --platform.", _RENDER_FINAL,
+    ),
+    "platform_mismatch": (
+        "Export with the platform the submission was rendered for, or render it again "
+        "with this --platform.",
         _RENDER_FINAL,
     ),
-    (
-        ("submission",),
-        "The workspace files no longer match their render or registration. "
-        "Render the final submission again so the CLI rewrites and registers them.",
-        _RENDER_FINAL,
-    ),
-)
+}
+_WORKSPACE_UNAVAILABLE = Blocker("workspace_unreadable", "submission workspace is unavailable")
 
 
 def _blocker_guidance(
-    message: str, *, slug: str, platform: str, attachment_ids: list[int],
+    blocker: Blocker, *, slug: str, platform: str, attachment_ids: list[int],
 ) -> dict[str, str]:
-    """What to do about one export blocker, with the CLI command that does it."""
-    lowered = message.lower()
+    """What to do about one export blocker, looked up by its code, with the CLI command."""
     values = {
         "slug": slug,
         "platform": platform or "<bugcrowd|hackerone|direct|ghsa>",
         "attachment_args": "".join(f" --attachment-id {value}" for value in attachment_ids),
     }
-    for fragments, fix, command in _BLOCKER_GUIDANCE:
-        if any(fragment.lower() in lowered for fragment in fragments):
-            return {"message": message, "fix": fix, "command": command.format(**values)}
-    return {"message": message, "fix": "", "command": ""}
+    guidance = _BLOCKER_GUIDANCE.get(blocker.code)
+    if guidance is None:
+        return {
+            "code": blocker.code,
+            "message": blocker.message,
+            "fix": (
+                f"No fix is registered for blocker code {blocker.code!r}; "
+                "resolve what the message names, then check readiness again."
+            ),
+            "command": "",
+        }
+    fix, command = guidance
+    return {
+        "code": blocker.code,
+        "message": blocker.message,
+        "fix": fix,
+        "command": command.format(**values),
+    }
 
 
 def _publication_readiness(
@@ -2166,7 +2359,7 @@ def _publication_readiness(
     *,
     root: Path,
     workspace: Mapping[str, Any] | None,
-    workspace_error: str,
+    workspace_error: Blocker | None,
     verify_bytes: bool,
     latest: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
@@ -2182,18 +2375,20 @@ def _publication_readiness(
     ``exported`` rule), whatever the other gates now say.
     """
     ids = sorted(attachment_ids)
-    blockers: list[str] = []
+    blockers: list[Blocker] = []
     platform = ""
     total_bytes = 0
     existing_version_number: int | None = None
     existing_version_match: str | None = None
     if workspace is None:
-        blockers.append(workspace_error or "submission workspace is unavailable")
+        blockers.append(workspace_error or _WORKSPACE_UNAVAILABLE)
     else:
         blockers.extend(workspace["blockers"])
         platform = str(workspace["context"].get("platform") or "")
         if platform not in SUBMISSION_PLATFORMS:
-            blockers.append("submission context names no supported platform")
+            blockers.append(
+                Blocker("platform_unsupported", "submission context names no supported platform")
+            )
             platform = ""
         artifact: dict[str, Any] | None = None
         try:
@@ -2204,21 +2399,18 @@ def _publication_readiness(
                 sha256=workspace["submission_sha256"],
             )
         except HTTPException as exc:
-            blockers.append(str(exc.detail))
+            blockers.append(Blocker("workspace_unregistered", str(exc.detail)))
         attachment_rows, attachment_errors, total_bytes = _resolve_attachments(
             engagement_id, root, ids, verify_bytes=verify_bytes,
         )
         blockers.extend(attachment_errors)
         if not attachment_errors:
             for decision_kind in _PACKET_REVIEW_LABELS:
-                try:
-                    review_issue = _packet_review_issue(
-                        engagement_id, slug, root, dict(workspace), platform,
-                        [(row, b"") for row in attachment_rows],
-                        decision_kind=decision_kind,
-                    )
-                except HTTPException as exc:
-                    review_issue = str(exc.detail)
+                review_issue = _packet_review_issue(
+                    engagement_id, slug, root, dict(workspace), platform,
+                    [(row, b"") for row in attachment_rows],
+                    decision_kind=decision_kind,
+                )
                 if review_issue:
                     blockers.append(review_issue)
         reproduction_issue = _reproduction_issue(engagement_id, slug, workspace["finding"])
@@ -2241,7 +2433,7 @@ def _publication_readiness(
     return {
         "attachment_ids": ids,
         "final_ready": not unique,
-        "blockers": unique,
+        "blockers": [blocker.message for blocker in unique],
         "items": [
             _blocker_guidance(item, slug=slug, platform=platform, attachment_ids=ids)
             for item in unique
@@ -2525,7 +2717,8 @@ def _classify_submission(
         engagement_id, slug, report_cache["report"]
     )
     if workspace is None:
-        return "blocked", workspace_error, [workspace_error], None
+        error = (workspace_error or _WORKSPACE_UNAVAILABLE).message
+        return "blocked", error, [error], None
     platform = _supported_platform(workspace["context"].get("platform"))
     # The selection the submission desk defaults to: the blind-triage packet's
     # reviewed set, else the latest version's, else none.
@@ -2545,7 +2738,7 @@ def _classify_submission(
         ids,
         root=root,
         workspace=workspace,
-        workspace_error="",
+        workspace_error=None,
         verify_bytes=False,
         latest=latest,
     )

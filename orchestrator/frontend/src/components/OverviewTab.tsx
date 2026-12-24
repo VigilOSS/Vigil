@@ -339,7 +339,7 @@ function OverviewWorkspace({ engagementKey, assessmentSummary, summaryLoadError 
           </div>
         ) : s && <div className="attention-row">
           {[
-            { count: s.coverage_blocker_count, label: "surfaces block the coverage check", description: "Discovered or partially covered surfaces on hosts with active findings, and deferred high-risk surfaces" },
+            { count: s.coverage_blocker_count, label: "surfaces block the coverage check", description: "Discovered or partially covered surfaces linked to a reportable finding, and deferred high-risk surfaces" },
             { count: s.report_blocker_count, label: "report blockers", description: "Issues that stop a final report export" },
           ].map(({ count, label, description }) => {
             const content = <><strong>{formatCount(count)}</strong> {label}</>;
@@ -731,7 +731,7 @@ function CoverageGateDetail({ engagementKey, coverage }: { engagementKey: string
   return (
     <>
       {(coverage.blocker_count ?? 0).toLocaleString("en-US")} surfaces block the coverage check:{" "}
-      {count(coverage.unresolved_surfaces)} discovered surfaces on hosts with active findings,{" "}
+      {count(coverage.unresolved_surfaces)} discovered surfaces linked to a reportable finding,{" "}
       {count(coverage.partially_covered_surfaces)} partially covered, {count(coverage.high_risk_deferred_surfaces)} deferred high-risk.{" "}
       <a href={engagementHref(engagementKey, { tab: "surfaces" })}>Open surfaces</a>
     </>
@@ -1268,10 +1268,11 @@ const ReadinessMatrixRow = memo(function ReadinessMatrixRow({
           ? outcome.evidence.join(", ")
           : "";
         // Whether a WAF fronts the host is a different fact from whether its
-        // tier was measured; an unmeasured host has no verdict to show.
+        // tier was measured; an unmeasured host has no verdict to show, and
+        // says so when engagement-level WAF intel could be read as one.
         const waf = outcome?.met && typeof outcome.waf_detected === "boolean"
           ? outcome.waf_detected ? "WAF detected" : "No WAF detected"
-          : null;
+          : outcome?.waf_detected == null && outcome?.engagement_waf_intel ? "WAF not measured on this host" : null;
         return (
           <td key={obj} className="readiness-cell">
             <span data-testid={`readiness-cell-${row.host}-${obj}`}>

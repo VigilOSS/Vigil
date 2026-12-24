@@ -21,7 +21,10 @@ from assess.lib.config import Config, load_config
 from assess.lib.phases import (
     BLUE_TRANSITION_PHASES as BLUE_PHASES,
     CODE_TRANSITION_PHASES as CODE_PHASES,
+    TERMINAL_PHASE,
     WEB_TRANSITION_PHASES as WEB_PHASES,
+    code_phase_doc,
+    web_phase_doc,
 )
 from assess.lib.scope import mutate_scope
 from assess.lib.tracks import track_phases
@@ -56,11 +59,12 @@ def register(subparsers) -> None:
             "Override ordinary blockers; the override is recorded as a "
             "forced_transition_override decision naming each blocker, with the "
             "--reason text when given (--reason is optional, and an override "
-            "without one is recorded as having none). Integrity blockers remain "
-            "non-overrideable on every edge, and `--track code` + `complete` "
+            "without one is recorded as having none). A blocker the backend marks "
+            "non-overrideable stays hard on every edge, and `--track code` + `complete` "
             "cannot be forced past coverage or readiness debt: a completed code "
             "scan asserts zero durable debt. Its deliverable QC blockers "
-            "(missing_submission_qc, missing_report_qc) are the ones --force opens there."
+            "(missing_blind_triage, missing_submission_qc, missing_report_qc) are the "
+            "ones --force opens there."
         ),
     )
     p.add_argument(
@@ -179,7 +183,12 @@ def run(args) -> None:
     blockers = _distinct_items(blockers)
 
     hard = [b for b in blockers if b.get("severity", "block") != "advisory"]
-    advisory = [b for b in blockers if b.get("severity", "block") == "advisory"]
+    hard_kinds = {b.get("kind") for b in hard}
+    advisory = [
+        b for b in blockers
+        if b.get("severity", "block") == "advisory"
+        and _ADVISORY_SUBSUMED_BY.get(str(b.get("kind"))) not in hard_kinds
+    ]
     nonoverrideable = [b for b in hard if b.get("overrideable") is False]
 
     if advisory:
@@ -193,12 +202,25 @@ def run(args) -> None:
 
     if nonoverrideable:
         print(
-            f"transition-phase: {len(nonoverrideable)} integrity blocker(s) for "
-            f"'{target_phase}' cannot be overridden:",
+            f"transition-phase: {len(nonoverrideable)} blocker(s) for "
+            f"'{target_phase}' cannot be overridden with --force:",
             file=sys.stderr,
         )
         for b in nonoverrideable:
             print(f"  - [{b['kind']}] {b['detail']}", file=sys.stderr)
+        others = [b for b in hard if b.get("overrideable") is not False]
+        if others:
+            print(
+                f"transition-phase: also outstanding, {len(others)} other blocker(s) on this edge:",
+                file=sys.stderr,
+            )
+            for b in others:
+                print(f"  - [{b['kind']}] {b['detail']}", file=sys.stderr)
+        print(
+            "transition-phase: resolve each blocker above (its detail names the "
+            "command) and re-run.",
+            file=sys.stderr,
+        )
         sys.exit(1)
 
     code_debt = [b for b in hard if b.get("gate") != _DELIVERABLE_QC_GATE]
@@ -222,8 +244,8 @@ def run(args) -> None:
         if review_blockers:
             print(
                 f"transition-phase: also outstanding, {len(review_blockers)} deliverable "
-                "QC blocker(s) that `--force` (with an optional `--reason \"...\"`) "
-                "can override with an audited decision once the debt above is cleared:",
+                "QC blocker(s) that `--force --reason \"<why>\"` can override (recorded as a "
+                "forced_transition_override decision) once the debt above is cleared:",
                 file=sys.stderr,
             )
             for blocker in review_blockers:
@@ -245,6 +267,12 @@ def run(args) -> None:
         print(f"transition-phase: {len(hard)} blocker(s) for '{target_phase}':", file=sys.stderr)
         for b in hard:
             print(f"  - [{b['kind']}] {b['detail']}", file=sys.stderr)
+        print(
+            "transition-phase: resolve each blocker above, or, having reviewed them, "
+            "override with `--force --reason \"<why>\"` (recorded as a "
+            "forced_transition_override decision naming each blocker).",
+            file=sys.stderr,
+        )
         sys.exit(1)
 
     if hard and args.force:
@@ -290,6 +318,126 @@ def run(args) -> None:
     mutate_scope(engagement_dir, update)
 
     print(f"Phase transitioned ({track}): {current_phase or '(none)'} -> {target_phase}")
+    for line in _next_block(cfg, track, target_phase, phases, advisory):
+        print(line)
+
+
+#: The operator doc a blue phase is run from: blue phases have no per-phase doc.
+_BLUE_PHASE_DOC = "agent/operator-core-blue.md"
+
+
+def _phase_doc(track: str, phase: str) -> str | None:
+    if phase == TERMINAL_PHASE:
+        return None
+    if track == "code":
+        return code_phase_doc(phase)
+    if track == "blue":
+        return _BLUE_PHASE_DOC
+    return web_phase_doc(phase)
+
+
+def _tracker(phases: tuple[str, ...] | list[str], current: str) -> str:
+    """``[x]`` before the current phase, ``[>]`` at it, ``[ ]`` after it."""
+    index = list(phases).index(current)
+    marks = [
+        f"[{'x' if i < index else '>' if i == index else ' '}] {phase}"
+        for i, phase in enumerate(phases)
+    ]
+    return "Phases: " + "  ".join(marks)
+
+
+def _status_counts(rows: list[dict], key: str) -> str:
+    counts: dict[str, int] = {}
+    for row in rows:
+        value = str(row.get(key) or "unknown")
+        counts[value] = counts.get(value, 0) + 1
+    return " ".join(f"{name}={count}" for name, count in sorted(counts.items())) or "none"
+
+
+def _count_lines(client: AssessmentClient, track: str) -> list[str]:
+    """The counts the phase tracker carries, one line per source, best-effort.
+
+    A failed read names itself and the command that shows the same counts, so
+    a missing line is never mistaken for zero.
+    """
+    if track == "code":
+        return [
+            "[coverage, queue, findings, fuzz] `vigil assess code-coverage` prints the "
+            "code track's counts"
+        ]
+    lines: list[str] = []
+    try:
+        findings = _require_dict_rows(client.get(_FINDING_LIST_ROUTE))
+        axis = "verification_status" if track == "blue" else "workflow_status"
+        lines.append(f"[findings] {len(findings)} recorded: {_status_counts(findings, axis)}")
+    except Exception as exc:  # noqa: BLE001 - a count line is context, not a check
+        lines.append(
+            f"[findings] count unavailable ({exc or type(exc).__name__}); "
+            "`vigil assess finding list` lists them"
+        )
+    if track == "web":
+        try:
+            stats = client.get("work-items/stats?by=status")
+            if not isinstance(stats, dict) or not isinstance(stats.get("total"), int):
+                raise ValueError("work-items/stats returned no total")
+            by_status = {
+                str(row.get("status")): int(row.get("count") or 0)
+                for row in stats.get("status") or [] if isinstance(row, dict)
+            }
+            total = stats["total"]
+            done = by_status.get("done", 0)
+            share = f" ({done * 100 // total}%)" if total else ""
+            lines.append(
+                f"[work-buffer] {done}/{total} done{share}: "
+                + (" ".join(f"{k}={v}" for k, v in sorted(by_status.items())) or "empty")
+            )
+        except Exception as exc:  # noqa: BLE001
+            lines.append(
+                f"[work-buffer] count unavailable ({exc or type(exc).__name__}); "
+                "`vigil assess work-buffer stats --by status` shows it"
+            )
+    return lines
+
+
+def _next_block(
+    cfg: Config,
+    track: str,
+    phase: str,
+    phases: tuple[str, ...],
+    advisory: list[dict[str, str]],
+) -> list[str]:
+    """What a successful transition hands the operator: where the track stands,
+    the doc to run the phase from, the counts, and how to preview the next edge.
+    """
+    lines = ["Next:", f"  {_tracker(phases, phase)}"]
+    doc = _phase_doc(track, phase)
+    if doc is None:
+        lines.append(f"  The {track} track is complete.")
+    elif track == "blue":
+        lines.append(f"  Run the {phase} phase from its section of {doc}.")
+    else:
+        lines.append(f"  Read {doc} now and run the phase from it.")
+    try:
+        with AssessmentClient(cfg.base_url, cfg.engagement_key) as client:
+            counts = _count_lines(client, track)
+    except Exception as exc:  # noqa: BLE001 - the transition already happened
+        counts = [f"[counts] unavailable ({exc or type(exc).__name__})"]
+    lines.extend(f"  {line}" for line in counts)
+    if advisory:
+        kinds = sorted({str(item.get("kind")) for item in advisory})
+        lines.append(
+            f"  {len(advisory)} advisory note(s) printed above ({', '.join(kinds)}); "
+            "each names the command that inspects it."
+        )
+    if phase != TERMINAL_PHASE:
+        following = phases[phases.index(phase) + 1]
+        preview = {
+            "web": f"`vigil assess check-phase-readiness --phase {following}`",
+            "code": f"`vigil assess code-coverage --require-transition-ready {following}`",
+        }.get(track)
+        if preview:
+            lines.append(f"  Preview the {following} edge with {preview}.")
+    return lines
 
 
 def _precondition_targets_for_transition(
@@ -374,6 +522,16 @@ def _phase_track(scope: dict, target_phase: str, requested_track: str) -> str:
     sys.exit(2)
 
 
+#: Structured subjects a blocker may carry beside its detail (code readiness
+#: samples): an override records them, so the decision names what it dropped.
+_BLOCKER_SUBJECT_KEYS = ("sample_paths", "sample_slugs", "sample_item_ids", "omitted", "full_list")
+
+#: An advisory dropped when the same transition already blocks on the kind it
+#: names, so one cause is reported once (a walk across blue verify -> respond ->
+#: report blocks on unreviewed findings before the report edge advises on them).
+_ADVISORY_SUBSUMED_BY = {"findings_without_review_verdict": "unreviewed_findings"}
+
+
 def _record_transition_decision(
     cfg: Config,
     *,
@@ -402,7 +560,11 @@ def _record_transition_decision(
                     "to_phase": target_phase,
                     "reason": reason,
                     "overridden_blockers": [
-                        {"kind": b.get("kind", ""), "detail": b.get("detail", "")}
+                        {
+                            "kind": b.get("kind", ""),
+                            "detail": b.get("detail", ""),
+                            **{key: b[key] for key in _BLOCKER_SUBJECT_KEYS if key in b},
+                        }
                         for b in blockers
                     ],
                 },
@@ -435,9 +597,10 @@ def _check_preconditions(
         elif track == "blue":
             blockers.extend(_check_blue_preconditions(target_phase, client, engagement_dir))
         else:
-            blockers.extend(
-                _check_web_preconditions(target_phase, client, engagement_dir=engagement_dir)
-            )
+            blockers.extend(_check_web_preconditions(
+                target_phase, client, engagement_dir=engagement_dir,
+                engagement_key=cfg.engagement_key,
+            ))
 
     return blockers
 
@@ -445,7 +608,7 @@ def _check_preconditions(
 # The finding ledger's list projection: the slug, severity and status axes the
 # gates below compare, without every finding's details, notes and evidence.
 _FINDING_LIST_ROUTE = "findings?view=list"
-_SHARED_ROUTES = frozenset({_FINDING_LIST_ROUTE, "report-readiness"})
+_SHARED_ROUTES = frozenset({_FINDING_LIST_ROUTE, "report-readiness", "services"})
 
 
 class _SharedFindingList:
@@ -575,11 +738,96 @@ def _stage_gap_advisory(client: AssessmentClient, phase: str) -> dict[str, str] 
     }
 
 
+#: The per-scope-entry stage gate each web edge leaves behind: (phase, stage).
+_SCOPE_GATE_LEFT = {
+    "collect": ("recon", "enum"),
+    "consume-test": ("collect", "collection"),
+    "verify": ("consume-test", "consumption"),
+}
+
+
+def _scope_gate_advisory(
+    client: AssessmentClient, *, engagement_dir: str, engagement_key: str, phase: str, stage: str,
+) -> dict[str, str] | None:
+    """Scope entries whose stage evidence is missing, on the edge that leaves the stage.
+
+    The per-scope-entry gate is advisory (ADR 0001 decision 2, ADR 0046
+    decision 3): it never refuses a transition, so the edge prints it rather
+    than leaving it to a separate `check-phase-readiness` run.
+    """
+    report = coverage_checks.build_scope_gate_report(
+        client, engagement_dir=engagement_dir, engagement_key=engagement_key, stage=stage,
+    )
+    gaps = [str(gap) for gap in report.get("overall_gaps") or []]
+    if report.get("ready") or not gaps:
+        return None
+    return {
+        "kind": "scope_stage_gaps",
+        "severity": "advisory",
+        "detail": (
+            f"{len(gaps)} open {stage} gap(s) across {len(report.get('entries') or [])} "
+            f"scope entr(ies) leaving {phase}: {'; '.join(gaps)}. Not blocking; per-entry "
+            f"evidence and next-dispatch recommendations: `vigil assess check-phase-readiness "
+            f"--phase {phase} --auto-redispatch`."
+        ),
+    }
+
+
+#: The phase-exit review each web edge owes the phase it leaves: (phase, role,
+#: the dispatch's prompt-context `mode`).
+_PHASE_EXIT_REVIEWS = {
+    "collect": ("recon", "recon-specialist", "review"),
+    "exploit": ("verify", "vulnerability-analyst", "root_cause_review"),
+    "report": ("exploit", "exploit-developer", "review"),
+}
+#: The scale at which a phase-exit review is its own read-only dispatch rather
+#: than an inline pass against the same checklist.
+_REVIEW_DISPATCH_FINDINGS = 5
+_REVIEW_DISPATCH_HOSTS = 3
+
+
+def _phase_exit_review_advisory(client: AssessmentClient, target_phase: str) -> dict[str, str]:
+    """The phase-exit review recommendation, sized from the counts the edge reads."""
+    phase, role, mode = _PHASE_EXIT_REVIEWS[target_phase]
+    findings = [
+        f for f in _require_dict_rows(client.get(_FINDING_LIST_ROUTE))
+        if str(f.get("workflow_status") or "") not in {"merged", "false_positive"}
+    ]
+    hosts = {
+        coverage_checks._endpoint_host(str(row.get("endpoint") or ""))
+        for row in _require_dict_rows(client.get("services"))
+    } - {""}
+    counts = f"{len(findings)} open finding(s) and {len(hosts)} live host(s) engagement-wide"
+    line = f"{_REVIEW_DISPATCH_FINDINGS} findings or {_REVIEW_DISPATCH_HOSTS} hosts"
+    checklist = f"the review mode in agent/agents/{role}.md"
+    if len(findings) >= _REVIEW_DISPATCH_FINDINGS or len(hosts) >= _REVIEW_DISPATCH_HOSTS:
+        action = (
+            f"at or above {line}, so dispatch a read-only `{role}` review "
+            f"(prompt-context `mode={mode}`, {checklist})"
+        )
+    else:
+        action = (
+            f"below {line}, so review inline against {checklist}, or dispatch the "
+            f"`{role}` review (`mode={mode}`) when {phase} touched a high-value surface "
+            "(auth, object references, privileged writes)"
+        )
+    return {
+        "kind": "phase_exit_review",
+        "severity": "advisory",
+        "detail": (
+            f"phase-exit review of {phase}: {counts}, {action}. Done when each gap it "
+            "names is dispatched or recorded as accepted. Not blocking."
+        ),
+    }
+
+
 def _check_web_preconditions(
     target_phase: str,
     client: AssessmentClient,
     *,
     engagement_dir: str = "",
+    engagement_key: str = "",
+    include_report_readiness: bool = True,
 ) -> list[dict[str, str]]:
     blockers: list[dict[str, str]] = []
 
@@ -591,6 +839,25 @@ def _check_web_preconditions(
             stage_gaps = _advisory_check_failed(f"{left_phase} stage-completion audit", exc)
         if stage_gaps is not None:
             blockers.append(stage_gaps)
+
+    if target_phase in _SCOPE_GATE_LEFT and engagement_dir:
+        scope_phase, stage = _SCOPE_GATE_LEFT[target_phase]
+        try:
+            scope_gaps = _scope_gate_advisory(
+                client, engagement_dir=engagement_dir, engagement_key=engagement_key,
+                phase=scope_phase, stage=stage,
+            )
+        except Exception as exc:
+            scope_gaps = _advisory_check_failed(f"{scope_phase} scope-entry {stage} gate", exc)
+        if scope_gaps is not None:
+            blockers.append(scope_gaps)
+
+    if target_phase in _PHASE_EXIT_REVIEWS:
+        try:
+            blockers.append(_phase_exit_review_advisory(client, target_phase))
+        except Exception as exc:
+            blockers.append(_advisory_check_failed(
+                f"{_PHASE_EXIT_REVIEWS[target_phase][0]} phase-exit review counts", exc))
 
     if target_phase == "collect":
         try:
@@ -672,7 +939,10 @@ def _check_web_preconditions(
                     "kind": "unverified_high_findings",
                     "detail": (
                         f"{len(unverified_high)} high/critical finding(s) unverified: "
-                        f"{', '.join(slugs)}"
+                        f"{', '.join(slugs)} — dispatch a verifier for each (`vigil "
+                        "assess agent start --role vulnerability-analyst --finding-slugs "
+                        f"{slugs[0]} ...`; full shape: `vigil assess contract agent start`), "
+                        "or record its terminal verdict with `vigil assess finding verify <slug>`."
                     ),
                 })
 
@@ -721,28 +991,49 @@ def _check_web_preconditions(
                             " — run the variant/sibling hunt as a "
                             "--dispatch-mode variant-rotation dispatch and let it "
                             "complete before advancing (skipping it is the most "
-                            "common way real findings are missed). Pass --force "
-                            "--reason \"...\" to override with an audited decision."
+                            "common way real findings are missed)."
                         ),
                     })
         except Exception as exc:
             blockers.append(_precondition_check_failed("exploit findings", exc))
 
     elif target_phase == "report":
-        blockers.extend(_report_readiness_items(client, "report readiness"))
+        if include_report_readiness:
+            blockers.extend(_report_readiness_items(client, "report readiness"))
         # Blind triage and report-writer QC verdicts are produced inside the
         # report phase, so entering it cannot require them; `complete` does.
         blockers.extend(_chain_construction_blockers(client))
         blockers.extend(_depth_backstop_blockers(client))
 
     elif target_phase == "complete":
-        blockers.extend(_report_readiness_items(client, "complete readiness"))
-        blockers.extend(_blind_triage_blockers(client))
+        if include_report_readiness:
+            blockers.extend(_report_readiness_items(client, "complete readiness"))
         blockers.extend(_deliverable_qc_blockers(client))
         blockers.extend(_chain_construction_blockers(client))
         blockers.extend(_depth_backstop_blockers(client))
 
     return blockers
+
+
+def web_edge_preconditions(
+    target_phase: str,
+    client: AssessmentClient,
+    *,
+    engagement_dir: str,
+    engagement_key: str,
+    include_report_readiness: bool = True,
+) -> list[dict[str, str]]:
+    """Every item `transition-phase <target_phase>` raises on the web edge into
+    it, for a caller that previews the edge (`check-phase-readiness`).
+
+    Items without ``severity: advisory`` are the ones the transition refuses on.
+    ``include_report_readiness=False`` leaves out the report-readiness items for
+    a caller that renders that gate itself.
+    """
+    return _distinct_items(_check_web_preconditions(
+        target_phase, _SharedFindingList(client), engagement_dir=engagement_dir,
+        engagement_key=engagement_key, include_report_readiness=include_report_readiness,
+    ))
 
 
 # Report-readiness item keys that name what an item is about, in the order a
@@ -922,7 +1213,7 @@ def _blind_triage_blockers(client: AssessmentClient) -> list[dict[str, str]]:
     hard ``missing_blind_triage`` blocker at the DEFAULT ``severity="block"`` —
     the same enforcement level as ``missing_variant_pass`` — so the existing
     ``--force``/``--reason`` override (and its audited override-decision row)
-    already covers it. The blind-triage skill is the operator-run Pass-2 review;
+    already covers it (on code `complete` too, as deliverable QC). The blind-triage skill is the operator-run Pass-2 review;
     this is its durable backend gate, not a roster role.
 
     Best-effort on read failure: a backend error degrades to a single
@@ -969,8 +1260,7 @@ def _blind_triage_blockers(client: AssessmentClient) -> list[dict[str, str]]:
                 "--kind blind_triage_verdict --payload-json "
                 "'{\"finding_slug\":\"<slug>\",\"packet_id\":\"<packet id>\",\"reviewer_dispatch_agent_id\":\"<reviewer-id>\",\"writer_dispatch_agent_id\":\"<writer-id>\",\"verdict\":\"Accept@P3\"}'` "
                 "before publish (skipping the blind pass is how false-positive / "
-                "over-severity submissions ship). Pass --force --reason \"...\" to "
-                "override with an audited decision."
+                "over-severity submissions ship)."
             ),
         })
 
@@ -1080,7 +1370,7 @@ def _submission_qc_blockers(client: AssessmentClient) -> list[dict[str, str]]:
             "finding's triage packet and record `vigil assess agent decision --kind "
             "submission_qc_verdict` (payload shape: `vigil assess contract agent "
             "decision`); a blocked verdict goes back to the writer for a new packet "
-            "and review. Pass --force --reason \"...\" to override with an audited decision."
+            "and review."
         ),
     }]
 
@@ -1092,13 +1382,15 @@ _DELIVERABLE_QC_GATE = "deliverable_qc"
 
 
 def _deliverable_qc_blockers(client: AssessmentClient) -> list[dict[str, str]]:
-    """Independent QC of every registered deliverable, for any non-blue `complete`.
+    """Independent review of every deliverable, for any non-blue `complete`.
 
-    Submissions and ``report.md`` are engagement-wide deliverables, so the web
-    and code tracks both close behind their reviews; blind triage stays a web
-    `complete` gate.
+    Submissions, ``report.md`` and the blind-triage Accept each Medium-or-above
+    submittable finding owes are engagement-wide, so the web and code tracks both
+    close behind them. On code `complete` the gate mark keeps these overridable
+    with ``--force --reason`` while the code readiness debt stays unforceable.
     """
     blockers = [
+        *_blind_triage_blockers(client),
         *_submission_qc_blockers(client),
         *_report_qc_blockers(client),
     ]
@@ -1135,8 +1427,7 @@ def _report_qc_blockers(client: AssessmentClient) -> list[dict[str, str]]:
             "<writer dispatch>`), dispatch a report-writer separate from the writer to "
             "review them, and record `vigil assess agent decision --kind report_qc_verdict` "
             "with the artifact id and sha256 it reviewed (payload shape: `vigil assess "
-            "contract agent decision`). Pass --force --reason \"...\" to override with an "
-            "audited decision."
+            "contract agent decision`)."
         ),
     }]
 
@@ -1423,19 +1714,28 @@ def _check_code_preconditions(
             })
             continue
         detail = str(raw["message"])
-        sample = raw.get("sample_paths")
-        if isinstance(sample, list) and sample:
-            shown = [str(path) for path in sample[:_CODE_ADVISORY_SAMPLES]]
+        subjects: dict = {}
+        for key, (label, every) in _CODE_BLOCKER_SAMPLE_LABELS.items():
+            sample = raw.get(key)
+            if not isinstance(sample, list) or not sample:
+                continue
+            subjects[key] = sample
+            shown = [str(value) for value in sample[:_CODE_ADVISORY_SAMPLES]]
             more = int(raw.get("omitted") or 0) + len(sample) - len(shown)
-            detail += f" Files: {', '.join(shown)}" + (f" +{more} more" if more > 0 else "")
+            detail += f" {label}: {', '.join(shown)}" + (f" +{more} more" if more > 0 else "")
             if raw.get("full_list"):
-                detail += f"; every file: `{raw['full_list']}`"
+                detail += f"; every {every}: `{raw['full_list']}`"
+        if subjects:
+            subjects.update({
+                key: raw[key] for key in ("omitted", "full_list") if raw.get(key) is not None
+            })
         blockers.append({
             "kind": str(raw["code"]),
             "severity": "block",
             "detail": detail,
-            # Missing override metadata is treated as an integrity constraint.
+            # Missing override metadata means --force cannot open the blocker.
             "overrideable": raw.get("overrideable") is True,
+            **subjects,
         })
 
     if readiness.get("transition_ready") is not True and not raw_blockers:
@@ -1463,6 +1763,15 @@ def _check_code_preconditions(
 
 # Example files a grouped code advisory names before its remaining count.
 _CODE_ADVISORY_SAMPLES = 3
+
+#: The sample keys a code readiness blocker may carry (the backend's
+#: ``_accounting_gap_paths`` shape), with the label each renders under and the
+#: noun its ``full_list`` command lists.
+_CODE_BLOCKER_SAMPLE_LABELS = {
+    "sample_paths": ("Files", "file"),
+    "sample_slugs": ("Findings", "finding"),
+    "sample_item_ids": ("Items", "item"),
+}
 
 
 def _code_readiness_advisories(readiness: dict) -> list[dict[str, str]]:
@@ -2096,6 +2405,33 @@ def _blue_check_verify_to_respond(
     return blockers
 
 
+def _blue_review_verdict_advisory(findings: list[dict]) -> dict[str, str] | None:
+    """Open findings that reach the report edge with no review verdict.
+
+    Verify -> respond blocks on these; a finding drafted during respond, or an
+    edge forced past that check, reaches the report unreviewed. The incident
+    report states each finding's disposition, so the report edge names them, but
+    never blocks: the walk that crosses respond already does.
+    """
+    unreviewed = [
+        f for f in _blue_active_findings(findings)
+        if str(f.get("verification_status") or "unreviewed") == "unreviewed"
+    ]
+    if not unreviewed:
+        return None
+    slugs = [str(f.get("slug") or "?") for f in unreviewed]
+    return {
+        "kind": "findings_without_review_verdict",
+        "severity": "advisory",
+        "detail": (
+            f"{len(unreviewed)} open finding(s) have no review verdict "
+            f"(verification_status='unreviewed'): {', '.join(slugs)}. Not blocking; "
+            "record each disposition with `vigil blue verify <slug> --disposition ...` "
+            "so the report states it."
+        ),
+    }
+
+
 def _blue_check_respond_to_report(
     client: AssessmentClient,
 ) -> list[dict[str, str]]:
@@ -2106,6 +2442,10 @@ def _blue_check_respond_to_report(
     except Exception as exc:  # noqa: BLE001
         blockers.append(_blue_backend_failure("findings", exc))
         return blockers
+
+    review = _blue_review_verdict_advisory(findings)
+    if review is not None:
+        blockers.append(review)
 
     # Verified high/critical findings need actual containment closure
     # (finding status, containment activity/proof) OR an explicit
@@ -2139,7 +2479,9 @@ def _blue_check_respond_to_report(
 
     no_containment_slugs: set[str] = set()
     containment_activity_slugs: set[str] = set()
-    saw_no_containment_required = False
+    # A no_containment_required row naming no finding: it can close a finding
+    # only when exactly one is in scope here, so its subject is unambiguous.
+    saw_unnamed_no_containment = False
     for entry in entries:
         action = str(entry.get("action") or "")
         meta = entry.get("metadata")
@@ -2164,7 +2506,6 @@ def _blue_check_respond_to_report(
                         containment_activity_slugs.add(match)
         if action != "no_containment_required":
             continue
-        saw_no_containment_required = True
         # Preferred path: operator passes ``metadata.finding_slug`` in the
         # ``vigil assess log`` invocation. When present, that single value is
         # the only slug closed by this row — no free-form parsing of titles.
@@ -2177,14 +2518,18 @@ def _blue_check_respond_to_report(
         # that match a known finding slug. This prevents accidental closure
         # from prose like "no containment needed for SLUG-A because ..."
         # silently silencing tokens like ``no``, ``containment``, ``needed``.
-        for key in ("artifact_ref", "title", "result", "action"):
-            value = str(entry.get(key) or "")
-            for match in _CANONICAL_SLUG_RE.findall(value):
-                if match in known_finding_slugs:
-                    no_containment_slugs.add(match)
+        named = {
+            match
+            for key in ("artifact_ref", "title", "result", "action")
+            for match in _CANONICAL_SLUG_RE.findall(str(entry.get(key) or ""))
+            if match in known_finding_slugs
+        }
+        no_containment_slugs |= named
+        if not named:
+            saw_unnamed_no_containment = True
 
     single_finding_no_containment = (
-        len(confirmed_high) == 1 and saw_no_containment_required
+        len(confirmed_high) == 1 and saw_unnamed_no_containment
     )
 
     missing: list[str] = []

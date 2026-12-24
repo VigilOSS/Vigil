@@ -20,6 +20,7 @@ from ..services.code_analysis import FAMILY_EXCLUSION_DECISION_KIND, family_excl
 from ..services.engagements import get_engagement_or_404
 from ..services.state_manager.coverage import MAX_ASSESSMENT_LIST_LIMIT
 from ..services.state_manager.coverage_readiness import PER_HOST_OBJECTIVES
+from ..services.state_manager.phase_readiness import PIPELINE_STAGES
 from ..services.state_manager.dispatches import (
     HANDOFF_SUMMARY_MAX_CHARS,
     list_dispatch_client_bindings,
@@ -246,7 +247,9 @@ class CoverageDeferralPayload(BaseModel):
     """Strict shape for ``kind='coverage_deferral'`` decision rows.
 
     Per the C40 design, the gate at ``per_host_coverage()`` consults this
-    payload to decide whether a host has explicitly skipped a sub-objective.
+    payload to decide whether a host has explicitly skipped a sub-objective,
+    and ``stage_completion_audit()`` reads ``deferred_stages`` to report a
+    pipeline stage skipped on purpose as deferred rather than as a gap.
     A malformed payload silently breaks the gate (the host appears unmet
     despite the operator's intent to defer), so kind-aware validation
     catches the bad shape at POST time rather than at gate-eval time.
@@ -260,8 +263,15 @@ class CoverageDeferralPayload(BaseModel):
     # Exactly the objectives ``per_host_coverage`` evaluates: a deferral of
     # anything else would be stored and then read by no gate.
     deferred_objectives: list[Literal[PER_HOST_OBJECTIVES]] = Field(  # type: ignore[valid-type]
-        min_length=1,
-        description="One or more sub-objectives the operator is explicitly skipping for the host.",
+        default_factory=list,
+        description="Sub-objectives the operator is explicitly skipping for the host.",
+    )
+    # Exactly the stages the recon/collect stage-completion audit checks. A
+    # pipeline stage is engagement-wide, so naming one requires
+    # engagement_wide=true.
+    deferred_stages: list[Literal[PIPELINE_STAGES]] = Field(  # type: ignore[valid-type]
+        default_factory=list,
+        description="Pipeline stages skipped on purpose; requires engagement_wide=true.",
     )
     reason: str = Field(
         min_length=1,
@@ -294,9 +304,21 @@ class CoverageDeferralPayload(BaseModel):
 
     @model_validator(mode="after")
     def _require_host_or_engagement_wide(self) -> "CoverageDeferralPayload":
+        if not self.deferred_objectives and not self.deferred_stages:
+            raise ValueError(
+                "coverage_deferral payload requires deferred_objectives (per-host "
+                f"objectives: {', '.join(PER_HOST_OBJECTIVES)}) or deferred_stages "
+                f"(pipeline stages: {', '.join(PIPELINE_STAGES)})"
+            )
         has_host = any(
             [self.host, self.target, self.hostname, self.hosts and any(self.hosts)]
         )
+        if self.deferred_stages and not self.engagement_wide:
+            raise ValueError(
+                "coverage_deferral deferred_stages are engagement-wide pipeline "
+                "stages: set engagement_wide=true with no host fields, and record "
+                "host objectives in a separate per-host coverage_deferral"
+            )
         if not has_host and not self.engagement_wide:
             raise ValueError(
                 "coverage_deferral payload requires one of: "
@@ -538,11 +560,16 @@ def _validated_kind_payload(
 # Where a deferral of work that no per-host objective covers belongs: an ungated
 # kind the vocabulary accepts as written, read by audit views and no gate.
 _NON_OBJECTIVE_DEFERRAL_NOTE = (
-    "a coverage_deferral closes only these readiness objectives. Record a deferred "
-    "step that is not one of them (authenticated recon, a skipped scan) as an "
+    "a coverage_deferral closes only these readiness objectives, plus the pipeline "
+    "stages its deferred_stages names (engagement_wide=true). Record a deferred "
+    "step that is neither (authenticated recon, a skipped scan) as an "
     "ungated decision, e.g. `vigil assess agent decision --kind phase_step_deferral "
     "--payload-json '{\"hosts\": [...], \"step\": \"<step>\", \"reason\": \"<why>\"}' "
     "--surfaced-to-user`, which no gate reads"
+)
+_NON_STAGE_DEFERRAL_NOTE = (
+    "deferred_stages names the stages `check-phase-readiness --phase recon|collect` "
+    "audits; a host objective belongs in deferred_objectives"
 )
 
 
@@ -710,7 +737,10 @@ class DecisionCreate(BaseModel):
                 self.kind,
                 CoverageDeferralPayload,
                 self.payload,
-                literal_notes={"deferred_objectives": _NON_OBJECTIVE_DEFERRAL_NOTE},
+                literal_notes={
+                    "deferred_objectives": _NON_OBJECTIVE_DEFERRAL_NOTE,
+                    "deferred_stages": _NON_STAGE_DEFERRAL_NOTE,
+                },
             )
         elif self.kind == "depth_deferral":
             try:

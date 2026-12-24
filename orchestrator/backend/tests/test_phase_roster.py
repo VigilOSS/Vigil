@@ -277,3 +277,11 @@ def test_code_phase_doc_names_each_code_phase_doc():
         doc = phases.code_phase_doc(phase)
         assert (_REPO_ROOT / doc).is_file(), (phase, doc)
     assert phases.CODE_CLASSIFY_PHASE in phases.CODE_PHASES
+
+
+def test_web_phase_doc_names_one_doc_per_web_phase():
+    """`transition-phase` points the operator at the doc of the web phase it entered."""
+    docs = [phases.web_phase_doc(phase) for phase in phases.WEB_PHASES]
+    for phase, doc in zip(phases.WEB_PHASES, docs):
+        assert (_REPO_ROOT / doc).is_file(), (phase, doc)
+    assert len(set(docs)) == len(docs)

@@ -19,6 +19,7 @@ _SCHEMA = "vigil-blind-triage-packet/v2"
 _SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _RUBRIC_ROOT = Path(__file__).resolve().parents[3]
 _RUBRIC_RELATIVE = Path("skills") / "blind-triage" / "SKILL.md"
+_RUBRIC_VERSION = re.compile(r"[1-9][0-9]*")
 _MAX_CANONICAL_INPUT_BYTES = 16 * 1024 * 1024
 _MAX_ATTACHMENT_BYTES = 64 * 1024 * 1024
 _MAX_TOTAL_ATTACHMENT_BYTES = 256 * 1024 * 1024
@@ -261,6 +262,26 @@ def _atomic_create_or_verify(
             pass
 
 
+def rubric_version(rubric: bytes) -> str | None:
+    """The positive-integer ``rubric_version`` in the rubric's frontmatter, else None.
+
+    Blind-triage verdict currency keys on this value rather than the rubric's
+    bytes, so it is bumped for every substantive rubric change. The backend's
+    export gate reads the installed rubric with the same rule.
+    """
+    lines = rubric.decode("utf-8").splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None
+    for line in lines[1:]:
+        if line.strip() == "---":
+            return None
+        key, separator, value = line.partition(":")
+        if separator and key.strip() == "rubric_version":
+            value = value.strip()
+            return value if _RUBRIC_VERSION.fullmatch(value) else None
+    return None
+
+
 def _packet_markdown(
     *, slug: str, submission: bytes, program_brief: bytes, verdict_rubric: bytes,
     attachments: list[dict[str, Any]], recipient_guidance: bytes = b"", platform_fields: bytes = b"",
@@ -385,6 +406,14 @@ def build_packet(
         _RUBRIC_RELATIVE,
         label="canonical verdict rubric",
     )
+    version = rubric_version(verdict_rubric)
+    if version is None:
+        raise SystemExit(
+            "export triage-packet: the installed blind-triage rubric "
+            f"{_RUBRIC_ROOT / _RUBRIC_RELATIVE} declares no rubric_version (a positive "
+            "integer in its frontmatter). Blind-triage verdict currency is keyed on it; "
+            "restore the field in that file, then build the packet again"
+        )
     attachments = _selected_attachments(engagement, attachment_rows or [])
     attachment_records = [row for row, _ in attachments]
 
@@ -392,9 +421,10 @@ def build_packet(
         "submission": _input_record(body_relative.as_posix(), submission),
         "workspace_sha256": hashlib.sha256(workspace).hexdigest(),
         "program_brief": _input_record(brief_relative.as_posix(), program_brief),
-        "verdict_rubric": _input_record(
-            "agent/skills/blind-triage/SKILL.md", verdict_rubric
-        ),
+        "verdict_rubric": {
+            **_input_record("agent/skills/blind-triage/SKILL.md", verdict_rubric),
+            "rubric_version": version,
+        },
         "attachments": attachment_records,
     }
     guidance = context.get("recipient_guidance")

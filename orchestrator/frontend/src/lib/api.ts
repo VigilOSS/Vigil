@@ -552,8 +552,12 @@ export type PerHostOutcome = {
   evidence: string[];
   deferred: boolean;
   // `waf_tier` only: whether a WAF fronts the host, apart from whether the
-  // tier was measured. A measured negative is met with no WAF.
-  waf_detected?: boolean;
+  // tier was measured. A measured negative is met with no WAF; null is a host
+  // nothing measured.
+  waf_detected?: boolean | null;
+  // `waf_tier` only: WAF vendor intel exists that names no host. It measures
+  // no host, so an unmeasured host stays unknown.
+  engagement_waf_intel?: boolean;
 };
 
 /** A tech-component row whose `provenance.waf` is not a structured WAF measurement, so it closes no host's WAF tier. */
@@ -604,6 +608,8 @@ export type ReportReadinessCoverage = {
   unresolved_surfaces?: unknown[];
   partially_covered_surfaces?: unknown[];
   high_risk_deferred_surfaces?: unknown[];
+  // Advisory: open surfaces sharing a host with a reportable finding but not linked to one.
+  finding_host_surfaces?: unknown[];
 };
 
 /**

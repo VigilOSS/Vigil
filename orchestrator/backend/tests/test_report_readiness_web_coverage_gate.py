@@ -504,3 +504,72 @@ def test_web_uncovered_high_route_hosts_helper(client, isolate_settings):
     rows = state_manager.web_uncovered_high_route_hosts(engagement_id)
     hosts = {r["host"] for r in rows}
     assert "app.example.com" in hosts
+
+
+# ---------------------------------------------------------------------------
+# surface coverage: structured finding links block, host coincidence advises
+# ---------------------------------------------------------------------------
+def _surface(client, base: str, *, descriptor: str) -> int:
+    resp = client.post(
+        f"{base}/surfaces",
+        json={
+            "surface_type": "object_reference",
+            "target_descriptor": descriptor,
+            "source_name": "recon-specialist",
+            "rationale": "live endpoint",
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    return int(resp.json()["id"])
+
+
+def _active_finding(client, base: str, *, slug: str, location: str, **links) -> None:
+    resp = client.post(
+        f"{base}/findings",
+        json={
+            "slug": slug,
+            "title": "IDOR on object",
+            "severity": "low",
+            "workflow_status": "active",
+            "canonical_location": location,
+            "summary": "IDOR",
+            "source_name": "vulnerability-analyst",
+            "provenance": {"agent_id": AUTHOR_AGENT_ID},
+            **links,
+        },
+    )
+    assert resp.status_code == 201, resp.text
+
+
+def test_surface_on_a_finding_host_is_a_counted_advisory_not_a_blocker(client, isolate_settings):
+    eng_key = "2026-06-20-090000-w3s1"
+    _write_engagement(isolate_settings["engagements_dir"], key=eng_key, engagement_type="web")
+    base = _register(client, eng_key)
+    surface_id = _surface(client, base, descriptor="https://example.com/api/users/{id}")
+    _active_finding(client, base, slug="VA-310", location="https://example.com/api/orders/1")
+
+    body = _readiness(client, base)
+    assert "coverage" not in _kinds(body), body
+    advisory = [a for a in body["advisories"] if a["kind"] == "surfaces_on_finding_hosts"]
+    assert len(advisory) == 1, body["advisories"]
+    assert advisory[0]["surface_count"] == 1
+    assert advisory[0]["surface_ids"] == [surface_id]
+    assert "vigil assess fetch coverage-readiness" in advisory[0]["detail"]
+    assert advisory[0]["severity"] == "advisory"
+
+
+def test_surface_linked_to_a_finding_is_a_coverage_blocker(client, isolate_settings):
+    eng_key = "2026-06-20-090000-w3s2"
+    _write_engagement(isolate_settings["engagements_dir"], key=eng_key, engagement_type="web")
+    base = _register(client, eng_key)
+    surface_id = _surface(client, base, descriptor="https://example.com/api/users/{id}")
+    _active_finding(
+        client, base, slug="VA-311", location="https://example.com/api/users/1", surface_id=surface_id
+    )
+
+    body = _readiness(client, base)
+    blocker = [b for b in body["blockers"] if b["kind"] == "coverage"]
+    assert len(blocker) == 1, body["blockers"]
+    assert blocker[0]["unresolved_surfaces"] == 1
+    assert blocker[0]["surface_ids"] == [surface_id]
+    assert not [a for a in body["advisories"] if a["kind"] == "surfaces_on_finding_hosts"]

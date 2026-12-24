@@ -2,6 +2,7 @@
 name: blind-triage
 description: Blind pre-submission triage (phase 8 step d) that stops false-positive / overclaimed / over-severity submissions. It runs after the in-context reviews (writer authoring, independent report-writer QC, cold reproduction and claim check — Pass 1) on the same packet, as a decisive BLIND zero-context review (Pass 2, read ONLY the submission bytes, like a real Bugcrowd reviewer) that gates final export — anything other than Accept blocks submission. Run on EVERY Medium-or-above.
 origin: Vigil
+rubric_version: 1
 ---
 
 # Blind Triage — pre-submission review gate

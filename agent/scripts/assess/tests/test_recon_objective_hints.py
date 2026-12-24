@@ -81,6 +81,33 @@ def test_ledger_waf_flag_follows_measured_presence_not_objective_closure():
     assert cc._host_waf_flag(fronted) is True
 
 
+def test_unmeasured_waf_stays_unknown_through_the_cli_projection():
+    """A null ``waf_detected`` is no measurement: the CLI keeps it null, marks
+    the cell apart from a plain unmet one, and the ledger still routes the host
+    to a browser reprobe when engagement-level WAF intel exists."""
+    unmeasured = {
+        "met": False, "evidence": ["Cloudflare"], "deferred": False,
+        "waf_detected": None, "engagement_waf_intel": True,
+    }
+    section = cc.annotate_by_host_payload({
+        "objectives": list(cc.PER_HOST_OBJECTIVES),
+        "hosts": [_row("api.example.com", unmeasured)],
+    })
+    cell = section["hosts"][0]["outcomes"]["waf_tier"]
+    assert cell["waf_detected"] is None
+    assert cell["engagement_waf_intel"] is True
+    assert "waf_tier" in section["hosts"][0]["unmet_objectives"]
+    lines = cc.render_per_host_section(section, [])
+    host_line = next(line for line in lines if line.startswith("  - api.example.com:"))
+    assert "waf_tier=?" in host_line
+    assert any(line.strip().startswith("?") and "engagement-level" in line for line in lines)
+
+    assert cc._host_waf_flag(_row("api.example.com", unmeasured)) is True
+    assert cc._host_waf_measured(_row("api.example.com", unmeasured)) is False
+    no_intel = {**unmeasured, "engagement_waf_intel": False, "evidence": []}
+    assert cc._host_waf_flag(_row("api.example.com", no_intel)) is False
+
+
 def test_tech_fingerprint_hint_lists_the_sources_the_backend_counts():
     backend = _backend_coverage_readiness()
 

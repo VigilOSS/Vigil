@@ -3,8 +3,9 @@
 The depth harness must be LEGIBLE: `signal_classes_uncovered` is surfaced in the
 DEFAULT (non-JSON) text (previously --json only), and `--phase report` PREVIEWS
 the depth ledger + the would-block set so the terminal depth block is visible
-BEFORE `transition-phase report` enforces it. Neither ever changes this advisory
-command's exit code — the hard block is a transition-phase precondition.
+BEFORE `transition-phase report` enforces it. The ledger and would-block renders
+are previews; the exit code follows the `transition-phase report` preview, which
+refuses on the same depth blockers the transition does.
 
 These tests cover:
   * `_render_depth_ledger` surfaces signal_classes_uncovered; DECISIVE units read
@@ -13,7 +14,7 @@ These tests cover:
   * `_render_terminal_block_preview` renders both class- and family-grain
     would-block units (and nothing for a skipped/web-only result).
   * `check-phase-readiness --phase report` renders the ledger + would-block
-    preview and stays exit-0 (preview only).
+    preview and exits 1 exactly when the transition would refuse on it.
 """
 from __future__ import annotations
 
@@ -283,10 +284,13 @@ def test_phase_report_previews_ledger_and_would_block(monkeypatch, tmp_path, cap
             "missing_block_families": [],
         }]),
     )
-    # report_readiness ready + no open intel -> the command exits 0. The depth
-    # preview must NOT change that (preview only).
-    cpr.run(_report_args(eng))
+    # report readiness is ready, but `transition-phase report` refuses on the
+    # would-block unit, so the command exits 1 and names that blocker.
+    with __import__("pytest").raises(SystemExit) as exit_info:
+        cpr.run(_report_args(eng))
+    assert exit_info.value.code == 1
     out = capsys.readouterr().out
+    assert "[depth_uncovered_classes]" in out
     assert "depth ledger:" in out
     assert "per-class signal gaps" in out
     assert "will block at report unless covered or deferred" in out
@@ -295,7 +299,7 @@ def test_phase_report_previews_ledger_and_would_block(monkeypatch, tmp_path, cap
     assert "sqli" in out
 
 
-def test_phase_report_preview_is_exit_zero_json_carries_would_block(monkeypatch, tmp_path, capsys):
+def test_phase_report_preview_json_carries_would_block(monkeypatch, tmp_path, capsys):
     backend = {
         "report_readiness": {"ready": True, "blockers": [], "advisories": []},
         "intel": {},
@@ -311,10 +315,12 @@ def test_phase_report_preview_is_exit_zero_json_carries_would_block(monkeypatch,
             "missing_block_families": [],
         }]),
     )
-    # --json path: exits 0 (no raise), projection carries the depth ledger +
-    # would-block set for the downstream contract.
-    cpr.run(_report_args(eng, as_json=True))
+    # --json path: the projection carries the depth ledger, the would-block set
+    # and the transition preview's blocker for the downstream contract.
+    with __import__("pytest").raises(SystemExit):
+        cpr.run(_report_args(eng, as_json=True))
     payload = json.loads(capsys.readouterr().out)
-    assert payload["ready"] is True
+    assert payload["ready"] is False
+    assert [b["kind"] for b in payload["transition_preview"]["blockers"]] == ["depth_uncovered_classes"]
     assert payload["depth_ledger"]["units"][0]["signal_classes_uncovered"] == ["sqli"]
     assert payload["depth_would_block"]["blocking"][0]["block_grain"] == "class"

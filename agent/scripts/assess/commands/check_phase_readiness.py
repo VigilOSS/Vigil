@@ -18,9 +18,22 @@ Per-phase composition (depth-gate §6):
   * ``consume`` → consumption evidence (old ``--require-stage consumption``,
     incl. ``--by-host``/``--auto-redispatch``) + the depth ledger + intel advisory
   * ``verify``  → findings/verification readiness + depth carry-over
-  * ``exploit`` → unverified-high + variant-pass blockers (relayed coverage) +
-    the EXPLOIT PROJECTION (``{exploit_policy, approved_targets}``)
+  * ``exploit`` → relayed coverage + the EXPLOIT PROJECTION
+    (``{exploit_policy, approved_targets}``)
   * ``report``  → report-readiness blockers + intel advisory
+
+Every phase then previews ``transition-phase <phase>``: the items the edge
+into that phase raises (unverified-high and variant-pass blockers into
+``exploit``, the depth backstop and chain pass into ``report``, blind triage and
+deliverable QC into ``complete``, and each edge's advisories), under
+``transition_preview`` in ``--json``.
+
+Exit code: 1 when ``transition-phase <phase>`` would refuse (a preview blocker,
+or report readiness on ``report``/``complete``), when a read the command needs
+fails, or when ``--strict``/``--strict-deep`` escalates an advisory item. The
+per-scope-entry stage gate and unresolved surfaces are advisory on every edge
+before ``report`` (ADR 0001 decision 2, ADR 0046 decision 3), so they exit 0
+without ``--strict``.
 
 Flag semantics:
   * ``--depth``           — show the depth ledger detail (consume/verify).
@@ -32,8 +45,8 @@ Flag semantics:
   * ``--strict-deep``     — gate on app-unit DETECTION (default OFF; detection is
     warm-first). Escalates an unsatisfied deep_required unit to a non-zero exit.
   * ``--strict``          — CI-style: exit 1 on ANY open advisory item — an open
-    intel-closure item (preserves the old ``check-intel-readiness --strict``) OR
-    an open recon-pipeline stage gap (P-1, see below). Does NOT imply
+    intel-closure item, an open recon-pipeline stage gap (P-1, see below), a
+    failed per-scope-entry stage gate, or unresolved surfaces. Does NOT imply
     ``--strict-deep``.
   * ``--json``            — emit the structured projection (the downstream contract).
 
@@ -48,8 +61,8 @@ stage gap to a non-zero exit. The EXPECTED-STAGE map lives backend-side in
 ``state_manager.phase_readiness.PHASE_EXPECTED_STAGES``.
 
 The terminal ``report``/``complete`` hard block is INDEPENDENT of both ``--strict``
-and ``--strict-deep`` — it lives on the ``transition-phase`` precondition and is
-unaffected by this advisory command.
+and ``--strict-deep`` — it lives on the ``transition-phase`` precondition, which
+this command previews but never changes.
 """
 from __future__ import annotations
 
@@ -59,6 +72,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from assess.commands import transition_phase
 from assess.lib import coverage_checks as cc
 from assess.lib.client import AssessError, AssessmentClient
 from assess.lib.code_record_input import fail
@@ -98,9 +112,9 @@ _PHASE_REQUIRE_STAGE: dict[str, str | None] = {
 
 # ``report`` is a depth phase for RENDERING only: it previews the depth ledger
 # and the would-block set (coverage-grain unbundle / ADR 0012) so the terminal
-# depth block is legible BEFORE `transition-phase report` runs it. The preview
-# NEVER changes this advisory command's exit code — the hard block lives on the
-# transition-phase precondition. (`--phase complete` reads the web track
+# depth block is legible BEFORE `transition-phase report` runs it. The render
+# sets no exit code itself; the `transition-phase` preview, which raises the
+# same depth blockers, does. (`--phase complete` reads the web track
 # through the `report` gate, so it is not listed separately.)
 _DEPTH_PHASES = frozenset({"consume-test", "verify", "report"})
 
@@ -123,8 +137,9 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         dest="phase",
         choices=_CLI_PHASE_CHOICES,
         required=True,
-        help="Engagement phase to check readiness for (the `consume` short "
-             "form resolves to the canonical `consume-test`).",
+        help="Engagement phase to check readiness for; the exit code previews "
+             "`transition-phase <phase>` (the `consume` short form resolves to "
+             "the canonical `consume-test`).",
     )
     p.add_argument(
         "--depth",
@@ -208,9 +223,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help=(
             "CI-style: exit 1 on any open advisory item — an open intel-closure "
-            "item (preserves the old check-intel-readiness --strict) OR an open "
-            "recon-pipeline stage gap (timed_out/partial/never-ran). Does NOT "
-            "imply --strict-deep."
+            "item, an open recon-pipeline stage gap (timed_out/partial/never-ran), "
+            "a failed per-scope-entry stage gate, or unresolved surfaces. Without "
+            "it the exit code previews `transition-phase <phase>`. Does NOT imply "
+            "--strict-deep."
         ),
     )
     p.add_argument(
@@ -267,9 +283,9 @@ def run(args: argparse.Namespace) -> None:
     )
     if phase == TERMINAL_PHASE:
         text_lines.append(
-            "complete: previews the web report gate below; `transition-phase "
-            "complete` also requires the blind-triage, submission-QC and "
-            "report-QC verdicts produced during reporting."
+            "complete: renders the web report gate below, then previews the rest of "
+            "`transition-phase complete` (blind triage, submission QC, report QC, "
+            "chain construction, the depth backstop)."
         )
     exit_nonzero = False
 
@@ -285,6 +301,8 @@ def run(args: argparse.Namespace) -> None:
             exit_nonzero |= _run_report_phase(
                 client, args, backend, projection, text_lines
             )
+            exit_nonzero |= _transition_preview(cfg, client, phase, projection, text_lines)
+            projection["ready"] = not exit_nonzero
             _emit(args, projection, text_lines)
             if exit_nonzero:
                 sys.exit(1)
@@ -296,8 +314,13 @@ def run(args: argparse.Namespace) -> None:
         if cov_ready:
             text_lines.extend(cov_ok)
         else:
-            text_lines.extend(cov_blockers)
-            if phase == "consume-test":
+            # info lines carry the advisories that stand beside the blockers.
+            text_lines.extend([*cov_blockers, *cov_ok])
+            text_lines.append(
+                "  Not refused on this edge: unresolved surfaces block `transition-phase "
+                "report` (report readiness); preview that gate with `--phase report`."
+            )
+            if args.strict:
                 exit_nonzero = True
 
         # P-1 (item 2.1) — recon-pipeline stage-completion audit. The backend
@@ -322,7 +345,9 @@ def run(args: argparse.Namespace) -> None:
             )
             projection["scope_coverage"] = scope_report
             text_lines.extend(cc.render_scope_coverage_text(scope_report, verbose=args.verbose))
-            if stage_failed:
+            # Advisory (ADR 0001 decision 2, ADR 0046 decision 3): the edge that
+            # leaves this stage prints the same gaps and advances; --strict fails here.
+            if stage_failed and args.strict:
                 exit_nonzero = True
 
             if args.auto_redispatch:
@@ -380,10 +405,45 @@ def run(args: argparse.Namespace) -> None:
             if args.strict and has_open:
                 exit_nonzero = True
 
+        exit_nonzero |= _transition_preview(cfg, client, phase, projection, text_lines)
+
     projection["ready"] = not exit_nonzero
     _emit(args, projection, text_lines)
     if exit_nonzero:
         sys.exit(1)
+
+
+def _transition_preview(
+    cfg,
+    client: AssessmentClient,
+    phase: str,
+    projection: dict[str, Any],
+    text_lines: list[str],
+) -> bool:
+    """Preview `transition-phase <phase>`: every item the edge into *phase*
+    raises. Returns whether it would refuse, which is this command's exit code
+    without ``--strict``. The report gate rendered above is left out here, since
+    the caller renders and gates on it already.
+    """
+    items = transition_phase.web_edge_preconditions(
+        phase, client, engagement_dir=str(cfg.engagement_dir),
+        engagement_key=cfg.engagement_key,
+        include_report_readiness=phase not in ("report", TERMINAL_PHASE),
+    )
+    blockers = [item for item in items if item.get("severity", "block") != "advisory"]
+    advisories = [item for item in items if item.get("severity", "block") == "advisory"]
+    projection["transition_preview"] = {
+        "target_phase": phase, "blockers": blockers, "advisories": advisories,
+    }
+    text_lines.append(
+        f"transition-phase {phase} preview: {len(blockers)} blocker(s) it refuses on, "
+        f"{len(advisories)} advisory note(s)"
+        + (" (beside the report gate above)" if phase in ("report", TERMINAL_PHASE) else "")
+        + ("." if not items else ":")
+    )
+    text_lines.extend(f"  - [{item['kind']}] {item['detail']}" for item in blockers)
+    text_lines.extend(f"  - (advisory) [{item['kind']}] {item['detail']}" for item in advisories)
+    return bool(blockers)
 
 
 def _code_readiness_pointer(code_phase: str | None, phase: str) -> str:
@@ -492,58 +552,21 @@ def _run_scope_gate(
     args: argparse.Namespace,
     stage: str,
 ) -> tuple[dict[str, Any], bool]:
-    """Run the per-scope-entry stage gate. Returns (report, stage_failed)."""
-    scope_path = Path(cfg.engagement_dir) / "scope.json"
-    if not scope_path.is_file():
-        print(f"check-phase-readiness: scope.json not found at {scope_path}", file=sys.stderr)
-        sys.exit(2)
-    try:
-        scope_data = json.loads(scope_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        print(f"check-phase-readiness: unable to read scope.json: {exc}", file=sys.stderr)
-        sys.exit(2)
-    raw_hosts = scope_data.get("hosts") or []
-    if not isinstance(raw_hosts, list):
-        print("check-phase-readiness: scope.json `hosts` must be a list", file=sys.stderr)
-        sys.exit(2)
+    """Run the per-scope-entry stage gate. Returns (report, stage_failed).
 
+    An unreadable scope.json exits 2; a failed backend read fails the command.
+    """
     try:
-        services = client.get("services")
+        report = cc.build_scope_gate_report(
+            client, engagement_dir=str(cfg.engagement_dir), engagement_key=cfg.engagement_key,
+            stage=stage, strict_vendor_saas=bool(args.strict_vendor_saas),
+        )
+    except ValueError as exc:
+        print(f"check-phase-readiness: {exc}", file=sys.stderr)
+        sys.exit(2)
     except AssessError as exc:
-        fail("check-phase-readiness", f"backend services fetch failed: {exc}")
-    try:
-        surfaces = _get_all_pages(client, "surfaces")
-    except AssessError as exc:
-        fail("check-phase-readiness", f"backend surfaces fetch failed: {exc}")
-    decided_hosts = cc._vendor_saas_decided_hosts(client)
-
-    try:
-        work_by_host = cc._load_work_items_by_host(client)
-    except AssessError as exc:
-        fail("check-phase-readiness", f"unable to read work buffer: {exc}")
-    # The backend work buffer is the single store; "buffer present" now means the
-    # buffer has any rows rather than a local cases.db existing on disk.
-    buffer_present = bool(work_by_host)
-
-    report = cc.build_scope_coverage_report(
-        engagement_key=cfg.engagement_key,
-        scope_data=scope_data,
-        services=services if isinstance(services, list) else [],
-        surfaces=surfaces if isinstance(surfaces, list) else [],
-        work_by_host=work_by_host,
-        decided_hosts=decided_hosts,
-        required_stage=stage,
-        buffer_present=buffer_present,
-        strict_vendor_saas=bool(args.strict_vendor_saas),
-    )
+        fail("check-phase-readiness", f"scope-entry {stage} gate read failed: {exc}")
     return report, (not report["ready"])
-
-
-def _get_all_pages(client: AssessmentClient, endpoint: str) -> Any:
-    pager = getattr(client, "get_all_pages", None)
-    if callable(pager):
-        return pager(endpoint)
-    return client.get(endpoint)
 
 
 def _run_by_host(
@@ -726,9 +749,8 @@ def _render_terminal_block_preview(result: Any) -> list[str]:
     preview (coverage-grain unbundle / ADR 0012).
 
     This is a legibility preview only — it lists the app units that WOULD block
-    `transition-phase report`/`complete` and how to clear each. It NEVER changes
-    this advisory command's exit code (the hard block is a transition-phase
-    precondition). WEB-ONLY: a ``skipped`` result (code/blue) renders nothing.
+    `transition-phase report`/`complete` and how to clear each. The exit code
+    comes from the transition preview, which raises the same blockers. WEB-ONLY: a ``skipped`` result (code/blue) renders nothing.
     """
     lines: list[str] = []
     if not isinstance(result, dict) or result.get("skipped"):

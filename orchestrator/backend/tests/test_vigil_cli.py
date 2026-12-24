@@ -8085,9 +8085,9 @@ def test_transition_chain_advisory_also_prints_on_complete(monkeypatch, tmp_path
 def test_check_phase_readiness_reports_partially_covered_surfaces(
     monkeypatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The folded surface-coverage gate (old `check-coverage`, now
-    `check-phase-readiness --phase consume`) should EXPLAIN partial-coverage
-    blockers and exit non-zero, instead of failing silently."""
+    """`check-phase-readiness --phase consume` EXPLAINS partial-coverage
+    blockers. They block `transition-phase report`, not the consume-test edge,
+    so the command says so and exits 0 unless --strict escalates them."""
     module = _load_assess_module(
         "round3_check_phase_readiness_module",
         "agent/scripts/assess/commands/check_phase_readiness.py",
@@ -8142,30 +8142,29 @@ def test_check_phase_readiness_reports_partially_covered_surfaces(
     )
     (tmp_path / "scope.json").write_text(json.dumps({"hosts": []}), encoding="utf-8")
 
-    with pytest.raises(SystemExit) as exc:
-        module.run(
-            SimpleNamespace(
-                engagement_dir=str(tmp_path),
-                phase="consume",
-                as_json=False,
-                verbose=False,
-                strict_vendor_saas=False,
-                by_host=False,
-                include_discovered=False,
-                auto_redispatch=False,
-                max_recommendations=10,
-                depth=False,
-                by_app_unit=False,
-                include_intel=False,
-                strict=False,
-                strict_deep=False,
-            )
+    module.run(
+        SimpleNamespace(
+            engagement_dir=str(tmp_path),
+            phase="consume",
+            as_json=False,
+            verbose=False,
+            strict_vendor_saas=False,
+            by_host=False,
+            include_discovered=False,
+            auto_redispatch=False,
+            max_recommendations=10,
+            depth=False,
+            by_app_unit=False,
+            include_intel=False,
+            strict=False,
+            strict_deep=False,
         )
+    )
 
-    assert exc.value.code == 1
     out = capsys.readouterr().out
-    assert "Partially covered surfaces need follow-up" in out
+    assert "Partially covered surfaces linked to a reportable finding need follow-up" in out
     assert "needs auth re-test" in out
+    assert "block `transition-phase report`" in out
 
 
 def _load_assess_module(name: str, relative: str):
@@ -9425,7 +9424,45 @@ def test_blue_closeout_dispatches_report_writer_for_closure_summary(
         "role_specific_additions",
     }
     assert prompt_context["authorized_phase"] == "report"
-    assert "[vigil blue] dispatched with agent-id=closeout-writer-" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "[vigil blue] registered report-writer dispatch agent-id=closeout-writer-" in err
+    assert "## Launch message" in err
+
+
+@pytest.mark.parametrize("verb", ["report", "closeout"])
+def test_blue_report_writer_verbs_name_registration_and_its_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    verb: str,
+) -> None:
+    """`agent start` only registers; the verbs say so and name the launch step."""
+    from vigil_cli import blue as blue_module
+
+    eng_dir = tmp_path / "engagement"
+    _write_blue_scope(eng_dir)
+    command = getattr(blue_module, f"_cmd_{verb}")
+    args = SimpleNamespace(engagement_key=None, select=False, agent_id="WRITER-1", template=None)
+
+    calls = _blue_capture_assess(monkeypatch, blue_module, eng_dir)
+    command(args, tmp_path)
+    assert calls[1][:2] == ["agent", "start"]
+    err = capsys.readouterr().err
+    assert "registered report-writer dispatch agent-id=WRITER-1" in err
+    assert "## Launch message" in err
+    assert "launch_required=false" in err
+
+    monkeypatch.setattr(
+        blue_module,
+        "_run_assess",
+        lambda _root, _eng, assess_args, **_kwargs: 3 if assess_args[:2] == ["agent", "start"] else 0,
+    )
+    with pytest.raises(SystemExit) as raised:
+        command(args, tmp_path)
+    assert raised.value.code == 3
+    err = capsys.readouterr().err
+    assert "report-writer dispatch agent-id=WRITER-1 was not registered" in err
+    assert "registered report-writer dispatch" not in err
 
 
 def test_blue_report_aborts_when_final_readiness_preflight_fails(

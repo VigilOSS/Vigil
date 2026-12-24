@@ -9,8 +9,9 @@ These cover the contracts the coverage backend owns:
   longer auto-maps to COVERED.
 - S5: a coverage item cannot be set ``covered``/``not_applicable`` with an
   empty rationale.
-- L1-2: a discovered / partially-covered surface is ADVISORY unless linked to
-  an active finding (then it blocks).
+- L1-2: a discovered / partially-covered surface is ADVISORY unless a
+  structured link ties it to an active finding (then it blocks). Sharing a host
+  with a finding is an advisory with a count, never a blocker.
 - L1-9: a partially-covered surface whose follow-up is resolved (followup
   cleared) stops blocking — the accept-partial path.
 - L1-10: a high-risk deferred surface type can be exempted engagement-wide via
@@ -69,22 +70,41 @@ def _patch_surface(client, surface_id: int, **fields) -> dict:
     return response.json()
 
 
-def _create_active_finding(client, *, slug: str, canonical_location: str) -> None:
+def _create_active_finding(
+    client,
+    *,
+    slug: str,
+    canonical_location: str,
+    workflow_status: str = "active",
+    **links,
+) -> None:
     response = client.post(
         f"{ASSESSMENT_BASE}/findings",
         json={
             "slug": slug,
             "title": "IDOR on object",
             "severity": "high",
-            "workflow_status": "active",
+            "workflow_status": workflow_status,
             "canonical_location": canonical_location,
             "summary": "IDOR",
             "evidence_ref": "findings.md",
             "source_name": "test",
             "provenance": {"agent_id": AUTHOR_AGENT_ID},
+            **links,
         },
     )
     assert response.status_code in {200, 201}, response.text
+
+
+def _request_variant(engagement_id: int, *, url: str) -> int:
+    record = state_manager.record_request_variant(
+        engagement_id, url=url, method="GET", auth_context="anonymous",
+        content_type_family="json", query_schema={}, body_schema={},
+        path_schema={}, cookie_schema={}, header_schema={}, path_template="",
+        discovery_source="proxy", notes="", response_status=200,
+        evidence_ref="", observation_payload={},
+    )
+    return int(record["id"])
 
 
 
@@ -221,14 +241,73 @@ def test_discovered_surface_not_finding_linked_is_advisory(client, isolate_setti
     assert [row["id"] for row in gate["advisory_surfaces"]] == [surface["id"]]
 
 
-def test_discovered_surface_linked_to_active_finding_blocks(client, isolate_settings) -> None:
+def test_surface_sharing_a_host_with_a_finding_is_a_counted_advisory(client, isolate_settings) -> None:
+    """Host coincidence is not a link: the surface stays advisory, and the
+    payload counts it apart from the other advisory surfaces."""
     engagement_id = _seed(client, isolate_settings)
     surface = _create_surface(client, target_descriptor="https://example.test/api/users/{id}")
-    _create_active_finding(client, slug="VA-201", canonical_location="https://example.test/api/users/1")
+    _create_active_finding(client, slug="VA-201", canonical_location="https://example.test/api/orders/1")
+    gate = state_manager.coverage_readiness(engagement_id)
+    assert gate["ready"] is True
+    assert gate["blocker_count"] == 0
+    assert gate["unresolved_surfaces"] == []
+    assert [row["id"] for row in gate["finding_host_surfaces"]] == [surface["id"]]
+    assert [row["id"] for row in gate["advisory_surfaces"]] == [surface["id"]]
+
+
+def test_surface_recorded_on_the_finding_blocks(client, isolate_settings) -> None:
+    engagement_id = _seed(client, isolate_settings)
+    surface = _create_surface(client, target_descriptor="https://example.test/api/users/{id}")
+    _create_active_finding(
+        client,
+        slug="VA-205",
+        canonical_location="https://other.example.test/api/users/1",
+        surface_id=surface["id"],
+    )
     gate = state_manager.coverage_readiness(engagement_id)
     assert gate["ready"] is False
     assert gate["blocker_count"] == 1
     assert [row["id"] for row in gate["unresolved_surfaces"]] == [surface["id"]]
+    assert gate["finding_host_surfaces"] == []
+
+
+def test_generic_surface_link_blocks_only_while_the_finding_is_reportable(client, isolate_settings) -> None:
+    engagement_id = _seed(client, isolate_settings)
+    surface = _create_surface(client, target_descriptor="https://example.test/api/users/{id}")
+    _create_active_finding(client, slug="VA-206", canonical_location="https://example.test/x", workflow_status="draft")
+    response = client.post(
+        f"{ASSESSMENT_BASE}/findings/VA-206/links",
+        json={"link_kind": "related", "target_kind": "surface", "target_id": surface["id"]},
+    )
+    assert response.status_code in {200, 201}, response.text
+    assert state_manager.coverage_readiness(engagement_id)["ready"] is True
+
+    _create_active_finding(client, slug="VA-206", canonical_location="https://example.test/x")
+    gate = state_manager.coverage_readiness(engagement_id)
+    assert [row["id"] for row in gate["unresolved_surfaces"]] == [surface["id"]]
+
+
+def test_finding_on_a_request_variant_blocks_the_surfaces_linked_to_it(client, isolate_settings) -> None:
+    """The surface <-> request-variant link plus the finding's request variant is
+    a structured path from finding to surface, derived at read time."""
+    engagement_id = _seed(client, isolate_settings)
+    linked = _create_surface(client, target_descriptor="https://example.test/api/users/{id}")
+    unrelated = _create_surface(client, target_descriptor="https://example.test/api/teams/{id}")
+    variant_id = _request_variant(engagement_id, url="https://example.test/api/users/7")
+    response = client.post(
+        f"{ASSESSMENT_BASE}/surface-request-variant-links",
+        json={"surface_id": linked["id"], "request_variant_id": variant_id},
+    )
+    assert response.status_code == 201, response.text
+    _create_active_finding(
+        client,
+        slug="VA-207",
+        canonical_location="https://example.test/api/users/7",
+        request_variant_id=variant_id,
+    )
+    gate = state_manager.coverage_readiness(engagement_id)
+    assert [row["id"] for row in gate["unresolved_surfaces"]] == [linked["id"]]
+    assert [row["id"] for row in gate["finding_host_surfaces"]] == [unrelated["id"]]
 
 
 def test_partial_with_resolved_followup_stops_blocking(client, isolate_settings) -> None:
@@ -236,7 +315,12 @@ def test_partial_with_resolved_followup_stops_blocking(client, isolate_settings)
     (advisory) even when it is linked to an active finding."""
     engagement_id = _seed(client, isolate_settings)
     surface = _create_surface(client, target_descriptor="https://example.test/api/users/{id}")
-    _create_active_finding(client, slug="VA-202", canonical_location="https://example.test/api/users/1")
+    _create_active_finding(
+        client,
+        slug="VA-202",
+        canonical_location="https://example.test/api/users/1",
+        surface_id=surface["id"],
+    )
     _patch_surface(
         client,
         surface["id"],
@@ -311,6 +395,7 @@ def test_code_track_zero_surface_coverage_passes_trivially(client, isolate_setti
         "partially_covered_surfaces",
         "high_risk_deferred_surfaces",
         "advisory_surfaces",
+        "finding_host_surfaces",
     ):
         assert key in gate, key
     assert gate["unresolved_surfaces"] == []

@@ -234,10 +234,32 @@ def test_measured_no_waf_overrides_engagement_level_vendor_presence(
     )
 
     rows = _by_host(client)
-    assert rows["api.example.com"]["outcomes"]["waf_tier"]["waf_detected"] is True
     origin = rows["origin.example.com"]["outcomes"]["waf_tier"]
     assert origin["met"] is True
     assert origin["waf_detected"] is False
+
+
+def test_engagement_level_waf_intel_leaves_an_unmeasured_host_unknown(client, engagement_id):
+    """ADR 0015: vendor presence that names no host is not a measurement of
+    that host, so its tier stays unmet and its WAF presence unknown."""
+    _service(engagement_id, "api.example.com")
+    _service(engagement_id, "cdn.example.com")
+    _tech(client, {"component": "Cloudflare", "source_name": "wafw00f"})
+    _tech(
+        client,
+        {"component": "Akamai", "source_name": "wafw00f", "notes": "fronts cdn.example.com"},
+    )
+
+    rows = _by_host(client)
+    unmeasured = rows["api.example.com"]["outcomes"]["waf_tier"]
+    assert unmeasured["met"] is False
+    assert unmeasured["waf_detected"] is None
+    assert unmeasured["engagement_waf_intel"] is True
+    assert "Cloudflare" in unmeasured["evidence"]
+    assert "waf_tier" in rows["api.example.com"]["unmet_objectives"]
+    named = rows["cdn.example.com"]["outcomes"]["waf_tier"]
+    assert named["met"] is True
+    assert named["waf_detected"] is True
 
 
 def test_free_text_no_waf_component_does_not_close_waf_tier(client, engagement_id):

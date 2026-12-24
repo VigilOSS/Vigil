@@ -53,31 +53,32 @@ HIGH_RISK_DEFERRED_SURFACE_TYPES: frozenset[str] = frozenset(
     {"account_recovery", "dynamic_render", "object_reference", "privileged_write"}
 )
 
-def _active_finding_hosts(engagement_id: int) -> set[str]:
-    """Hosts that carry at least one ACTIVE (reportable, non-draft) finding.
+# The workflow statuses of a finding the engagement stands behind. Draft,
+# false-positive and merged findings link no surface into the report gate.
+_REPORTABLE_FINDING_STATUSES: tuple[str, ...] = (
+    "active",
+    "blocked",
+    "exploited",
+    "contained",
+    "eradicated",
+    "recovered",
+    "reported",
+)
 
-    Surfaces have no FK to findings (depth-gate S16), so "this surface is
-    linked to an active finding" is resolved by matching the surface's host to
-    a reportable finding's ``canonical_location`` host. Draft / false-positive /
-    merged findings are excluded — only a finding the engagement is actually
-    standing behind makes its surface a real (non-advisory) blocker (L1-2).
+
+def _active_finding_hosts(engagement_id: int) -> set[str]:
+    """Hosts that carry at least one reportable finding.
+
+    Read only for the advisory that counts open surfaces sharing a host with a
+    finding: host equality is a coincidence, not a link, so it never blocks.
     """
-    reportable_statuses = (
-        "active",
-        "blocked",
-        "exploited",
-        "contained",
-        "eradicated",
-        "recovered",
-        "reported",
-    )
     engagement = _engagement_or_404(engagement_id)
-    placeholders = ", ".join("?" for _ in reportable_statuses)
+    placeholders = ", ".join("?" for _ in _REPORTABLE_FINDING_STATUSES)
     with _common.get_connection() as connection:
         rows = connection.execute(
             f"SELECT canonical_location FROM assessment_findings "
             f"WHERE engagement_id = ? AND status IN ({placeholders})",
-            (engagement.id, *reportable_statuses),
+            (engagement.id, *_REPORTABLE_FINDING_STATUSES),
         ).fetchall()
     hosts: set[str] = set()
     for row in rows:
@@ -87,9 +88,58 @@ def _active_finding_hosts(engagement_id: int) -> set[str]:
     return hosts
 
 
-def _surface_is_finding_linked(surface: dict[str, Any], active_hosts: set[str]) -> bool:
+def _finding_linked_surface_ids(engagement_id: int) -> set[int]:
+    """Surface ids a reportable finding is tied to by a structured link.
+
+    Two stored shapes count, both exact joins on ids:
+
+    * an active ``assessment_finding_links`` row with ``target_kind='surface'``
+      whose ``target_id`` (or an all-digit ``target_ref``) is the surface id —
+      written by ``finding record`` with a surface id and by ``finding link
+      --target-kind surface``;
+    * an active ``target_kind='request_variant'`` finding link whose variant a
+      ``surface_request_variant_links`` row ties to the surface (the finding
+      was recorded on a request that exercises that surface).
+    """
+    engagement = _engagement_or_404(engagement_id)
+    placeholders = ", ".join("?" for _ in _REPORTABLE_FINDING_STATUSES)
+    reportable = f"findings.status IN ({placeholders})"
+    with _common.get_connection() as connection:
+        direct = connection.execute(
+            "SELECT links.target_id, links.target_ref "
+            "FROM assessment_finding_links AS links "
+            "JOIN assessment_findings AS findings ON findings.id = links.finding_id "
+            "WHERE links.engagement_id = ? AND links.target_kind = 'surface' "
+            f"AND links.retired_at IS NULL AND {reportable}",
+            (engagement.id, *_REPORTABLE_FINDING_STATUSES),
+        ).fetchall()
+        via_variant = connection.execute(
+            "SELECT DISTINCT surface_links.surface_id "
+            "FROM assessment_finding_links AS links "
+            "JOIN assessment_findings AS findings ON findings.id = links.finding_id "
+            "JOIN surface_request_variant_links AS surface_links "
+            "ON surface_links.engagement_id = links.engagement_id "
+            "AND surface_links.request_variant_id = links.target_id "
+            "WHERE links.engagement_id = ? AND links.target_kind = 'request_variant' "
+            f"AND links.retired_at IS NULL AND {reportable}",
+            (engagement.id, *_REPORTABLE_FINDING_STATUSES),
+        ).fetchall()
+    linked: set[int] = {int(row["surface_id"]) for row in via_variant}
+    for row in direct:
+        if row["target_id"] is not None:
+            linked.add(int(row["target_id"]))
+        elif str(row["target_ref"] or "").strip().isdigit():
+            linked.add(int(str(row["target_ref"]).strip()))
+    return linked
+
+
+def _surface_is_finding_linked(surface: dict[str, Any], linked_ids: set[int]) -> bool:
+    return surface.get("id") is not None and int(surface["id"]) in linked_ids
+
+
+def _surface_shares_finding_host(surface: dict[str, Any], finding_hosts: set[str]) -> bool:
     host = _coverage_endpoint_host(str(surface.get("target_descriptor") or ""))
-    return bool(host) and host in active_hosts
+    return bool(host) and host in finding_hosts
 
 
 def _deferral_exempt_surface_types(engagement_id: int) -> set[str]:
@@ -170,9 +220,11 @@ def coverage_readiness(engagement_id: int) -> dict[str, Any]:
             "partially_covered_surfaces": [],
             "high_risk_deferred_surfaces": [],
             "advisory_surfaces": [],
+            "finding_host_surfaces": [],
         }
 
-    active_hosts = _active_finding_hosts(engagement_id)
+    linked_ids = _finding_linked_surface_ids(engagement_id)
+    finding_hosts = _active_finding_hosts(engagement_id)
     exempt_types = _deferral_exempt_surface_types(engagement_id)
 
     discovered = [row for row in surfaces if row.get("status") == "discovered"]
@@ -190,21 +242,31 @@ def coverage_readiness(engagement_id: int) -> dict[str, Any]:
     ]
 
     unresolved_blocking = [
-        row for row in discovered if _surface_is_finding_linked(row, active_hosts)
+        row for row in discovered if _surface_is_finding_linked(row, linked_ids)
     ]
     unresolved_advisory = [
-        row for row in discovered if not _surface_is_finding_linked(row, active_hosts)
+        row for row in discovered if not _surface_is_finding_linked(row, linked_ids)
     ]
 
     partial_blocking: list[dict[str, Any]] = []
     partial_advisory: list[dict[str, Any]] = []
+    partial_open_unlinked: list[dict[str, Any]] = []
     for row in partial:
         if _partial_followup_resolved(row):
             partial_advisory.append(row)
-        elif _surface_is_finding_linked(row, active_hosts):
+        elif _surface_is_finding_linked(row, linked_ids):
             partial_blocking.append(row)
         else:
             partial_advisory.append(row)
+            partial_open_unlinked.append(row)
+
+    # Open work that only shares a host with a reportable finding: counted on
+    # its own so readers can say it apart from surfaces on finding-free hosts.
+    finding_host_surfaces = [
+        row
+        for row in unresolved_advisory + partial_open_unlinked
+        if _surface_shares_finding_host(row, finding_hosts)
+    ]
 
     deferred_blocking = [
         row
@@ -236,6 +298,10 @@ def coverage_readiness(engagement_id: int) -> dict[str, Any]:
         "partially_covered_surfaces": partial_blocking,
         "high_risk_deferred_surfaces": deferred_blocking,
         "advisory_surfaces": advisory_surfaces,
+        # Subset of ``advisory_surfaces``: discovered, or partially covered with
+        # an open follow-up, on a host with a reportable finding but with no
+        # structured link to one. Advisory, never counted in blocker_count.
+        "finding_host_surfaces": finding_host_surfaces,
     }
 
 # C40 — outcome-based per-host coverage projection
@@ -933,12 +999,18 @@ def _coverage_engagement_wide_deferrals(
     These apply to EVERY host with signal — operators use them for objectives
     that are not host-scoped (e.g., "OSINT is out of scope for this whole
     engagement"). Validated at POST time to be mutually exclusive with host
-    fields, so a row is either engagement-wide or per-host but not both.
+    fields, so a row is either engagement-wide or per-host but not both. A row
+    deferring only pipeline stages (``deferred_stages``) names no objective and
+    belongs to the stage audit, so no host lists it.
     """
     out: list[dict[str, Any]] = []
     for row in rows:
         payload = row.get("payload") or {}
-        if isinstance(payload, dict) and payload.get("engagement_wide") is True:
+        if (
+            isinstance(payload, dict)
+            and payload.get("engagement_wide") is True
+            and _coverage_deferral_objectives(payload)
+        ):
             out.append(row)
     return out
 
@@ -1070,16 +1142,16 @@ def per_host_coverage(engagement_id: int) -> dict[str, Any]:
 
     Five sub-objectives per host, each evaluated against an outcome table:
 
-    1. ``waf_tier`` — an ``intel_tech_components`` row whose ``component`` matches
-       a known WAF family. Engagement-level WAF intel (no host evidence in
-       evidence_ref/notes/provenance) counts for every host: CDN-class WAFs
-       typically sit in front of an entire property, and demanding per-host
-       evidence would produce false negatives that don't reflect operator
-       reality. A row whose ``provenance.waf`` records a structured
-       measurement (``verdict`` detected or none_detected, the measured
-       ``hosts`` and the ``command_run_id`` behind it) closes the objective for
-       the hosts it names, a measured negative included; ``waf_detected`` says
-       whether a WAF fronts the host.
+    1. ``waf_tier`` — measured per host: an ``intel_tech_components`` row whose
+       ``component`` matches a known WAF family and whose evidence_ref, notes
+       or provenance names the host, or a row whose ``provenance.waf`` records
+       a structured measurement (``verdict`` detected or none_detected, the
+       measured ``hosts`` and the ``command_run_id`` behind it) naming the
+       host, a measured negative included. ``waf_detected`` says whether a WAF
+       fronts the host and stays ``None`` on a host nothing measured (ADR
+       0015). Vendor intel that names no host is engagement-level evidence:
+       it is listed and flagged as ``engagement_waf_intel`` but measures no
+       host, so the tier stays unmet there.
     2. ``service_inventory`` — at least one ``assessment_services`` row in a live
        state for the host, OR at least one ``assessment_surfaces`` row.
     3. ``directory_fuzz`` — at least one ``assessment_surfaces`` row for the host.
@@ -1262,7 +1334,12 @@ def per_host_coverage(engagement_id: int) -> dict[str, Any]:
         osint_evidence.append(f"breach_records:{int(breach_count)}")
 
     waf_rows = [row for row in live_tech_components if _row_is_waf_classification(row)]
-    engagement_has_waf_intel = bool(waf_rows)
+    # Vendor rows that name none of the engagement's hosts: evidence a WAF may
+    # front the property, never a measurement of any one host.
+    engagement_level_waf_rows = [
+        row for row in waf_rows
+        if not any(_intel_row_references_host(row, host) for host in hosts)
+    ]
 
     tech_fingerprint_rows = [row for row in live_tech_components if _row_is_tech_scan_evidence(row)]
     engagement_has_tech_fingerprint = bool(tech_fingerprint_rows)
@@ -1272,11 +1349,10 @@ def per_host_coverage(engagement_id: int) -> dict[str, Any]:
         host_services = services_by_host.get(host, [])
         host_surfaces = surfaces_by_host.get(host, [])
 
-        # waf_tier — engagement-level WAF intel is sufficient; per-host
-        # specificity is a tighter signal when the evidence_ref/notes
-        # mention the host. A structured measurement naming the host answers
-        # for that host alone, and a measured negative there outranks
-        # engagement-level vendor presence for ``waf_detected``.
+        # waf_tier — only evidence that names the host measures it: a vendor
+        # row whose evidence_ref/notes/provenance mention the host, or a
+        # structured measurement listing it. Engagement-level vendor intel is
+        # shown and flagged but leaves an unmeasured host unknown (ADR 0015).
         waf_host_specific = any(_intel_row_references_host(row, host) for row in waf_rows)
         host_measurements = [
             (row, measurement)
@@ -1284,20 +1360,23 @@ def per_host_coverage(engagement_id: int) -> dict[str, Any]:
             if host in measurement["hosts"]
         ]
         measured_verdicts = {measurement["verdict"] for _, measurement in host_measurements}
-        waf_met = waf_host_specific or engagement_has_waf_intel or bool(host_measurements)
+        waf_met = waf_host_specific or bool(host_measurements)
+        waf_detected: bool | None
         if "detected" in measured_verdicts or waf_host_specific:
             waf_detected = True
         elif "none_detected" in measured_verdicts:
             waf_detected = False
         else:
-            waf_detected = engagement_has_waf_intel
+            waf_detected = None
         waf_evidence: list[str] = []
         for row in waf_rows:
             label = str(row.get("component") or "").strip()
             if not label:
                 continue
-            host_specific = _intel_row_references_host(row, host)
-            waf_evidence.append(f"{label}{'(host)' if host_specific else ''}")
+            if _intel_row_references_host(row, host):
+                waf_evidence.append(f"{label}(host)")
+            elif row in engagement_level_waf_rows:
+                waf_evidence.append(label)
         for row, measurement in host_measurements:
             waf_evidence.append(
                 f"{measurement['verdict']}: {str(row.get('component') or '').strip()} "
@@ -1317,11 +1396,8 @@ def per_host_coverage(engagement_id: int) -> dict[str, Any]:
         if host_surfaces:
             service_evidence.append(f"surfaces:{len(host_surfaces)}")
 
-        # directory_fuzz — surface presence proves URL-level discovery.
-        # Backend cannot see the local cases.db `work_items` count, so the
-        # CLI layer (`--by-host`) may upgrade this outcome based on the
-        # local work-buffer rollup. From the backend's perspective a
-        # surface is the durable proof.
+        # directory_fuzz — a recorded surface for the host is the durable
+        # proof of URL-level discovery.
         dirfuzz_met = bool(host_surfaces)
         dirfuzz_evidence: list[str] = []
         if host_surfaces:
@@ -1356,8 +1432,12 @@ def per_host_coverage(engagement_id: int) -> dict[str, Any]:
                 "evidence": waf_evidence,
                 "deferred": "waf_tier" in deferred_objectives,
                 # Whether a WAF fronts the host, apart from whether the tier
-                # was measured: a measured negative is met with no WAF.
+                # was measured: a measured negative is met with no WAF, and an
+                # unmeasured host is None.
                 "waf_detected": waf_detected,
+                # WAF vendor intel exists that names no host; it measures no
+                # host but says a property-wide WAF may front this one.
+                "engagement_waf_intel": bool(engagement_level_waf_rows),
             },
             "service_inventory": {
                 "met": service_met,

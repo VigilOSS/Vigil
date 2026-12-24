@@ -29,14 +29,16 @@ def _surface(client, descriptor: str) -> int:
 
 def test_each_blocker_names_its_count_and_command(client, isolate_settings):
     _seed(client, isolate_settings)
+    # Each finding names its surface: only a structured link makes an open
+    # surface a report blocker.
     first = _finding("VA-080", "Object reference on orders")
     first["root_cause_key"] = "acme-orders-authz"
+    first["surface_id"] = _surface(client, "https://acme.example/api/orders/{id}")
     second = _finding("VA-081", "Object reference on invoices")
     second["root_cause_key"] = "acme-orders-authz"
+    second["surface_id"] = _surface(client, "https://acme.example/api/invoices/{id}")
     _record_finding(client, first)
     _record_finding(client, second)
-    _surface(client, "https://acme.example/api/orders/{id}")
-    _surface(client, "https://acme.example/api/invoices/{id}")
 
     body = client.get(f"{_BASE}/report-readiness").json()
 
@@ -47,4 +49,4 @@ def test_each_blocker_names_its_count_and_command(client, isolate_settings):
     [coverage] = [item for item in body["blockers"] if item["kind"] == "coverage"]
     assert coverage["blocker_count"] == 2
     assert coverage["detail"].startswith("2 surface coverage blocker(s)")
-    assert "check-phase-readiness --phase consume-test" in coverage["detail"]
+    assert "vigil assess fetch coverage-readiness" in coverage["detail"]

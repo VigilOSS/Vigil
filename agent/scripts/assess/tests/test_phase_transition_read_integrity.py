@@ -37,12 +37,29 @@ def test_blue_complete_gate_blocks_when_later_artifact_page_is_malformed() -> No
     )
 
 
+_REVIEW_READS = frozenset({"services", "findings?view=list"})
+
+
+def _gate_items(blockers: list[dict]) -> list[dict]:
+    """The edge's items other than the phase-exit review recommendation, which
+    reads the same findings and services and so reports the same failed read."""
+    return [
+        item for item in blockers
+        if item["kind"] != "phase_exit_review"
+        and "phase-exit review counts check failed" not in item["detail"]
+    ]
+
+
 class _WebPrerequisiteClient:
     def __init__(self, responses: dict[str, object]) -> None:
         self.responses = responses
 
     def get(self, endpoint: str):
-        response = self.responses[endpoint]
+        # The phase-exit review reads these for its counts; a case that does not
+        # exercise them serves empty lists.
+        response = self.responses.get(endpoint, [] if endpoint in _REVIEW_READS else None)
+        if response is None:
+            raise KeyError(endpoint)
         if isinstance(response, Exception):
             raise response
         return response
@@ -57,7 +74,7 @@ class _WebPrerequisiteClient:
 def test_exploit_finding_precondition_fails_closed_on_malformed_response() -> None:
     client = _WebPrerequisiteClient({"findings?view=list": {"unexpected": "object"}})
 
-    blockers = transition_phase._check_web_preconditions("exploit", client)
+    blockers = _gate_items(transition_phase._check_web_preconditions("exploit", client))
 
     assert blockers == [
         {
@@ -99,9 +116,9 @@ def test_an_advisory_check_whose_read_fails_is_an_advisory_naming_the_failure(
 ) -> None:
     """These empty-state checks never block, so a failed read cannot block either;
     the advisory says the check was not evaluated."""
-    blockers = transition_phase._check_web_preconditions(
+    blockers = _gate_items(transition_phase._check_web_preconditions(
         target_phase, _WebPrerequisiteClient(responses)
-    )
+    ))
 
     assert len(blockers) == 1
     [item] = blockers
@@ -244,7 +261,7 @@ def test_variant_pass_gate_reads_every_analyst_dispatch_page() -> None:
         }
     )
 
-    blockers = transition_phase._check_web_preconditions("exploit", client)
+    blockers = _gate_items(transition_phase._check_web_preconditions("exploit", client))
 
     assert blockers == []
 
@@ -265,7 +282,7 @@ def test_variant_pass_gate_fails_closed_on_a_malformed_later_page() -> None:
         }
     )
 
-    blockers = transition_phase._check_web_preconditions("exploit", client)
+    blockers = _gate_items(transition_phase._check_web_preconditions("exploit", client))
 
     assert blockers == [
         {

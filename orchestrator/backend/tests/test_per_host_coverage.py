@@ -139,17 +139,20 @@ def test_per_host_coverage_marks_service_inventory_met_for_live_service(client, 
     assert "waf_tier" in row["unmet_objectives"]
 
 
-def test_per_host_coverage_waf_intel_satisfies_waf_tier_engagement_wide(client, seeded_engagement):
-    """A Cloudflare tech-component row satisfies waf_tier for every host."""
+def test_per_host_coverage_engagement_level_waf_intel_measures_no_host(client, seeded_engagement):
+    """A Cloudflare row naming no host is engagement-level evidence: every host
+    stays unmeasured (ADR 0015), with the engagement-level intel flagged."""
     _create_service(client, endpoint="api.target.example")
     _create_service(client, endpoint="admin.target.example")
     _record_tech_component(client, component="Cloudflare", source_name="wafw00f")
 
     body = client.get(f"{ASSESSMENT_BASE}/coverage-readiness/by-host").json()
     rows = {row["host"]: row for row in body["hosts"]}
-    # CDN-class WAFs cover the whole property: waf_tier=met on every host.
     for host in ("api.target.example", "admin.target.example"):
-        assert rows[host]["outcomes"]["waf_tier"]["met"] is True, rows[host]
+        cell = rows[host]["outcomes"]["waf_tier"]
+        assert cell["met"] is False, rows[host]
+        assert cell["waf_detected"] is None, rows[host]
+        assert cell["engagement_waf_intel"] is True, rows[host]
 
 
 def test_per_host_coverage_osint_satisfied_by_intel_people_alone(client, seeded_engagement):
