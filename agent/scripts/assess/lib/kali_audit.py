@@ -66,13 +66,14 @@ def audit_phase_tag(value: str) -> str:
     A code track phase (``hunt``, the spelling ``agent start`` stores in a code
     lane's packet) becomes its audit tag (``code-hunt``) and an input alias
     (``consume``) its roster value, through ``phases.code_audit_tag``, the one
-    mapping. A changed value is echoed on stderr so the caller sees what the
+    mapping; an underscore spelling is read with hyphens. A changed value is echoed on stderr so the caller sees what the
     row records. Anything else comes back trimmed and lower-cased for the enum
     check to accept or refuse; this is the argparse ``type`` of every kali
     ``--phase`` flag and the first step of ``kali_exec``'s own validation.
     """
     raw = str(value or "").strip()
-    tag = code_audit_tag(raw)
+    # No phase name or tag contains `_`; `verify_variant` means `verify-variant`.
+    tag = code_audit_tag(raw.replace("_", "-"))
     if tag in ALLOWED_PHASES and tag != raw.lower():
         print(f"kali: --phase {raw} recorded as {tag} (audit tag)", file=sys.stderr)
     return tag

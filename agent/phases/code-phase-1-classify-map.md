@@ -170,7 +170,7 @@ rows, safely refreshes only unleased pending metadata, reports identical active 
 to mutate a live lease or terminal evidence. Review the printed per-file outcomes; the CLI exits
 nonzero after rendering any conflict.
 
-**Before transitioning:** Review code-architect's `#### Coverage Gaps` output. Critical gaps to
+**Before transitioning:** Review code-architect's handoff `coverage_gaps` (`vigil assess agent render-handoff <agent-id> --max-lines 0`). Critical gaps to
 check before proceeding:
 - Unresolved entry-point chains (runtime inputs or supported public API/CLI/plugin invocations with
   no traced path to a security-relevant decision, state transition, or harm-bearing operation)

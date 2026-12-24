@@ -110,6 +110,15 @@ def test_a_code_track_phase_is_accepted_and_recorded_as_its_audit_tag(phase, cap
     assert f"recorded as {code_audit_tag(phase)}" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("spelled", "tag"),
+    [("verify_variant", "code-verify"), ("classify_map", "code-classify"), ("recon_pivot", "recon-pivot")],
+)
+def test_an_underscore_spelling_of_a_phase_records_its_audit_tag(spelled, tag):
+    # `verify_variant` must never be steered to the web `verify` tag.
+    assert _parse_kali_flags(spelled).phase == tag
+
+
 def test_an_audit_tag_is_recorded_unchanged_and_silently(capsys):
     args = _parse_kali_flags("code-hunt")
     assert args.phase == "code-hunt"

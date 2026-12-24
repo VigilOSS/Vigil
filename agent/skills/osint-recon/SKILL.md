@@ -83,7 +83,7 @@ scrutiny and often carry the most exploitable artefacts. Pipelines and rate-limi
 5. Contractors and vendors seen in procurement records, case studies or profiles: their orgs often
    hold target-specific configuration, deployment scripts and hard-coded internal URLs.
 
-Declare the pattern set you enumerated in `#### Intelligence`.
+Record the pattern set you enumerated as an intel note (`vigil assess intel record note <json-file>`).
 
 ## 4. Exact-version Triangulation
 

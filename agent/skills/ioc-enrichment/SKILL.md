@@ -296,7 +296,7 @@ the IP / ASN slot; `intel record dns-record` is for raw resolver RRs and
 requires an RR `record_type` plus the owner `name`):
 
 ```bash
-cat > /tmp/ip-intel.json <<JSON
+cat > "$ENGAGEMENT_DIR/notes/scratch/<agent-id>/ip-intel.json" <<JSON
 {
   "identity": "198.51.100.42",
   "kind": "ip",
@@ -312,7 +312,7 @@ cat > /tmp/ip-intel.json <<JSON
 }
 JSON
 
-vigil assess intel record domain /tmp/ip-intel.json
+vigil assess intel record domain $ENGAGEMENT_DIR/notes/scratch/<agent-id>/ip-intel.json
 ```
 
 Every `intel-*` schema is `additionalProperties: false`, so an unlisted

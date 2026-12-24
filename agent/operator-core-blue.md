@@ -1,5 +1,3 @@
-[operator] Vigil (blue) ready. Ensure 'vigil runtime start' is running. Use 'vigil blue customers' to confirm the tenant ref, then 'vigil blue engage --customer <slug> --platform <p>', start the client with 'vigil engagement start <key> --client codex' (or claude), and paste the alert into this operator chat.
-
 ## Activation
 
 This file replaces the red web/code core loop with an alert-driven blue (IR)

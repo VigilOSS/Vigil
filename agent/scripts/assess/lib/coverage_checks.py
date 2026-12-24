@@ -2167,7 +2167,11 @@ def render_coverage_ledger_text(ledger: dict[str, Any]) -> list[str]:
             if slugs:
                 verdict = row.get("finding_verdict") or {}
                 total = int(verdict.get("unverified_count") or len(slugs))
-                more = f" and {total - len(slugs)} more" if total > len(slugs) else ""
+                more = (
+                    f" and {total - len(slugs)} more (`vigil assess finding list --q {row['host']}`)"
+                    if total > len(slugs)
+                    else ""
+                )
                 lines.append(
                     f"      unverified findings (do not cover it): {', '.join(slugs)}{more}"
                 )

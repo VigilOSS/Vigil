@@ -6,7 +6,7 @@
    Provide: the operator's authorized target set, Phase 1 endpoint artifacts (paths to `endpoints.txt` and any source-analyzer output in `scans/`), and credential state (from `vigil auth status`).
    On return:
    - Surface-collector records its intel itself with `vigil assess intel record <type> <json-file>`, one call per structured row; verify the counts with `vigil assess intel list` (summary view) and send the lane back if rows it describes are missing.
-   - Review `#### Priority Attack Surfaces` for Phase 4 dispatch ordering — surface-collector's triage signals override the default type-based dispatch order when risk-informed prioritization is available
+   - Review the surface-collector's ranked cluster manifest in its return and `vigil assess work-buffer clusters` for Phase 4 dispatch ordering — surface-collector's triage signals override the default type-based dispatch order when risk-informed prioritization is available
    - Inspect work-buffer stats: `vigil assess work-buffer stats`
    - Inspect coverage gaps: `vigil assess fetch summary`
    - Dispatch `recon-specialist` for a reactive template sweep against the URLs just ingested; it runs `agent/skills/nuclei-scanning/SKILL.md` "Reactive Sweep Mode". Surface-collector-ingested URLs are the largest URL injection of the engagement, so running the reactive sweep here maximizes the CVE/misconfig/exposure signal before Phase 4 dispatch.

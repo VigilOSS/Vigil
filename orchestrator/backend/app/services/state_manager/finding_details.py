@@ -564,7 +564,7 @@ FINDING_DETAIL_EXTENSION_PROPERTIES: dict[str, dict[str, dict[str, Any]]] = {
         },
         "containment_action": {
             "type": "string",
-            "description": "Containment verb actually executed for this finding (revoke_session, reset_cred, disable_account, isolate_host, block_ioc, ...), copied from the approved proposal. Written by `vigil blue contain`.",
+            "description": "Containment verb actually executed for this finding (revoke_session, reset_credential, disable_account, isolate_host, block_ioc, ...), copied from the approved proposal. Written by `vigil blue contain`.",
         },
         "containment_command_run_id": {
             "type": ["integer", "null"],

@@ -100,7 +100,7 @@ file write), `RegistrySetValueOperation`, `DnsRequest` (DNS + process),
 
 | Tool | What it covers | Notes |
 |------|----------------|-------|
-| Deep Visibility (DV) query | DV DSL queries across endpoint telemetry — `EventTypes`, `SrcProcImagePath`, `TgtProcCmdLine`, `DstIP`, `EventType`, etc. | `POST /web/api/v2.1/dv/events` with the DV filter object; `S1_API_TOKEN` env var |
+| Deep Visibility (DV) query | DV DSL queries across endpoint telemetry — `EventTypes`, `SrcProcImagePath`, `TgtProcCmdLine`, `DstIP`, `EventType`, etc. Starting a query (`POST /web/api/v2.1/dv/init-query`) is a POST, which host-exec refuses: start it in the console as an operator step, then read the results with `GET /web/api/v2.1/dv/events?queryId=<id>`; `S1_API_TOKEN` env var |
 | Storyline | Auto-correlated event chain S1 assembles per-incident | `GET /web/api/v2.1/dv/query/by-storyline-id?storylineId=<id>` |
 | Agent lookup | UUID, hostname, OS, group, last-active | `GET /web/api/v2.1/agents` |
 | Isolation (L4 only) | `POST /web/api/v2.1/agents/actions/disconnect` | L4 / `incident-containment` — do NOT call from L2 |
@@ -535,7 +535,7 @@ schema. Required fields, EDR-specific:
 5. **Emit the handoff JSON**:
 
    ```bash
-   vigil assess agent handoff --agent-id <agent-id> --from-json /tmp/handoff-<agent-id>.json
+   vigil assess agent handoff --agent-id <agent-id> --from-json $ENGAGEMENT_DIR/notes/scratch/<agent-id>/handoff-<agent-id>.json
    ```
 
 ## Common Failure Modes

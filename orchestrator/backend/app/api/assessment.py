@@ -563,7 +563,7 @@ class CommandRunRecordRequest(BaseModel):
     # precedent of plain TEXT storage. Technique/probe_kind are intentionally
     # not Literal-typed so new enum members don't require a backend redeploy;
     # the runtime logs a warning on unknown values and stores them verbatim.
-    # Intent is trimmed to 200 chars server-side in record_command_run;
+    # Intent is trimmed to 400 chars server-side in record_command_run;
     # max_length here is a generous upper bound for transport.
     technique: str | None = Field(default=None, max_length=128)
     intent: str | None = Field(default=None, max_length=4096)
@@ -1961,6 +1961,7 @@ _SUMMARY_AFFECTING_RECORD_TYPES = frozenset(
         "finding_root_cause",
         "finding_verify",
         "host_liveness",
+        "host_verdict",
         "probe_run",
         "request_observation",
         "request_observation_bulk",

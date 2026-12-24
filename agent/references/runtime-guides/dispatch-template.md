@@ -160,7 +160,7 @@ with per-row receipts, so launch only the rows that were captured.
 ```bash
 vigil assess agent start-swarm --role code-vuln-hunter \
     --batch-size 50 \
-    --items-file /engagements/$ENGAGEMENT_KEY/scans/exposed-bucket/files.txt \
+    --items-file "$ENGAGEMENT_DIR/scans/exposed-bucket/files.txt" \
     --skills code-vulnerability-analysis --model <selected-model> --reasoning low \
     --no-target-traffic \
     --task "scan batch for hardcoded credentials, API keys, exploitable patterns"

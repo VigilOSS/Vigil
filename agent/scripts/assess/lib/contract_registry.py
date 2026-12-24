@@ -2863,8 +2863,8 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         summary="Validate cve-bug-shapes.jsonl: every shape describes its bug and guard and cites the code-history diff receipt and patch for its revisions.",
         schema_name="code-history-shape-check/v1 report (stdout only)",
         preferred_invocations=(
-            'vigil assess code-history check-shapes "$DIR/tools/analysis-state/cve-bug-shapes.jsonl"',
-            'vigil assess code-history check-shapes "$DIR/tools/analysis-state/cve-bug-shapes.jsonl" --json',
+            'vigil assess code-history check-shapes "$ENGAGEMENT_DIR/tools/analysis-state/cve-bug-shapes.jsonl"',
+            'vigil assess code-history check-shapes "$ENGAGEMENT_DIR/tools/analysis-state/cve-bug-shapes.jsonl" --json',
         ),
         author_supplied_fields=(
             "jsonl (positional): one compact JSON object per physical line with shape_id, cwe, affected_paths, vulnerable_revision, fixed_revision, bug_pattern, guard_delta and evidence_refs",
@@ -3317,6 +3317,9 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "engine, sanitizers (each once; the CLI sorts them), run_budget_seconds, and executions",
             "outcome, crash_count, and triage_summary (free text; line breaks and tabs are kept)",
             "evidence_ref and rationale (free text; line breaks and tabs are kept)",
+        ),
+        helper_defaults=(
+            ("dispatch_id", "set from --agent-id <your-agent_id> (your code-fuzz-engineer dispatch)"),
         ),
         notes=(
             "Covering outcomes are completed_no_crash and completed_crashes_triaged. build_failed and campaign_failed are honest terminal records but leave obligations open.",

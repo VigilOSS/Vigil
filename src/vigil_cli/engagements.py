@@ -2950,8 +2950,8 @@ def _operator_pointer_body(
     # Specialists never land at this cwd directly — they are dispatched FROM the operator via
     # the registered wrappers in agent/.codex/agents/*.toml or agent/.claude/agents/*.md, which
     # tell specialists to NOT read agent/AGENTS.md or agent/CLAUDE.md (those are operator
-    # bootstrap prompts and carry the runtime/startup banner that must not bleed into
-    # specialist responses). Cross-cutting context (audit-flag tables, listener URL
+    # bootstrap prompts whose operator instructions must not bleed into specialist
+    # responses). Cross-cutting context (audit-flag tables, listener URL
     # conventions, runtime tier table, half-phase tag definitions) lives in
     # agent/shared-constraints.md, which every role file's Load First section already
     # includes (see agent/scripts/render-operator-prompts.sh). If you change how engagement

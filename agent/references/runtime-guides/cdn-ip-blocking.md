@@ -74,7 +74,11 @@ Record the operator's choice with its evidence-backed percentage:
 4. **Accept and document the gap** (`accept-gap`). Use this when 1–3 fail. Record the decision with
    `--surfaced-to-user`, write the gap as a `vigil assess intel record note` so the report-writer
    puts it in Methodology/Coverage, and mark the affected scope entries `status=deferred` in
-   `scope.json` so the coverage gate treats them as terminal. Every 403 stays recorded as a 403.
+   `scope.json` so the scope-consumption check treats them as terminal. A blocked real-app host
+   still holds the report edge: a WAF-blocked probe cannot back a tested-clean host verdict, so
+   record a `coverage_completeness_deferral` for each such host (`vigil assess agent decision
+   --kind coverage_completeness_deferral --payload-json '{"host": "<host>", "reason": "..."}'
+   --surfaced-to-user`). Every 403 stays recorded as a 403.
 
 ## When to give up vs when to escalate
 

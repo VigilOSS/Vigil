@@ -128,8 +128,8 @@ what the endpoint/API/admin-path surface looks like (robots.txt, sitemap,
 security.txt, OpenAPI/Swagger); how auth is structured (public vs. authenticated
 routes, mechanism, privilege levels); how non-web services and TLS SANs were
 triaged; and what JS files and API hints you're handing source-analyzer. Declare
-anything you cannot answer under `#### Coverage Gaps` — name the item, why, and the
-exact operator follow-up. An empty gaps section means every layer is verified, not
+anything you cannot answer in the handoff's `coverage_gaps` — name the item, why, and the
+exact operator follow-up. An empty `coverage_gaps` means every layer is verified, not
 assumed.
 
 ## Mandatory Closing Sequence

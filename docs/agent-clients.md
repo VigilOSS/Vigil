@@ -320,8 +320,8 @@ commands. Operators and specialists use the literal paths in that context.
 
 ## Subagent concurrency budget
 
-`vigil assess agent start-swarm` warns on stderr when its `--workers` plus the engagement's
-in-progress dispatches exceed the client's concurrent-subagent budget, because specialists past
+`vigil assess agent start-swarm` warns on stderr when its worker rows (`--workers`, by default
+one per `--batch-size` slice of the items) plus the engagement's in-progress dispatches exceed the client's concurrent-subagent budget, because specialists past
 that budget queue inside the client instead of running in parallel. Every row is still recorded.
 The budget defaults to 20, Claude Code's limit. For another client, set
 `VIGIL_CLIENT_CONCURRENCY_BUDGET` in the environment or `client.concurrency_budget` in

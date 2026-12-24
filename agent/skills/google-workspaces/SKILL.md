@@ -179,8 +179,8 @@ https://www.googleapis.com/auth/cloud-platform"
 gcloud auth application-default login --scopes="$SCOPES"
 
 TOKEN=$(gcloud auth application-default print-access-token)
-curl -s "https://oauth2.googleapis.com/tokeninfo?access_token=$TOKEN" | python3 -m json.tool
-curl -s -o /dev/null -w "Reports probe: HTTP %{http_code}\n" \
+curl -q -s "https://oauth2.googleapis.com/tokeninfo?access_token=$TOKEN" | python3 -m json.tool
+curl -q -s -o /dev/null -w "Reports probe: HTTP %{http_code}\n" \
   -H "Authorization: Bearer $TOKEN" \
   -H "x-goog-user-project: <quota-project-id>" \
   "https://admin.googleapis.com/admin/reports/v1/activity/users/all/applications/login?maxResults=1"
@@ -278,12 +278,12 @@ Narrow with a URL-encoded `filters` query parameter when hunting a specific IP o
 ### 2. Pull Alert Center
 
 ```bash
-gam print alerts > "$DIR/alerts_all.csv"
+gam print alerts > "$ENGAGEMENT_DIR/ir/reports/alerts_all.csv"
 # Filter to window offline:
 python3 -c "
 import csv
 from datetime import datetime
-rows=list(csv.DictReader(open('$DIR/alerts_all.csv')))
+rows=list(csv.DictReader(open('$ENGAGEMENT_DIR/ir/reports/alerts_all.csv')))
 w=[r for r in rows if '2026-04-01' <= r.get('createTime','') <= '2026-04-24']
 print(f'{len(w)} alerts in window')
 for r in w:
@@ -321,7 +321,7 @@ gam user <user@domain> print messages \
 # Resolve an RFC 2822 ID to a Gmail internal ID first:
 #   gam user <user@domain> print messages query "rfc822msgid:<rfc2822-id>" max_to_print 1
 # then use the id field from the result.
-gam user <user@domain> show message <gmail-internal-id> format raw > "$DIR/msg_<user>_<gmail-internal-id>.eml"
+gam user <user@domain> show message <gmail-internal-id> format raw > "$ENGAGEMENT_DIR/ir/reports/msg_<user>_<gmail-internal-id>.eml"
 ```
 
 Gmail search operators that matter for phishing hunts: `from:`, `to:`, `subject:`, `has:attachment`, `filename:.html`, `list:`, `in:anywhere` (includes Spam and Trash), `rfc822msgid:`. Dates in `after:` / `before:` use `YYYY/MM/DD`.
@@ -458,7 +458,7 @@ Patterns to pull out: filters that forward or delete based on vendor-name substr
 ### 7. Enumerate admin actions and recent user creations
 
 ```bash
-gam report admin start 2026-04-01T00:00:00Z end 2026-04-23T23:59:59Z todrive false > "$DIR/admin_report.csv"
+gam report admin start 2026-04-01T00:00:00Z end 2026-04-23T23:59:59Z todrive false > "$ENGAGEMENT_DIR/ir/reports/admin_report.csv"
 gam print users query "orgUnitPath:*" fields primaryEmail,creationTime,suspended,lastLoginTime \
   | awk -F, 'NR==1 || $3 > "2026-04-01"'
 ```

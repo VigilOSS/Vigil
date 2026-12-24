@@ -825,7 +825,7 @@ EOF
 }
 
 # Blue rendering. The blue source (`operator-core-blue.md`) already embeds its
-# own banner (line 1), Prompt Locality section, and Agent Roster section, so
+# own Prompt Locality section and Agent Roster section, so
 # we transclude it as-is and only prepend the generated-file header. No
 # roster injection.
 render_operator_prompt_blue() {

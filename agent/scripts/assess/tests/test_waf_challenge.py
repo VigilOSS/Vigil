@@ -455,6 +455,14 @@ def test_challenge_platform_corroborates_a_challenge_shape_as_an_edge_marker():
         ["httpx", "-u", "https://api.example.com", "-json"],
         ["wget", "-qO-", "https://api.example.com/"],
         ["bash", "-lc", "curl -sS https://api.example.com/ | head -c 4000"],
+        # A URL carried in a request body or header is a payload, not an arm.
+        ["curl", "-sS", "https://app.example.com/fetch", "-d", "url=http://169.254.169.254/"],
+        ["curl", "-sS", "--data-urlencode", "u=https://internal.example/", "https://app.example.com/fetch"],
+        ["curl", "-sS", "-H", "X-Forwarded-Host: https://internal.example", "https://app.example.com/"],
+        ["curl", "-sS", "https://app.example.com/fetch", "-d", "http://169.254.169.254/"],
+        ["curl", "-sS", "--json", "https://internal.example/", "https://app.example.com/fetch"],
+        ["curl", "-sSd", "http://169.254.169.254/", "https://app.example.com/fetch"],
+        ["bash", "-c", "curl -sS -d select https://app.example.com/search"],
     ],
 )
 def test_one_target_response_runs_describe_one_response(cmd):

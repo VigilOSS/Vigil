@@ -185,9 +185,9 @@ trigger shapes. `vigil assess contract finding record` and `vigil assess contrac
 analysis` own their machine payloads. Use those sources directly; this role adds the following
 handoff-only coverage/context sections.
 
-### `#### Coverage Gaps`
+### Coverage gaps
 
-REQUIRED output section. Declare:
+REQUIRED in the handoff's `coverage_gaps`. Declare:
 - Functions where analysis was blocked and why
 - Pattern categories from the loaded reference that could not be applied, with the reason the
   code gives (e.g., "race-condition patterns not applicable -- pure parser with no database,
@@ -200,10 +200,11 @@ REQUIRED output section. Declare:
 The operator uses these to decide whether to expand context and re-dispatch before moving
 to Phase 3.
 
-### `#### Context Expansion Requests`
+### Context expansion requests
 
-When source is genuinely unavailable after self-service, name the function/file, blocked
-hypothesis, why it matters, and the ctags/grep/read attempts that failed.
+When source is genuinely unavailable after self-service, close the item `needs-context` and, in
+the handoff's `open_questions`, name the function/file, blocked hypothesis, why it matters, and the
+ctags/grep/read attempts that failed.
 
 ## Resumed-Finding Guard
 
@@ -281,7 +282,7 @@ elsewhere. In the handoff, name the paths and invariants you traced and the ones
 - **-> self-resolve (Tier 1)**: a cross-module question answerable from the sealed tree is yours
   (`agent/shared-constraints-code.md` §3 "Cross-Reference Tools").
 - **-> operator (Tier 2, needs-context)**: When code is genuinely unavailable (external library,
-  binary dependency, generated code), output specific function/file requests via
-  `#### Context Expansion Requests` with documentation of failed self-service. The operator
+  binary dependency, generated code), close the item `needs-context` and put the specific
+  function/file requests in the handoff's `open_questions` with documentation of failed self-service. The operator
   provides targeted external-dependency context or operator-held artifacts; repo-local code
   should have been self-resolved before requesting expansion.

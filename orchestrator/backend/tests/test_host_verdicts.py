@@ -214,6 +214,21 @@ def test_tested_clean_host_verdict_clears_the_host(client, isolate_settings):
     assert "app.example.com" not in _host_blockers(client, base)
 
 
+def test_recording_a_host_verdict_refreshes_the_summary_report_gate(client, isolate_settings):
+    base = _engagement(isolate_settings, client, "2026-12-01-090000-hv-summary")
+    _routes(client, base, "app.example.com", SIX_PATHS)
+    probe_id = _probe(client, base, host="app.example.com", result_status="no-signal")
+    before = client.get(f"{base}/summary")
+    assert before.status_code == 200, before.text
+    blockers_before = before.json()["report_blocker_count"]
+
+    assert _record(client, base, host="app.example.com", probe_run_ids=[probe_id]).status_code == 201
+
+    after = client.get(f"{base}/summary")
+    assert after.status_code == 200, after.text
+    assert after.json()["report_blocker_count"] == blockers_before - 1
+
+
 def test_host_verdict_list_filters_by_host(client, isolate_settings):
     base = _engagement(isolate_settings, client, "2026-12-01-090000-hv-list")
     app_probe = _probe(client, base, host="app.example.com")

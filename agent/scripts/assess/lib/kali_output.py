@@ -314,6 +314,33 @@ def detect_transport_error(
 
 # Shell words that run one lexical command many times.
 _SHELL_REPEATING_WORDS = frozenset({"for", "while", "until", "select", "xargs", "parallel"})
+# Tokens after which the next word is a command name, not an argument.
+_SHELL_COMMAND_POSITION_AFTER = frozenset(
+    {";", ";;", "&", "&&", "|", "||", "|&", "(", ")", "{", "}", "!", "do", "then", "else", "elif"}
+)
+
+
+def _shell_body_repeats(script: str) -> bool | None:
+    """True when a shell body runs a loop, ``xargs`` or ``parallel``; None if it does not lex.
+
+    Only a word in command position counts, so a request argument that happens
+    to be ``select`` or ``for`` (``curl -d select ...``) is not read as a loop.
+    """
+    for line in script.splitlines() or [script]:
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            tokens = list(lexer)
+        except ValueError:
+            return None
+        previous: str | None = None
+        for token in tokens:
+            if (
+                previous is None or previous in _SHELL_COMMAND_POSITION_AFTER
+            ) and Path(token).name.lower() in _SHELL_REPEATING_WORDS:
+                return True
+            previous = token
+    return False
 
 
 def output_describes_one_exchange(cmd: list[str]) -> bool:
@@ -328,11 +355,7 @@ def output_describes_one_exchange(cmd: list[str]) -> bool:
     script_index = _wrapped_shell_script_index(cmd)
     if script_index is None:
         return True
-    try:
-        words = shlex.split(cmd[script_index])
-    except ValueError:
-        return False
-    if any(Path(word).name.lower() in _SHELL_REPEATING_WORDS for word in words):
+    if _shell_body_repeats(cmd[script_index]) is not False:
         return False
     commands, ambiguous = _simple_commands(cmd)
     if ambiguous:
@@ -378,21 +401,14 @@ def _httpx_target_count(words: list[str]) -> int:
 
 
 def _curl_url_arm_count(words: list[str]) -> int:
-    """URL arms one curl argv requests; ``--next`` always means several."""
-    arms = 0
-    skip_next = False
-    for token in words[1:]:
-        if skip_next:
-            skip_next = False
-            continue
-        if token in _CURL_NEXT_FLAGS:
-            return 2
-        if token in _CURL_NON_ARM_URL_FLAGS:
-            skip_next = True
-            continue
-        if _URL_ARM_RE.match(token):
-            arms += 1
-    return arms
+    """URL arms one curl argv requests; ``--next`` always means several.
+
+    Only the words curl requests count (:func:`_curl_url_words`): a URL in a
+    request body, header, proxy or referer value is a payload, not an arm.
+    """
+    if any(token in _CURL_NEXT_FLAGS for token in words[1:]):
+        return 2
+    return sum(1 for word in _curl_url_words(words) if _URL_ARM_RE.match(word))
 
 
 def _wget_requests_several(words: list[str]) -> bool:
@@ -415,13 +431,8 @@ def output_describes_one_response(tool_name: str, cmd: list[str]) -> bool:
     if Path(tool_name or "").name.lower() in _MULTI_RESPONSE_CLIENTS:
         return False
     script_index = _wrapped_shell_script_index(cmd)
-    if script_index is not None:
-        try:
-            script_words = shlex.split(cmd[script_index])
-        except ValueError:
-            script_words = []
-        if any(Path(word).name.lower() in _SHELL_REPEATING_WORDS for word in script_words):
-            return False
+    if script_index is not None and _shell_body_repeats(cmd[script_index]):
+        return False
     commands, ambiguous = _simple_commands(cmd)
     if ambiguous:
         return True
@@ -1891,6 +1902,7 @@ _CURL_PATH_VALUE_LONG = frozenset(
         "--stderr", "--trace", "--trace-ascii", "--netrc-file", "--hsts",
         "--alt-svc", "--etag-save", "--etag-compare", "--libcurl", "--unix-socket",
         "--abstract-unix-socket", "--doh-url", "--url-query", "--variable",
+        "--proxy1.0",
     }
 )
 

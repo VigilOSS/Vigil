@@ -240,7 +240,8 @@ BLUE_REPUTATION_READ_PATHS: dict[str, re.Pattern[str]] = {
 
 _ENRICHMENT_CLIENTS = frozenset({"curl", "wget"})
 
-# Flags that send the request somewhere other than the URL's host, follow a
+# Flags that send the request somewhere other than the URL's host (a proxy, a
+# resolver, or an Alt-Svc cache file that maps the host to another), follow a
 # redirect or link to another host, read more URLs from elsewhere, or make the
 # request anything but a GET or HEAD. Any of them voids the hostless-blue read
 # allowance, for an enrichment service and a declared tenant API host alike.
@@ -254,7 +255,7 @@ _ENRICHMENT_REFUSED_FLAGS: dict[str, frozenset[str]] = {
             "-K", "--config", "-x", "--proxy", "--preproxy", "--resolve",
             "--connect-to", "--url", "--next", "-:", "--socks4", "--socks4a",
             "--socks5", "--socks5-hostname", "--proxy1.0", "--unix-socket",
-            "--abstract-unix-socket", "--doh-url",
+            "--abstract-unix-socket", "--doh-url", "--dns-servers", "--alt-svc",
             "-L", "--location", "--location-trusted", "--follow",
             "-X", "--request", "--request-target", "-d", "--data",
             "--data-ascii", "--data-binary", "--data-raw", "--data-urlencode",
@@ -268,7 +269,7 @@ _ENRICHMENT_REFUSED_FLAGS: dict[str, frozenset[str]] = {
             "-r", "--recursive", "-p", "--page-requisites", "-m", "--mirror",
             "-H", "--span-hosts", "--post-data", "--post-file", "--body-data",
             "--body-file", "--method", "--input-metalink", "--metalink-over-http",
-            "--use-askpass",
+            "--use-askpass", "--dns-servers",
         }
     ),
 }

@@ -8,8 +8,8 @@ negative needs) is `agent/rules/hunting.md`.
 
 ## 1. Phase-exhausted means every flagged host has a recorded verdict
 
-A phase is exhausted only when every real-app host above the route threshold carries a recorded
-verdict: a finding on the host verified `confirmed`, `downgraded`, `false_positive` or `blocked`
+A phase is exhausted only when every real-app host (at or above the route threshold, or exposing
+an API, auth or GraphQL path) carries a recorded verdict: a finding on the host verified `confirmed`, `downgraded`, `false_positive` or `blocked`
 (an unverified finding does not clear it), or, for a host you tested and found clean, a
 `host_verdict` tested_clean record citing the completed probe runs behind it (`hunting.md` §13;
 `vigil assess host-verdict record --host <host> --probe-run-id <id> [--probe-run-id <id> ...]

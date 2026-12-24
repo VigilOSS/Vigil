@@ -98,7 +98,8 @@ through `vigil assess` like any other track.
 A blue engagement declares no `hosts` (`vigil engagement add-host` refuses it), so the
 execution gate admits a recognized HTTP request (`curl`, `wget`, or any argv URL) only when it
 reads. That means a direct https GET or HEAD by `curl -q` (`-q` or `--disable` as the first
-argument) or `wget --no-config --max-redirect=0`, whose every URL is on one of these:
+argument) or `wget --no-config --max-redirect=0`, whose every URL is https on port 443 and on
+one of these:
 
 - an exact host in scope.json `tenant_api_hosts`;
 - a public RDAP registry;

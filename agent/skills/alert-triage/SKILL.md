@@ -213,7 +213,7 @@ schema and the write is then refused.
 
 ```bash
 vigil assess contract finding record
-vigil assess finding record alert-triage-specialist /tmp/finding.json --agent-id <your-agent_id>
+vigil assess finding record alert-triage-specialist $ENGAGEMENT_DIR/notes/scratch/<agent-id>/finding.json --agent-id <your-agent_id>
 ```
 
 L1 writes `workflow_status: "draft"` (L2 promotes it to `active`) and

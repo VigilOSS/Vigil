@@ -590,3 +590,11 @@ def test_identity_target_refusal_on_a_c_body_states_the_real_reason(capsys) -> N
     err = capsys.readouterr().err
     assert "sub-commands INSIDE a `-c` script body" in err
     assert "already knows how to inject" not in err
+
+
+def test_command_run_list_filters_a_code_track_phase_by_its_audit_tag() -> None:
+    # Rows store `kali --phase hunt` as `code-hunt`; the filter must find them.
+    root, _leaf = _leaf_parser(list_command_runs, "list")
+    args = root.parse_args(["list", "--phase", "hunt"])
+
+    assert "phase=code-hunt" in list_command_runs._build_query(args)

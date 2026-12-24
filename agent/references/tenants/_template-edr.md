@@ -300,7 +300,8 @@ host-exec admits https GET/HEAD (`curl -q` first) only to exact
 `tenant_api_hosts` entries.
 
 ```bash
-# Deep Visibility event query (queryId from a saved hunt or fresh /init query)
+# Deep Visibility event query (queryId from a query the operator started in the
+# console; the /init-query POST is refused by host-exec)
 curl -q -s -H "Authorization: ApiToken $S1_API_TOKEN" \
   "https://<region>.sentinelone.net/web/api/v2.1/dv/events?queryId=<queryId>&limit=1000"
 

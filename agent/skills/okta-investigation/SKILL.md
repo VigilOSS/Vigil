@@ -77,11 +77,11 @@ Host-exec refuses writes, request bodies and redirect following.
 | Task | Tool | Why |
 |---|---|---|
 | Org context | `curl ... https://<org>.okta.com/api/v1/org` | One-shot tenant identity confirmation; cheaper than SDK auth dance |
-| SystemLog pull (per-actor windowed) | `curl ".../api/v1/logs?since=<iso>&until=<iso>&filter=actor.id eq \"<id>\""` | Paginate via `Link: rel="next"` response header until exhausted |
+| SystemLog pull (per-actor windowed) | `curl ".../api/v1/logs?since=<iso>&until=<iso>&filter=actor.id+eq+%22<id>%22"` | Paginate via `Link: rel="next"` response header until exhausted |
 | User factors enumeration | `curl ".../api/v1/users/{id}/factors"` | Returns every enrolled factor with `created` timestamp; factor diff is step 2's core evidence |
 | User profile + attributes | `curl ".../api/v1/users/{id}"` | Compared against `Get-ADUser` for hybrid drift in step 6 |
 | API token inventory | `curl ".../api/v1/api/tokens"` | New tokens within incident window are the persistence signal |
-| App assignments per user | `curl ".../api/v1/apps?filter=user.id eq \"<id>\""` | Cross-reference against tenant-ref app baseline; new admin-console app assignment = escalation |
+| App assignments per user | `curl ".../api/v1/apps?filter=user.id+eq+%22<id>%22"` | Cross-reference against tenant-ref app baseline; new admin-console app assignment = escalation |
 | Policies (MFA enroll, access, authenticator) | `curl ".../api/v1/policies?type=MFA_ENROLL"`, `?type=ACCESS_POLICY`, `?type=AUTHENTICATOR` | Policy diff against last verified baseline catches step-up bypass |
 | Active sessions | `curl ".../api/v1/users/{id}/sessions"` | Where supported; some tenants restrict this endpoint by feature flag |
 | Hybrid AD pivot | PowerShell `Get-ADUser`, `Get-ADGroupMember` | AD-side state for hybrid drift in step 6; runs from a domain-joined admin workstation |
@@ -456,10 +456,10 @@ Run in order at the end of the L2 dispatch:
      --metadata-inline '{"tier":"L2","finding_slug":"<finding-slug>","platform":"okta","confidence":"<low|medium|high>"}'
    ```
 
-4. **Emit the handoff JSON** to `/tmp/handoff-<agent-id>.json` and record it:
+4. **Emit the handoff JSON** to `$ENGAGEMENT_DIR/notes/scratch/<agent-id>/handoff-<agent-id>.json` and record it:
 
    ```bash
-   vigil assess agent handoff --agent-id <agent-id> --from-json /tmp/handoff-<agent-id>.json
+   vigil assess agent handoff --agent-id <agent-id> --from-json $ENGAGEMENT_DIR/notes/scratch/<agent-id>/handoff-<agent-id>.json
    ```
 
 ## Common Failure Modes

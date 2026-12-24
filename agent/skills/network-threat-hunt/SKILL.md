@@ -95,16 +95,17 @@ IOCs do not enter this engagement's evidence tree.
 
 ### SIEMs
 
-Tenant REST calls run through host-exec as a `curl -q` https GET/HEAD (query
-string in the URL) to an exact `scope.json` `tenant_api_hosts` entry.
+Tenant REST calls run through host-exec as a `curl -q` https GET/HEAD on port
+443 (query string in the URL) to an exact `scope.json` `tenant_api_hosts` entry;
+any other port is refused.
 `vigil blue engage` writes `api.loganalytics.io` for network; the operator adds
 each SIEM, firewall and proxy host with `vigil blue tenant-api add <host>`.
 
 | Platform | Access |
 |---|---|
-| Splunk | `curl -q` GET `services/search/jobs/export?output_mode=json&search=<url-encoded-spl>` (Bearer from `splunk login`), or the `splunk search` CLI on the operator host. Host-exec refuses the `search/jobs` POST; a long-running search goes through the `splunk` CLI. |
-| Elastic / ECS | `curl -q` GET `<es>/<index>/_search?q=<url-encoded-lucene>&size=<n>` (`logs-*`, `network-*`); a `_search` with a query body is refused, so a query the `q=` form cannot express is a `coverage_gaps` entry. ECS fields: `source.ip`, `destination.ip`, `network.transport`, `tls.client.ja3`, `dns.question.name`. Auth via API key or basic. |
-| Microsoft Sentinel | KQL via `az monitor log-analytics query --workspace <id> --analytics-query '<kql>'`, or a `curl -q` GET to `api.loganalytics.io/v1/workspaces/<id>/query?query=<url-encoded-kql>`. Tables: `CommonSecurityLog`, `DnsEvents`, `SecurityEvent`, `OfficeActivity`, `AzureDiagnostics`. Prefer the `az` form: minting the REST bearer with `az account get-access-token --resource=https://api.loganalytics.io` puts a URL in argv, which host-exec refuses for `az`. |
+| Splunk | The `splunk search` CLI on the operator host. The REST API listens on the management port (8089), which host-exec refuses for curl; a Splunk Cloud REST endpoint served on 443 takes a `curl -q` GET `services/search/jobs/export?output_mode=json&search=<url-encoded-spl>`. |
+| Elastic / ECS | `curl -q` GET `https://<es>/<index>/_search?q=<url-encoded-lucene>&size=<n>` (`logs-*`, `network-*`) when Elastic is served on 443; a `:9200` endpoint and a `_search` with a query body are refused, so a query the `q=` form cannot express is a `coverage_gaps` entry. ECS fields: `source.ip`, `destination.ip`, `network.transport`, `tls.client.ja3`, `dns.question.name`. Auth via API key or basic. |
+| Microsoft Sentinel | KQL via `az monitor log-analytics query --workspace <id> --analytics-query '<kql>'`, or a `curl -q` GET to `api.loganalytics.io/v1/workspaces/<id>/query?query=<url-encoded-kql>`. Tables: `CommonSecurityLog`, `DnsEvents`, `SecurityEvent`, `OfficeActivity`, `AzureDiagnostics`. The REST form takes its bearer from `az account get-access-token --resource https://api.loganalytics.io`. |
 
 ### Firewalls / proxies
 
@@ -545,7 +546,7 @@ and the handoff `extras`.
    ```
 
 5. **Emit the handoff JSON:**
-   `vigil assess agent handoff --agent-id <agent-id> --from-json /tmp/network_handoff.json`.
+   `vigil assess agent handoff --agent-id <agent-id> --from-json $ENGAGEMENT_DIR/notes/scratch/<agent-id>/network_handoff.json`.
 
 ## Common Failure Modes
 

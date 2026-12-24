@@ -73,13 +73,14 @@ Indexes / tables:
 Retention:       <hot 30d / warm 90d / cold 1y>
 ```
 
-REST entry points (GET only; add each host with
-`vigil blue tenant-api add <host>` — host-exec admits https GET/HEAD with
-`curl -q` first to exact `tenant_api_hosts` entries and refuses request bodies):
+Query entry points. Host-exec admits a `curl -q` https GET/HEAD on port 443 to an exact
+`tenant_api_hosts` entry (the operator adds each with `vigil blue tenant-api add <host>`) and
+refuses request bodies and any other port, so the Splunk management port (8089) and a default
+Elastic port (9200) are not reachable by curl:
 
 ```
-Splunk:   curl -q -k -u <user>:<pass> "https://<sh>:8089/services/search/jobs/export?output_mode=json&search=<url-encoded-spl>"
-Elastic:  curl -q -H "Authorization: ApiKey $ES_API_KEY" "https://<es>:9200/<index>/_search?q=<url-encoded-lucene>&size=1000"
+Splunk:   splunk search '<spl>' -output json -maxout 0   (the Splunk CLI; 8089 REST is refused)
+Elastic:  curl -q -H "Authorization: ApiKey $ES_API_KEY" "https://<es>/<index>/_search?q=<url-encoded-lucene>&size=1000"   (only when Elastic is served on 443)
 Sentinel: az monitor log-analytics query --workspace <ws-id> --analytics-query '<KQL>'
 ```
 

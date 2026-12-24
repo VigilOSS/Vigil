@@ -156,8 +156,8 @@ grep -EHn 'Sentry\.init\([^)]*release:|process\.env\.SENTRY_RELEASE|SENTRY_RELEA
 grep -EHn '"version"\s*:\s*"[0-9]+\.[0-9]+\.[0-9]+' "$ENGAGEMENT_DIR"/downloads/*.js
 ```
 
-When a value is found, hand it to osint-analyst as part of the `#### Intelligence` output
-so the triangulation step in `agent/skills/osint-recon/SKILL.md` (Exact-version
+When a value is found, record it as intel (`vigil assess intel record note <json-file>`) and name
+it in the handoff's `next_steps` for osint-analyst, so the triangulation step in `agent/skills/osint-recon/SKILL.md` (Exact-version
 triangulation) can cross-reference package-registry sister-version dates and confirm the
 exact patch level. Per-vendor mapping examples live in
 `agent/references/payloads/version-fingerprint-probes.md`.

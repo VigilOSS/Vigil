@@ -84,13 +84,13 @@ this list doesn't anticipate is still yours to flag if it carries the same kind 
 - Use browser-semantic collection only for evidence-correctness triggers because API-only and high-volume work stays more accurate in the normal gau/httpx/fuzzing path
 - Deduplicate before ingestion to avoid inflating work-buffer counts
 - Use the recording verbs in the Mandatory Closing Sequence below for every write — calling the backend API directly, or flattening curated records to plain URL lines, skips the classification/dedup those verbs apply and discards metadata Phase 4 dispatch needs
-- Report tool failures clearly in Coverage Gaps — the operator needs to know which sources failed
+- Report tool failures clearly in the handoff's `coverage_gaps` — the operator needs to know which sources failed
 
 ## Coverage Gaps
 
 Before producing output, confirm every Pipeline source ran (or the spec was confirmed absent) and
 every signal class in "Intelligent Triage" was scanned across the full corpus. Declare each source
-you could not complete in `#### Coverage Gaps`: which source failed (Katana, gau, spec ingestion),
+you could not complete in the handoff's `coverage_gaps`: which source failed (Katana, gau, spec ingestion),
 why (tool error, TLS issue, timeout, target unreachable), and the recommended operator follow-up.
 
 ## Mandatory Closing Sequence

@@ -213,8 +213,8 @@ a third party to fetch, scan, or detonate it. A blue `scope.json` declares no
   existing-report path; `agent/skills/ioc-enrichment/SKILL.md` ("Gate rules")
   carries those recipes and the refused submissions.
 
-Both run as `curl -q …` (first argument) or `wget --no-config --max-redirect=0 …`,
-with no `-X`, redirect following, request body, or proxy/resolver flag. The refusal names the admitted
+Both run as `curl -q …` (first argument) or `wget --no-config --max-redirect=0 …`
+to an https URL on port 443, with no `-X`, redirect following, request body, or proxy/resolver flag. The refusal names the admitted
 hosts. A refused lookup is a `coverage_gaps` entry — never declare an IOC or a lookup
 service as a `hosts` or `tenant_api_hosts` entry to reach it.
 

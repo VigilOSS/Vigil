@@ -17,6 +17,7 @@ from assess.lib.audit_enums import PROBE_KIND_ENUM, TECHNIQUE_ENUM
 from assess.lib.client import AssessmentClient, AssessError
 from assess.lib.config import load_config
 from assess.lib.finding_render import warn_untrusted_data
+from assess.lib.phases import code_audit_tag
 from assess.lib.list_output import (
     ListPage,
     RemovedOptionAction,
@@ -195,7 +196,8 @@ def _build_query(
     if args.agent_name:
         params.append(("agent_name", args.agent_name))
     if args.phase:
-        params.append(("phase", args.phase))
+        # Rows store the audit tag `kali --phase` records (`hunt` → `code-hunt`).
+        params.append(("phase", code_audit_tag(args.phase.replace("_", "-"))))
     if args.tool_name:
         params.append(("tool_name", args.tool_name))
     if args.tool_bin:

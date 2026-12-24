@@ -214,7 +214,7 @@ Get-MgAuditLogSignIn -All -Filter "signInEventTypes/any(t:t eq '<STREAM>')
   and createdDateTime ge <WINDOW_START> and createdDateTime le <WINDOW_END>"
 ```
 
-Outputs → `$DIR/signin_<stream>_<slug>_<window>.json`. Register each as
+Outputs → `$ENGAGEMENT_DIR/ir/reports/signin_<stream>_<slug>_<window>.json`. Register each as
 `--kind ir_log`. For service-principal / managed-identity streams, the
 `userPrincipalName` filter is inapplicable — filter on `appId` or
 `appDisplayName eq '<value>'`. SP and MI streams are tenant-wide; narrow
@@ -264,7 +264,7 @@ adversarial travel — the script reads the Entra-provided `geoCoordinates`
 directly; ASN disambiguation is the enrichment layer on top.
 
 Concatenate the four per-stream sign-in artifacts from step 2 into one
-event set (`$DIR/signin_merged_<slug>_<window>.json` — a JSON array or the
+event set (`$ENGAGEMENT_DIR/ir/reports/signin_merged_<slug>_<window>.json` — a JSON array or the
 Graph `value`-wrapped shape; both are accepted), then run the offline
 correlation. The audit-pipeline wrapper standardizes it under host-exec and
 yields the command-run-id the closing sequence registers against (the
@@ -277,7 +277,7 @@ vigil assess host-exec --tool python3 --technique T1078.004 \
   --cwd "$ENGAGEMENT_DIR/../.." \
   --intent "impossible-travel velocity correlation for <upn>" \
   -- python3 scripts/m365/impossible_travel.py \
-     "$DIR/signin_merged_<slug>_<window>.json" --json \
+     "$ENGAGEMENT_DIR/ir/reports/signin_merged_<slug>_<window>.json" --json \
   > "$ENGAGEMENT_DIR/ir/evidence/impossible_travel_<slug>.jsonl"
 ```
 
@@ -334,7 +334,7 @@ the grant is the only way to evict.
    Get-MgOauth2PermissionGrant -All -Filter "principalId eq '$($u.Id)'"
    Get-MgUserAppRoleAssignment -UserId $u.Id -All
    ```
-   → `$DIR/oauth_grants_<slug>.json`.
+   → `$ENGAGEMENT_DIR/ir/reports/oauth_grants_<slug>.json`.
 
 2. **Grant-creation events in window** (directory audit):
    ```powershell
@@ -344,7 +344,7 @@ the grant is the only way to evict.
        or activityDisplayName eq 'Consent to application'
        or activityDisplayName eq 'Add OAuth2PermissionGrant')"
    ```
-   → `$DIR/directory_audit_consent_<window>.json`.
+   → `$ENGAGEMENT_DIR/ir/reports/directory_audit_consent_<window>.json`.
 
 Diff the current-state grants against the tenant ref's
 `oauth-app-approved` register rows. Any grant whose `clientId` is off-baseline, or
@@ -441,10 +441,10 @@ Get-MgIdentityConditionalAccessPolicy -All |
   Select DisplayName,State,Id,CreatedDateTime,ModifiedDateTime,
          Conditions,GrantControls,SessionControls
 ```
-→ `$DIR/ca_policies.json`. Then extract the alerting sign-in's verdict:
+→ `$ENGAGEMENT_DIR/ir/reports/ca_policies.json`. Then extract the alerting sign-in's verdict:
 ```bash
 jq '.value[] | select(.id == "<sign-in-id>") | .appliedConditionalAccessPolicies' \
-   "$DIR/signin_interactiveUser_${SLUG}_*.json" \
+   "$ENGAGEMENT_DIR/ir/reports/signin_interactiveUser_${SLUG}_*.json" \
    > "$ENGAGEMENT_DIR/ir/evidence/ca_applied_${SLUG}_${SIGNIN_ID}.json"
 ```
 
@@ -503,7 +503,7 @@ do {
 } while ($b -and $b.Count -eq 5000)
 $all | ConvertTo-Json -Depth 10
 ```
-→ `$DIR/ual_<slug>_<window>.json`. UAL's filterable dimensions are
+→ `$ENGAGEMENT_DIR/ir/reports/ual_<slug>_<window>.json`. UAL's filterable dimensions are
 `RecordType` and `Operations`. Adversarial operations to grep:
 
 | Operation | Why it matters |
@@ -673,7 +673,7 @@ Sequential. Do not declare the dispatch complete until all five land.
    lines, `MailItemsAccessed` detail) remain fully indexed with hash + linkage:
 
    ```bash
-   vigil assess artifact register "$DIR/<file>.json" \
+   vigil assess artifact register "$ENGAGEMENT_DIR/ir/reports/<file>.json" \
      --kind ir_log --finding <finding-slug> \
      --agent-id <agent-id> --command-run-id <run-id>
    ```

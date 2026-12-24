@@ -10,6 +10,9 @@ source_license: MIT; see THIRD_PARTY_NOTICES.md
 
 > Source: PayloadsAllTheThings — Insecure Deserialization
 
+The runtime image does not ship `phpggc` or `ysoserial.net` (`ysoserial.exe`); the generator
+commands below show the chain and output flags to ask the operator for, or to reproduce by hand.
+
 ## Detection Signatures
 
 | Language | Hex Header | Base64 Prefix |

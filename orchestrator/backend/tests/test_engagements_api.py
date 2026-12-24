@@ -3768,7 +3768,7 @@ def test_findings_verify_rejects_merged_records(client, isolate_settings):
     assert "merged findings cannot be re-verified" in verify.json()["detail"]
 
 
-def test_merge_findings_rejects_target_changed_after_snapshot(client, isolate_settings, monkeypatch):
+def test_merge_findings_holds_the_write_lock_against_a_concurrent_writer(client, isolate_settings, monkeypatch):
     write_engagement(isolate_settings["engagements_dir"])
 
     source = _record_terminal_finding(
@@ -3821,23 +3821,20 @@ def test_merge_findings_rejects_target_changed_after_snapshot(client, isolate_se
 
     original_append_notes = state_manager._append_notes
     db_path = isolate_settings["data_dir"] / "orchestrator.sqlite3"
-    injected = False
+    blocked: list[str] = []
 
     def race(existing: str, incoming: str) -> str:
-        nonlocal injected
-        if not injected and incoming.startswith("Merged CH-052"):
-            injected = True
-            with sqlite3.connect(str(db_path)) as connection:
+        if not blocked and incoming.startswith("Merged CH-052"):
+            connection = sqlite3.connect(str(db_path), timeout=0.2)
+            try:
                 connection.execute(
-                    """
-                    UPDATE assessment_findings
-                        SET notes = notes || '\nConcurrent merge writer',
-                            row_version = row_version + 1,
-                            updated_at = '2099-01-01 00:00:00'
-                    WHERE slug = 'CH-053'
-                    """
+                    "UPDATE assessment_findings SET notes = notes || '\nConcurrent merge writer' WHERE slug = 'CH-053'"
                 )
                 connection.commit()
+            except sqlite3.OperationalError as exc:
+                blocked.append(str(exc))
+            finally:
+                connection.close()
         return original_append_notes(existing, incoming)
 
     monkeypatch.setattr(state_manager._common, "_append_notes", race)
@@ -3847,13 +3844,13 @@ def test_merge_findings_rejects_target_changed_after_snapshot(client, isolate_se
         json={
             "source_slug": "CH-052",
             "target_slug": "CH-053",
-            "reason": "Stale merge should not overwrite a concurrently updated target.",
+            "reason": "A concurrent writer must wait for the merge to commit.",
             "source_name": "operator",
         },
     )
 
-    assert merge.status_code == 409
-    assert "changed since it was loaded" in merge.json()["detail"]
+    assert merge.status_code == 200, merge.text
+    assert blocked and "locked" in blocked[0]
 
 
 def test_coverage_patch_rejects_unknown_status_values(client, isolate_settings):

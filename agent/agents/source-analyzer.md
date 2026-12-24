@@ -107,7 +107,7 @@ exact-version triangulation needs them to fix the deployed patch level for CVE m
 
 ### Coverage Gaps
 For any analysis you could not complete (minified code too opaque, files behind auth, etc.),
-declare it in `#### Coverage Gaps` so the operator can decide whether to re-dispatch.
+declare it in the handoff's `coverage_gaps` so the operator can decide whether to re-dispatch.
 
 ## Mandatory Closing Sequence
 
