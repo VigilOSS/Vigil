@@ -444,3 +444,10 @@ def test_native_helper_executes_docker_from_resolved_directory(context, monkeypa
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "acme-docker"
     assert binding["tools"]["docker"] == str(docker.resolve())
+
+
+def test_engagement_and_render_pipeline_specialist_notices_are_identical():
+    script = (Path(__file__).resolve().parents[1] / "agent/scripts/render-operator-prompts.sh").read_text()
+    match = re.search(r"render_specialist_stop_sign\(\) \{\n  cat <<'EOF'\n(.*?)EOF\n\}", script, re.S)
+    assert match is not None
+    assert match.group(1) == engagements._SPECIALIST_STOP_SIGN

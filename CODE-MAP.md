@@ -118,8 +118,6 @@ Import contracts from their owner; pin standalone mirrors with regressions.
 - `orchestrator/backend/app/services/state_manager/cvss.py:base_score` owns CVSS v3.1/v4.0 base-vector
   validation and scoring for finding writes and report readiness; `finding_details.py` owns the
   generated schema vocabulary. See: `orchestrator/backend/tests/test_cvss40.py`.
-- `orchestrator/backend/app/retry_state.py:RETRY_STATES` owns blocked-technique retries; unknown
-  legacy prose becomes reviewable `pending`, never `no_retry`.
 - `contract_registry.py:KALI_TARGET_VERBS` and `KALI_MAINT_VERBS` own the Kali
   roster; `KALI_VERBS` is their union. Registration and `agent/skills/kali-exec/SKILL.md` mirror it.
 - `agent/scripts/assess/lib/kali_output.py:KALI_EXIT_CODES` owns terminal status exit codes;
@@ -185,7 +183,6 @@ Import contracts from their owner; pin standalone mirrors with regressions.
 - `src/vigil_cli/image_freshness.py` owns the content-digest mechanism every freshness check uses (never mtime).
 - `src/vigil_cli/runtime_images.py` owns immutable release pins and label validation; the release workflow embeds the pin.
 - `src/vigil_cli/mitmproxy.py` owns the proxy `docker build` argv and its inputs-digest label.
-- `src/vigil_cli/docker.py:resolve_timeout` owns `VIGIL_DOCKER_TIMEOUT`; `kali_runtime_exec.py` reuses it.
 - `agent/docker/runtime-full/Dockerfile` — the supported target-facing tool surface. All baked inputs participate in image-digest drift checks.
 - `tools/runtime_release.py` owns native-platform runtime publication, OCI release labels,
   multi-platform index validation, and the immutable pin written into matched release artifacts.
@@ -204,6 +201,8 @@ Import contracts from their owner; pin standalone mirrors with regressions.
   attests native task bindings and create-once session receipts; project selection never migrates an existing task.
 - `src/vigil_cli/scope_entries.py` owns scope entry kinds and matching (`lib/scope.py`, proxy, `scope_admission.py`);
   `scope.sh` and the `scaffold_probe.py` template mirror it (`test_scope_matcher_parity.py`).
+- `blue.py:PLATFORM_TENANT_API_HOSTS` seeds `tenant_api_hosts`; `lib/scope.py:_blue_read_admission`
+  admits GET/HEAD to them.
 - `lib/scope.py:ingest_scope_filter` must run on every new file-to-buffer ingest
   path. Arjun and proxy ingestion reuse already-filtered URLs.
 - `lib/scope.py:crawl_fence` owns the katana crawl fence (`-fs`/`-cs`/`-cos` from scope.json, matching `host_admitted`)
@@ -296,7 +295,7 @@ Prompt-defined durable artifacts are executable contracts, not prose-only change
   validates `list[str]`) and the `call-graph.json`, `attack-hypotheses.json`, `cve-bug-shapes.jsonl`
   contracts later code dispatches consume; `code-history check-shapes` checks the last.
 - `code_dispatch.py` loads `file-analysis-queue.json`; each `priority` must equal the file's current band-valid `analysis_priority`; drift rejects the whole batch before mutation.
-- `agent/operator-core.md` phase gates call `vigil assess check-phase-readiness`. Dropping the gate call silently disables the phase boundary.
+- `transition-phase` runs no stage check into `collect`/`consume-test`/`verify`; `check-phase-readiness` is that advisory check (ADR 0046).
 
 ---
 
@@ -341,6 +340,8 @@ Prompt-defined durable artifacts are executable contracts, not prose-only change
   which the objective hints list. The CLI ledger renders `completeness_deferral_state`, never recomputes it.
   See: `orchestrator/backend/tests/test_recon_objective_records.py`,
   `agent/scripts/assess/tests/test_recon_objective_hints.py`.
+- `state_manager/host_verdicts.py` owns `tested_clean` host verdicts (ADR 0049); readiness and
+  `coverage_checks.py` share its clearing rule.
 - `state_manager/command_runs.py` registers output artifacts before and after execution, both
   gated on `route != "host_exec"`; a third route needs both registrations.
 - `assess/commands/fetch.py` registers paged reads by shape. `_PAGED_ASSESSMENT_ENDPOINTS` maps arrays to limit

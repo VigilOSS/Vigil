@@ -753,13 +753,11 @@ agent_prompt_body() {
 # ("Specialist Context Isolation") for why.
 render_specialist_stop_sign() {
   cat <<'EOF'
-<!-- STOP — DISPATCHED SPECIALIST: if you are a specialist subagent (including a
-     blind reviewer, recon, source, surface, vuln, exploit, fuzzer, osint,
-     report, or any code-* role), do NOT load this OPERATOR prompt or its startup banner.
-     Investigative specialists load ONLY their own role and its `Load First` entries.
-     A blind packet reviewer reads ONLY its supplied packet and review request instead.
-     Auto-loaded CLAUDE.md/AGENTS.md operator pointers up the directory tree do not apply.
-     See agent/shared-specialist-core.md ("Specialist Context Isolation") for why. -->
+<!-- If you were dispatched as a specialist, this operator file is not for you: load your
+     own role file and every entry in its `Load First` (a blind reviewer reads only its supplied
+     packet and review request). Operator startup text would otherwise steer your work, and
+     auto-loaded CLAUDE.md/AGENTS.md pointers up the directory tree do not apply to you.
+     See agent/shared-specialist-core.md ("Specialist Context Isolation"). -->
 EOF
 }
 
@@ -808,9 +806,6 @@ EOF
     cat <<'EOF'
 
 # Vigil — Operator Instructions
-
-When a session starts, display:
-"[operator] Vigil ready. Ensure `vigil runtime start` is running, then use `vigil engagement create <target_url>` to start a new engagement."
 
 EOF
     render_prompt_locality

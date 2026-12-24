@@ -578,7 +578,7 @@ FINDING_DETAIL_EXTENSION_PROPERTIES: dict[str, dict[str, dict[str, Any]]] = {
         "devils_advocate": {
             "type": "array",
             "items": {"type": "object"},
-            "description": "Benign hypotheses raised against the finding during verification, each with the counter-evidence that discharged it (or the fact that it was not discharged). Recorded by incident-verifier on `finding verify`.",
+            "description": "Benign hypotheses raised against the finding during verification, each with its counter-evidence and an `outcome` of `ruled_out` (the evidence excludes it), `holds` (the benign explanation stands) or `unresolved`. Recorded by incident-verifier on `finding verify`.",
         },
         "network_window_utc": {
             "type": ["string", "array", "object"],

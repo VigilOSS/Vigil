@@ -2071,7 +2071,7 @@ def _blue_check_verify_to_respond(
                 f"{len(unreviewed)} active finding(s) still verification_status="
                 f"'unreviewed': {', '.join(slugs)}"
                 " — verifier must disposition each via "
-                "`vigil blue verify <slug> --status ...`."
+                "`vigil blue verify <slug> --disposition ...`."
             ),
         })
 

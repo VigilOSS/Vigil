@@ -829,7 +829,7 @@
           "items": {
             "type": "object"
           },
-          "description": "Benign hypotheses raised against the finding during verification, each with the counter-evidence that discharged it (or the fact that it was not discharged). Recorded by incident-verifier on `finding verify`.",
+          "description": "Benign hypotheses raised against the finding during verification, each with its counter-evidence and an `outcome` of `ruled_out` (the evidence excludes it), `holds` (the benign explanation stands) or `unresolved`. Recorded by incident-verifier on `finding verify`.",
           "x-vigil-extension": "blue/v1"
         },
         "network_window_utc": {

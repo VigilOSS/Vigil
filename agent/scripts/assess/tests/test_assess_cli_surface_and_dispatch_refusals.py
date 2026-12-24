@@ -191,7 +191,7 @@ _KALI_BESPOKE_VERBS = ("sweep-orphans", "sweep", "tool-help", "gf")
 _KALI_INLINE_VERBS = ("job", "exec", "browser")
 _EXPECTED_CONTRACT_NAME_COUNT = 155
 _EXPECTED_EPILOG_COUNT = 92
-_EXPECTED_CONTRACT_DIGEST = "ff47a27cdb0f3f2183e1692c3b2e8f09294432d4484112803faf27a35ddd1637"
+_EXPECTED_CONTRACT_DIGEST = "600f65415514a02b13489c897d5e906e7f7c6e2d8d57f2ade42d4013955ac032"
 
 
 def _renderable_contract_names() -> list[str]:

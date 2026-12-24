@@ -2815,19 +2815,18 @@ def _install_client_kind(agent_root: Path) -> str:
     return "both"
 
 
-# Specialist auto-load stop-sign. Claude Code (and other harnesses) auto-load
-# CLAUDE.md/AGENTS.md walking up the dir tree, so a DISPATCHED SPECIALIST subagent
+# Specialist auto-load notice. Claude Code (and other harnesses) auto-load
+# CLAUDE.md/AGENTS.md walking up the dir tree, so a dispatched specialist subagent
 # inherits these per-engagement operator pointers before it reaches its own
 # Specialist-Context-Isolation rule. Authored ONCE and prepended to every per-engagement
 # pointer this writer emits (DRY). Kept in lock-step with the render-pipeline banner in
 # agent/scripts/render-operator-prompts.sh:render_specialist_stop_sign.
 _SPECIALIST_STOP_SIGN = (
-    "<!-- STOP — DISPATCHED SPECIALIST: if you are a specialist subagent (recon, source,\n"
-    "     surface, vuln, exploit, fuzzer, osint, report, or any code-* role), do NOT load\n"
-    "     this file. It is an OPERATOR pointer and its startup/runtime banner must not bleed\n"
-    "     into your context. Load ONLY your own role file and every entry in its `Load First`.\n"
-    "     Auto-loaded CLAUDE.md/AGENTS.md pointers up the directory tree do not apply to you.\n"
-    '     See agent/shared-specialist-core.md ("Specialist Context Isolation") for why. -->\n'
+    '<!-- If you were dispatched as a specialist, this operator file is not for you: load your\n'
+    '     own role file and every entry in its `Load First` (a blind reviewer reads only its supplied\n'
+    '     packet and review request). Operator startup text would otherwise steer your work, and\n'
+    '     auto-loaded CLAUDE.md/AGENTS.md pointers up the directory tree do not apply to you.\n'
+    '     See agent/shared-specialist-core.md ("Specialist Context Isolation"). -->\n'
 )
 
 # Operator-only ROE pointer added to per-engagement wrappers. ENGAGEMENT.md carries this

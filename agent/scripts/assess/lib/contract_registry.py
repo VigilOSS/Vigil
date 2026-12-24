@@ -662,7 +662,7 @@ _KALI_EXTRA_ARGS_NOTE = (
     "--extra-args \"<string>\" (optional, every typed verb): shlex-split and appended to the tool argv after the typed-flag args. Use sparingly for long-tail flags the verb does not model; the audit row records the full final argv. Set --destructive too if the extra args toggle a destructive mode."
 )
 _KALI_EXIT_CODE_NOTE = (
-    "EXIT CODE carries the run's own verdict, so a caller that never parses the JSON still learns the run produced nothing usable: 0 = completed or waf_challenge (a WAF/challenge/edge-block response IS a complete exchange, but not a target verdict; use `kali browser` only for a JS interstitial and inspect hard blocks for route/request/egress correction), "
+    "EXIT CODE carries the run's own verdict, so a caller that never parses the JSON still learns the run produced nothing usable: 0 = completed or waf_challenge (a WAF/challenge/edge-block response IS a complete exchange, but not a target verdict: a WAF-labelled probe is recorded `blocked` and earns no coverage credit, and only single-response output is labelled; use `kali browser` only for a JS interstitial and inspect hard blocks for route/request/egress correction; a process that failed keeps its own non-zero code even when its output matched a WAF signature), "
     + ", ".join(
         f"{code} = {status}"
         for status, code in sorted(KALI_EXIT_CODES.items(), key=lambda kv: kv[1])
@@ -678,7 +678,7 @@ _KALI_COMMON_NOTES: tuple[str, ...] = (
     "--technique must be one of TECHNIQUE_ENUM: use HEALTH for runtime/tool inventory, META for operator-side metadata, LOG-READ for artifact reads, OTHER only when no specific class fits.",
     _KALI_ATTRIBUTION_NOTE,
     "--phase is REQUIRED — pass the phase the dispatch was authorized for, NOT scope.json.current_phase. "
-    "A code dispatch whose authorized_phase is a code track phase passes its audit tag ("
+    "Pass your dispatch's authorized_phase; a code track phase is accepted and recorded as its audit tag ("
     + ", ".join(f"{phase} → {tag}" for phase, tag in zip(CODE_PHASES, CODE_PHASE_AUDIT_TAGS))
     + "). Allowed (from kali_audit.ALLOWED_PHASES; the two half-phase tags recon-pivot and exploit-recon are the trailing entries): "
     + ", ".join(ALLOWED_PHASES)
@@ -739,7 +739,7 @@ KALI_AUDIT_FIELDS: tuple[str, ...] = (
     "--technique <TAG>: uppercase class tag (RECON, SSRF, SQLI, HEALTH, META, LOG-READ, OTHER, ...); `vigil assess kali <verb> --help` lists every value",
     f"--intent \"<one-line purpose>\" (at most {_INTENT_MAX_LEN} characters)",
     "--probe-kind {" + "|".join(PROBE_KIND_ENUM) + "}",
-    "--phase {" + "|".join(ALLOWED_PHASES) + "}: the phase your dispatch was authorized for, not scope.json current_phase; a code track phase passes its audit tag ("
+    "--phase {" + "|".join(ALLOWED_PHASES) + "}: the phase your dispatch was authorized for, not scope.json current_phase; a code track phase is accepted and recorded as its audit tag ("
     + ", ".join(f"{phase} → {tag}" for phase, tag in zip(CODE_PHASES, CODE_PHASE_AUDIT_TAGS))
     + ")",
     KALI_BLOCKING_TIMEOUT_FIELD,
@@ -3377,7 +3377,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "The binding is generation-bound: it stores the repository generation and the file hash it was read from. A refresh that leaves those exact bytes in place carries the binding forward untouched; any other refresh marks it `stale`, because the line numbers were read from source that no longer exists. Re-read the region and re-run `bind` to repair it — binding the same lead and file refines the same row rather than adding another.",
             "`queue` creates one pending analysis row per bound file that has no current-generation queue row, at the file's own `analysis_priority`, with `batch_theme=prior-art-lead` and one `guidance_hypotheses` line per lead pointing into it. It goes through the same backend write as `code-dispatch queue`, so live leases, canonical-attempt history and the reference-repository refusal all still apply, and a reported conflict exits non-zero.",
             "A `reference` repository owes nothing (see `code-ingest --role`): a lead bound into framework source is a citation — no queue row, no completion gate. `list` shows that as `carries_obligation=false`.",
-            "At `complete`, an unanswered lead bound to an analysis repository raises the `code_leads_unresolved` readiness blocker naming each note id. It is overrideable like `files_unclassified` (it is authored judgement, not source identity), but the code track cannot be forced to `complete` at all, so the way past it is a terminal `resolved`/`ruled_out` disposition on each lead.",
+            "At `complete`, an unanswered lead bound to an analysis repository raises the `code_leads_unresolved` readiness blocker naming each note id. It is overrideable like `files_unclassified` (it is authored judgement, not source identity), but on `--track code` + `complete` `--force` opens only the deliverable QC blockers, never durable code debt, so the way past it is a terminal `resolved`/`ruled_out` disposition on each lead.",
             "`unbind` is the other way out, and it is a recorded decision rather than a loophole: --reason is required, the row is kept and marked retracted, and the lead itself keeps whatever disposition it had. Use it when the lead is real but does not live where it was bound; use a `ruled_out` disposition when the lead itself is answered.",
             "Every claimed queue item carries `prior_art_leads` — the unanswered leads bound to that file, with their line ranges and whether each binding is current for this generation — so a specialist reads the engagement's own prior art with the file, whether the row came from `code-lead queue` or from the bulk `code-dispatch queue` pass.",
         ),
@@ -4143,7 +4143,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             )
             + ".",
             "The payload is passed through unvalidated, so a shape error surfaces as a backend 422 rather than a client-side did-you-mean.",
-            "Write the payload to a file at `/tmp/<type>-<slug>.json` and pass the path; reach for --inline only for a payload small enough to read at a glance. An inline JSON shell argument takes escaping damage and leaves nothing on disk to re-read, so the call is not reproducible from the audit trail. This `/tmp` is the HOST's — a transient payload file for the `vigil assess` call itself — and is unrelated to the container-side rule that forbids /tmp and /data for durable engagement artifacts written inside the Kali runtime.",
+            "Write the payload to a file under your scratch directory (the lease's `scratch_dir`, else `$ENGAGEMENT_DIR/notes/scratch/<agent_id>/`) and pass the path; reach for --inline only for a payload small enough to read at a glance. An inline JSON shell argument takes escaping damage and leaves nothing on disk to re-read, so the call is not reproducible from the audit trail.",
             "BACKEND-FIRST, same as finding recording: the agent that PROVES a piece of state writes it, immediately, rather than deferring it to the operator to transcribe. The operator's job is to verify it landed in canonical backend state and to avoid writing a duplicate row.",
         ),
         common_mistakes=(
