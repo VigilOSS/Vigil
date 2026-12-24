@@ -30,8 +30,9 @@ The independent reproduction and blind triage keep their stronger reviewer model
 Every active recon dispatch passes through this policy before it reaches a specialist. This is
 prompt discipline, not a lease or reservation. The operator passes the exact authored instruction
 through `agent start --rate-budget`, and Vigil infers no numeric default. Before a target-facing
-process starts, the CLI prints bounded context about other lanes' recent target-facing commands.
-That advisory counts no requests, reserves no capacity and enforces none of the limits below.
+process starts, the CLI prints the count and latest timing of other lanes' recorded target-facing
+commands when there is at least one. That advisory counts no requests, reserves no capacity and
+enforces none of the limits below.
 
 ### Runtime sizing tiers
 

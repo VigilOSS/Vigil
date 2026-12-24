@@ -44,9 +44,10 @@ routes) and chain timing (precursor recon → exploit → follow-up).
 For each result record the finding or chain investigated, the log source and table, the window,
 the exact query, and one conclusion: `evidence of exploitation`, `evidence of attempts only`,
 `no evidence in available logs`, or `inconclusive due to data gaps`. Write it to the finding with
-`vigil assess finding update <slug> --payload-file <file>` (query and conclusion in its notes or
-details) and register exported result files with `vigil assess artifact register <paths>
---finding <slug>`; investigation-wide observations go to `vigil assess intel record note`.
+`vigil assess finding update <slug> --payload-file <file> --agent-id <runtime-agent-id>` (query
+and conclusion in its notes or details) and register exported result files with
+`vigil assess artifact register <paths> --finding <slug>`; investigation-wide observations go to
+`vigil assess intel record note`.
 
 Report phrasing matches certainty: "Confirmed in logs" (strong and attributable), "Likely seen in
 logs" (strong match, partial proof), "No evidence observed in available Athena logs" (searched

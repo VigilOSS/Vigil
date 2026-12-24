@@ -7,7 +7,7 @@ vuln_class: bfla
 
 # AWS IAM Privilege Escalation
 
-> **Audit flags:** use `--technique AUTH` (cloud IAM privesc maps to the auth/authorization class in this taxonomy) on both execution routes. Signed IAM calls, every mutation included, run through `host-exec` (Tools says when it needs `--allow-destructive`); on `kali exec`, `--destructive` marks an unsigned call that writes.
+> **Audit flags:** use `--technique BFLA` (IAM privilege escalation is a function-level authorization break, the skill's `vuln_class`) on both execution routes. Signed IAM calls, every mutation included, run through `host-exec` (Tools says when it needs `--allow-destructive`); on `kali exec`, `--destructive` marks an unsigned call that writes.
 
 ## When to Activate
 
@@ -24,7 +24,7 @@ row as `kali exec` (`route='host_exec'`), so the host route is audited, not a by
 - **Authenticated `aws` CLI — IAM, STS, and every signed service call — via `host-exec`:**
   ```bash
   vigil assess host-exec --tool aws --intent "caller identity for <principal>" \
-    --technique AUTH --phase consume-test -- aws sts get-caller-identity
+    --technique BFLA --phase consume-test -- aws sts get-caller-identity
   ```
   Point it at a host profile with `aws --profile <name> ...`, or, for keys captured during the
   engagement, prefix the argv with `env`: `-- env AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
@@ -33,7 +33,7 @@ row as `kali exec` (`route='host_exec'`), so the host route is audited, not a by
   carrying a screened destructive token (`delete`, `--force`, `rm -r`, …) unless you pass
   `--allow-destructive`, so `aws iam delete-*` needs it; a `create-*`/`attach-*`/`put-*` call does
   not trip the screen but is still a target-state mutation — say so in `--intent`.
-- **boto3 for signed SDK flows** — same route: `vigil assess host-exec --tool python3 --technique AUTH
+- **boto3 for signed SDK flows** — same route: `vigil assess host-exec --tool python3 --technique BFLA
   ... -- python3 <script>`. boto3 *is* installed in the runtime image, but in-container it has no
   credentials to sign with, so there it is only good for unsigned calls.
 - **Unauthenticated AWS calls and all target-facing HTTP — `vigil assess kali exec`**, which is
@@ -41,8 +41,9 @@ row as `kali exec` (`route='host_exec'`), so the host route is audited, not a by
   need credentials. Covers `aws ... --no-sign-request`, Cognito Identity Pool
   `GetId`/`GetCredentialsForIdentity` against a pool that allows unauthenticated identities (no
   SigV4 signing at all — a plain `curl -X POST` to `cognito-identity.<region>.amazonaws.com` works).
-  Use `--technique AUTH --probe-kind fingerprint --phase consume-test
-  --timeout 60`, `--probe-kind exploit --destructive` when the call writes.
+  Use `--technique BFLA --phase consume-test` with `--probe-kind baseline` for the unmodified
+  control call and `payload` for a call that tests the escalation (a fingerprint run earns no
+  coverage); `--probe-kind exploit --destructive` when the call writes.
 - **Pacu, enumerate-iam, Cloudsplaining, Principal Mapper (pmapper)** — none of these ship in the
   runtime image or the host toolchain; check with `command -v` before planning around one. Install
   what the engagement needs on the host and drive it through `host-exec`. Cloudsplaining and pmapper
@@ -51,7 +52,7 @@ row as `kali exec` (`route='host_exec'`), so the host route is audited, not a by
 ## Methodology
 
 The `aws` calls below are signed, so each runs wrapped in `vigil assess host-exec --tool aws
---intent "<why>" --technique AUTH --phase <phase> -- …` (Tools above). Captured keys go in the
+--intent "<why>" --technique BFLA --phase <phase> -- …` (Tools above). Captured keys go in the
 `env AWS_ACCESS_KEY_ID=… aws …` argv prefix; use the user name from `get-caller-identity`, not a
 shell variable.
 

@@ -95,20 +95,13 @@ must cite:
 - The fields in the alert that match the pattern (actor, IP range / ASN, time
   window, user-agent, action type, OAuth `client_id`)
 
-Anything not on the register escalates to L2 with the platform skill named —
-no exceptions for "looks routine," prior-engagement familiarity, or teammate
-say-so. **First-time observation of a benign pattern is not proposal material**;
-it is a candidate for the tenant ref's known-benign register, which the operator
-updates after L3 verifier confirmation (see `agent/rules/triage.md` §5).
-
-Forbidden proposal phrasings (drop the alert into `dispatch_to_L2` instead):
-
-- "Looks like normal admin behavior" without citation
-- "User probably traveling" — that's an L2 baseline check, not an L1 close
-- "This rule is noisy" — rule-quality concerns go in `runtime_issues`, not
-  in a finding's rationale
-- "Already saw this last week" — a prior dispatch on this engagement does NOT
-  decide a new alert; it informs L2's evidence ladder
+Anything not on the register escalates to L2 with the platform skill named.
+Familiarity, a travel guess (an L2 baseline check), a noisy rule (a
+`runtime_issues` entry), and a prior alert on this engagement (context for L2's
+evidence ladder) are not register matches. **First-time observation of a benign
+pattern is not proposal material**; it is a candidate for the tenant ref's
+known-benign register, which the operator updates after L3 verifier confirmation
+(see `agent/rules/triage.md` §5).
 
 Proposal payload shape (stored on an unreviewed finding for L3):
 
@@ -125,7 +118,7 @@ For every alert that is **not** a mechanical-FP proposal, emit the L1→L2 hando
 | Field | L1 value |
 |-------|----------|
 | `extras.disposition` | `null` for the L2 path; `"false_positive_proposed"` for the independent L3-review path |
-| `extras.evidence_refs` | Artifact IDs from `assessment_artifacts.id` — typically the operator-registered alert-intake artifact ID and the registered tenant-ref-citation artifact ID (when one was produced). NEVER local filesystem paths. |
+| `extras.evidence_refs` | Artifact IDs from `assessment_artifacts.id` — typically the operator-registered alert-intake artifact ID and the registered tenant-ref-citation artifact ID (when one was produced). Never local filesystem paths. |
 | `extras.mitre_techniques` | Array of MITRE ATT&CK technique IDs guessed from the alert payload; matches `details.mitre_techniques` on the draft finding |
 | `extras.tenant_ref_paths_consulted` | Array of tenant-ref paths you actually loaded |
 | `coverage_gaps` | One `{area, reason, recommended_followup}` object per open question L2 must close (e.g. area `ip-enrichment`, reason `no geolocation pulled`, recommended_followup `L2 enriches the sign-in IP`) |
@@ -141,7 +134,7 @@ records an evidence-backed decision.
 - Cite the tenant ref before any mechanical-FP proposal. No citation, no proposal — send to L2 with that same coverage gap named
 - The shared verification vocabulary is owned by `verification_status` (see `agent/rules/triage.md` §3); L1 always leaves it `unreviewed`
 - L1 reads the alert payload + the tenant ref. Telemetry pulls belong to L2 through `vigil assess host-exec`. When the dispatch's rate budget authors read-only identifier lookups (an Alert Center alert, a `Message-ID` → Gmail id resolution), run exactly those through `vigil assess host-exec --phase triage --technique TRIAGE-FETCH`; under `--no-target-traffic`, name the unresolved identifier in `coverage_gaps`. Invoking GAM/gcloud/az/splunk outside `host-exec` corrupts the audit trail
-- Set severity from the MITRE technique and the impact the alert claims per `agent/rules/triage.md` §2 — NOT from the alert source's `severity_hint` — and label it as claimed impact in `details.severity_rationale`. L2 resets it to the proved impact in either direction; L3 finalizes
+- Set severity from the MITRE technique and the impact the alert claims per `agent/rules/triage.md` §2, not from the alert source's `severity_hint`, and label it as claimed impact in `details.severity_rationale`. L2 resets it to the proved impact in either direction; L3 finalizes
 - Confidence at L1 follows `agent/skills/alert-triage/SKILL.md` Step 5: `low` unless the payload itself carries an independent second signal, never `high`. The L2 handoff names the second signal L2 must find for `medium` and the corroboration L2 must build for `high`
 - Stay UTC. Time-window fields in the normalized alert and in the draft finding's `details.timeline` carry explicit `Z` or `+00:00`
 - Cross-tenant artifacts never enter the engagement evidence tree. If the alert names a different customer's domain in `actor.email`, return a `blocked` handoff (see `agent/shared-constraints-blue.md` §7)
@@ -207,24 +200,14 @@ carries the routing decision and the evidence-bar hint; the activity entry
 records the tier-and-disposition state change. Use the response to explain
 why this alert routed to L2 or independent L3 review, not to restate canonical state.
 
-## Phrases That Undermine Triage Quality
+## Write Cited Observations
 
-These turn triage into a guess the verifier cannot evaluate — replace them with
-cited observations in an L1 finding's `summary`, `details`, or handoff `next_steps`:
-
-- "Likely benign" / "probably malicious" — without a tenant-ref cite this is a
-  guess; with a cite the wording is "matches known-benign pattern: `<verbatim>`"
-- "Routine activity" — same problem
-- "Suspicious-looking" — describes the L1 analyst's affect, not the evidence
-- "Recommend monitoring" — L1 dispatches to L2; "monitoring" is not a
-  containment action and not a disposition
-- "Pending verifier review" — every L1 dispatch is by definition pending
-  verifier review; restating it is noise
-
-Use specific, citable claims instead: "actor IP 198.51.100.42 (documentation range)
-outside the user's 30-day baseline ASN set (US-AS7922 only)", "OAuth grant to
-`client_id=8675309-abc.apps.googleusercontent.com` not on the tenant ref's
-approved-OAuth-clients list".
+The verifier can only evaluate what an L1 `summary`, `details` or handoff
+`next_steps` cites. Done means every claim names the observation behind it and
+where it came from. For example, "likely benign, routine sign-in" gives L2 and
+L3 nothing to check; "actor IP 198.51.100.42 (documentation range) is outside
+the user's 30-day baseline ASN set (US-AS7922 only)" does. With a register
+match, quote it: "matches known-benign pattern: `<verbatim>`".
 
 ## Handoffs
 

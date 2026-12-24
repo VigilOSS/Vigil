@@ -5,8 +5,10 @@ description: Canonical dispatch capture, short native launch envelope, and paire
 # Dispatch capture and launch
 
 `vigil assess agent start` captures the canonical assignment with the dispatch row. Its returned
-`launch_message` is the native child prompt: a short envelope that selects the role and points to
-one immutable packet path and SHA-256. It doesn't repeat the assignment. Don't write a second
+`launch_message` is the native child prompt: a short envelope that selects the role, names the
+`dispatch_id` and one immutable packet path and SHA-256, and tells the specialist to run
+`vigil assess agent packet <agent-id>` first, which verifies the packet and standing-brief digests
+and refuses on a mismatch. It doesn't repeat the assignment. Don't write a second
 packet, paste both versions, or take a finished loop as proof that capture succeeded.
 
 ```bash
@@ -17,9 +19,13 @@ vigil assess agent start --agent-id acme-auth-a --role vulnerability-analyst \
 ```
 
 The first output line is a JSON receipt with `dispatch_id`, `launch_required`, packet identity,
-size and `launch_message`. Capture has succeeded only when both the backend registration and the
-immutable local packet are published. `--dry-run` validates without registering, publishing or
-authorizing a launch. The command spawns nothing. Choose the registered role in the client,
+size, `launch_message` and the facts to read back before launching: the shipped
+`authorized_phase`, `defaults` (values left to a default, such as a stamped role-default
+`hunt_scope` or `mindset_lens`), `not_recorded` (model or reasoning left unset) and the advisory
+`concurrency` count (`vigil assess contract agent start` defines each). Capture has succeeded only
+when both the backend registration and the immutable local packet are published. `--dry-run`
+validates without registering, publishing or authorizing a launch, and prints the same facts
+followed by the rendered packet. The command spawns nothing. Choose the registered role in the client,
 launch a fresh child with the envelope, then record the child's real handle with
 `agent bind-client-handle` unless the `Vigil dispatch binding:` line reports `bound` or
 `already_bound` (OpenCode: a separate Vigil note in the operator session). The backend dispatch
@@ -43,13 +49,16 @@ rather than filling them with ceremony.
   "authorized_phase": "consume-test",
   "target": "https://app.example.com/orders",
   "auth_context": "member_a and member_b",
-  "credential_id": "credential-store IDs only",
+  "credential_id": "12",
   "prior_state": "surface 17; command runs 31 and 34; agent handoff acme-recon-a",
   "coverage": "anonymous boundary covered; cross-member access is open",
   "cleanup": "remove test records created in the owned accounts"
 }
 ```
 
+- **`credential_id`**: `assessment_credentials` row ids (`vigil assess fetch credentials`). An id
+  no row holds is refused before registration; each hit renders in the packet. That store records
+  no liveness, so the specialist still confirms the identity with `auth status --probe`.
 - **`--packet-file assignment.md`**: a longer authored assignment, captured from a bounded UTF-8
   file inside the engagement with its path, exact text and digest. It is a scoped supplement and
   can't override the canonical identity, role, source, scope, approval or proof gates, so don't
@@ -59,7 +68,8 @@ rather than filling them with ceremony.
   same untrusted prior-state boundary.
 - **`--standing-brief-file engagement-brief.md`** (or `prompt_context.standing_brief_file`):
   context shared across lanes. The exact bytes are captured once under
-  `tools/dispatch-briefs/<sha256>.md`, and packets carry the path and digest instead of the body.
+  `tools/dispatch-briefs/<sha256>.md`, and packets carry the path and digest instead of the body;
+`vigil assess agent packet <agent-id>` re-checks the brief against that digest.
   Keep standing engagement facts there, and leave `--task` / `--packet-file` for the lane's own
   files, open question and constraints. For a blind review, choose briefing that preserves the
   reviewer's independence. Editing the brief gives new dispatches a new digest; a continuation
@@ -91,8 +101,11 @@ vigil assess agent start --agent-id acme-parser-a --role code-vuln-hunter \
 ```
 
 ```json
-{"authorized_phase":"hunt","queue_item_ids":[41,42],"prior_state":"module acme-parser; no completed security review","hunt_scope":"deep"}
+{"authorized_phase":"hunt","queue_item_ids":[41,42],"prior_state":"module acme-parser; no completed security review"}
 ```
+
+`hunt_scope` is left out here, so the role default (`wide` for code-vuln-hunter) is stamped and
+listed in the receipt's `defaults`; pass it only to override.
 
 **Web discovery.** Name the target, owned identities, rate budget and measured coverage, not a
 guessed exploit:
@@ -167,9 +180,9 @@ vigil assess agent start-swarm --role code-vuln-hunter \
 ```
 
 `--workers` is optional: by default the swarm covers every item (items ÷ batch size, rounded up).
-Every worker is a concurrent subagent, so when the wave exceeds the concurrency budget (operator
-core "Dispatch Discipline", with room for lanes already running), `start-swarm` warns and you launch
-the captured rows in batches inside it. Match the reasoning level to the work:
+Every worker is a concurrent subagent. `start-swarm`'s JSON `concurrency` object counts the
+in-progress dispatches, the total with this swarm and the client budget, and stderr warns when the
+wave exceeds it; every row is still recorded, so launch the captured rows in batches that fit. Match the reasoning level to the work:
 
 - an exposed-bucket secret scan is pattern matching, so use low reasoning (500 files → 10 × 50)
 - a URL-shape classification sweep that one `surface-collector` couldn't finish before its

@@ -18,11 +18,10 @@ that exposed no PII because no read endpoint existed, or a "file attach" that wa
 never shown to land on a real record.
 
 **Applicability.** The catalog below is written against data-exposure and write-impact findings, but
-the gate is not limited to them: it applies to **any finding that skips the Phase-4 Ideator-vs-Tracer
-debate because it is runtime-proven** (`agent/agents/vulnerability-analyst.md`'s debate-skip rule) —
-auth-bypass, race-condition, and business-logic findings included. Runtime proof settles the causal
-chain, not the overclaim/severity-inflation question this gate exists to answer, so a debate-skipped
-finding still owes this pass before `confirmed`/`downgraded`. Apply C1–C4 where data/object access is
+the gate is not limited to them: it applies to **every runtime-proven finding** — auth-bypass,
+race-condition, and business-logic findings included. Runtime proof settles the causal chain, not
+the overclaim/severity-inflation question this gate exists to answer, so a runtime-proven finding
+still owes this pass before `confirmed`/`downgraded`. Apply C1–C4 where data/object access is
 in play; apply C5 (per-metric CVSS discipline), C6 (real-object proof, generalized beyond writes to
 any claimed state change — an auth-bypass session, a race's won outcome, a business-logic state
 transition), and C7 (by-design/documented/precedent) universally, and read the Fast FP triggers as
@@ -45,7 +44,9 @@ threat model actually evidenced; do not invent remote or cross-tenant reach from
 submission, so the verifier and the blind gate hold one bar.
 
 Each check yields **PASS** (cite evidence at the bar a KILL would), **DOWNGRADE** (lower the
-metric/severity, with the reason), **KILL** (false positive — don't record), or **GAP** (cannot
+metric/severity, with the reason), **KILL** (false positive: the claimed primitive or impact does not exist; a real behaviour whose
+impact is merely not meaningful here is kept as a `draft` finding or an intel note instead, so it
+stays visible to chaining without reaching the report), or **GAP** (cannot
 resolve → blocks; do not default to PASS). It maps onto the verifier's
 `PASS / KILL / DOWNGRADE / UPGRADE` decision framework. C1–C4 cross-reference the always-loaded
 rules rather than restating them.

@@ -46,7 +46,7 @@ dispatch. Discovery walks the skill directories; there is no roster file.
 3. Confirm discovery:
 
    ```bash
-   vigil assess list-skills | grep <name>
+   vigil assess list-skills --grep <name>
    ```
 
    The directory name is the canonical dispatch identifier. `description` is the discovery summary;
@@ -84,7 +84,7 @@ scans the entire `agent/references/` tree.
 2. Confirm discovery and pairing:
 
    ```bash
-   vigil assess list-references | grep <name>
+   vigil assess list-references --grep <name>
    vigil assess list-references --skill <skill-name>   # the ref must appear here
    ```
 
@@ -373,6 +373,12 @@ Declared lists do need upkeep, and each has a guard test that fails before you c
 
 A new consumer that bakes or caches managed content needs the same three parts: a declared input
 set, a digest stamped where the artifact lives, and a row from `consumer_states`.
+
+The fuzz runtime driver (`agent/scripts/fuzz/runtime_driver.py`) is not baked into the runtime
+image. Every `vigil assess fuzz` action stages it under the engagement at
+`tools/fuzz-state/driver/runtime_driver-<sha256 prefix>.py`, reusing an intact copy and
+rewriting one whose bytes no longer match its name, so a driver change takes effect on the next
+fuzz action without an image rebuild, a declared input or a restart.
 
 # Orchestrator report template
 

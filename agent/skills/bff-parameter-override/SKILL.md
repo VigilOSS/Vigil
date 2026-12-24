@@ -22,9 +22,9 @@ from the BFF". The attacker supplies X directly.
 
 ## Mechanics
 
-- `--technique AUTH` for identity override, `IDOR` for object override; `--probe-kind payload`
-  for injection, `exploit` for a demonstrated override. `kali exec` also needs `--intent`,
-  `--phase`, `--timeout`; run probes as named identities (idor-testing "Vigil mechanics").
+- `--technique MASS-ASSIGNMENT` for identity override, `BOLA` for object override; `--probe-kind payload`
+  for injection, `exploit` for a demonstrated override. `kali exec` also needs `--intent` and
+  `--phase`; run probes as named identities (idor-testing "Vigil mechanics").
 - Candidate names come from source-analyzer output, JS API-client wrappers, validation errors,
   OpenAPI specs and echoed responses, then the framework wordlist in
   `agent/references/payloads/bff-override-params.md` (Express, Next.js, Nuxt, DRF, Rails, Spring,

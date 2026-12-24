@@ -1,16 +1,14 @@
 # Code Phase 4 — Fuzz
 
 **Split load boundary.** During Phase 3, read only the bounded **Pre-entry applicability decision**
-section below and persist its `required` or `not_required` receipt before checking readiness for
-`fuzz`. After the transition, read the rest of this document before dispatching or executing
-anything, and re-read it on a method re-anchor. Cross-phase machinery stays in
-`agent/operator-core-code.md`; `code-fuzz-engineer` carries no family lens.
+section below; after the transition, read the rest before dispatching or executing anything, and
+re-read it on a method re-anchor. Cross-phase machinery stays in `agent/operator-core-code.md`;
+`code-fuzz-engineer` carries no family lens.
 
 ## Pre-entry applicability decision (read during Phase 3 only)
 
-Decide applicability before `code-coverage --require-transition-ready fuzz`, because the backend
-cannot validate a decision that has not been recorded. This is the only exception to phase-entry
-loading; do not preload the campaign procedure below.
+Record the decision before entering `fuzz`; until it exists, fuzz readiness refuses and names the
+verb.
 
 Record `required` when either condition holds:
 - Current backend state holds any non-killed, non-merged `buffer-overflow`, `format-string`,
@@ -53,15 +51,14 @@ closeout**, then request the terminal `complete` transition. If it is `required`
 runtime toolchain before Phase 4A:
 
 ```bash
-vigil assess kali exec --technique FUZZ --intent "verify fuzz compiler and engine toolchain" \
-  --probe-kind baseline --phase code-fuzz --timeout 60 -- \
-  sh -c 'command -v clang && clang --version'
+vigil assess fuzz check-toolchain
 ```
 
-When a selected config uses AFL++, run the same audited check for `afl-fuzz` and its compiler
-wrapper; a missing optional engine does not invalidate a libFuzzer-only target. This check and every
-later compile, build, fuzz, debug, sanitizer repro, and repository-binary run go through the audited
-runtime ("Host reads; the runtime executes" in `agent/operator-core-code.md`). If the sealed
+Once a config exists, `fuzz check-toolchain --config <config>` checks the engine it selects; a
+missing optional engine does not invalidate a libFuzzer-only target. Every build, campaign,
+minimization and reproduction runs through `vigil assess fuzz <action>`, which stages Vigil's shipped
+runtime driver and audits each run as a kali command run; any other repository-binary run goes
+through the audited runtime ("Host reads; the runtime executes" in `agent/operator-core-code.md`). If the sealed
 snapshot or required build inputs are not visible beneath `/engagements/$ENGAGEMENT_KEY`, fix the
 mount/source boundary rather than run anything on the host.
 
@@ -92,31 +89,23 @@ ls tools/fuzz-state/campaigns/*.json
 
 #### Phase 4B: Campaign Execution
 
-Campaigns are tool runs, not agent tasks: you start them from the Phase 4A configs through the
-runtime driver's audited seam. Before launch or resume, compare each config's `source_identity`
-with the current Code Source Identity and reject a stale or missing tuple. The driver accepts only
-engagement-root-relative paths and proves both engagement-root and build-root containment itself,
-so run configs only through it. Size each run against the synchronous `--timeout` ceiling
-(`agent/shared-constraints.md` §2, "Synchronous execution and process cleanup"), one config
-per audit row or job:
+Campaigns are tool runs, not agent tasks: you start them from the Phase 4A configs with
+`vigil assess fuzz campaign`, one config per audit row or job. The verb refuses a config whose
+`source_identity` is stale and a binary no current driver build produced, and enforces path
+containment itself (`vigil assess contract fuzz`):
 
 ```bash
-# Short campaign, once per config
-vigil assess kali exec --technique FUZZ --intent "bounded generation fuzz campaign" \
-  --probe-kind payload --phase code-fuzz --timeout 600 -- \
-  python3 /engagements/$ENGAGEMENT_KEY/tools/fuzz-state/runtime_driver.py \
-    campaign --config tools/fuzz-state/campaigns/<campaign-id>.json
+# Short campaign, once per config (a blocking call of at most 600 s)
+vigil assess fuzz campaign --config tools/fuzz-state/campaigns/<campaign-id>.json
 
 # Deep campaign through the supervised long-job lifecycle
-vigil assess kali job start --technique FUZZ --intent "deep generation fuzz campaign" \
-  --probe-kind payload --phase code-fuzz --timeout 86400 -- \
-  python3 /engagements/$ENGAGEMENT_KEY/tools/fuzz-state/runtime_driver.py \
-    campaign --config tools/fuzz-state/campaigns/<deep-campaign-id>.json
+vigil assess fuzz campaign --config tools/fuzz-state/campaigns/<deep-campaign-id>.json --job
 ```
 
+A campaign whose budget does not fit the blocking `--timeout` is refused with a pointer to `--job`.
 Record the returned job ID and poll or stop that exact job through the `kali job` lifecycle. A
-detached host process or untracked `screen`/`tmux` escapes the audit, and a config's binary path is
-never executed directly from the host.
+detached host process or untracked `screen`/`tmux` escapes the audit, and a config's binary is never
+executed directly from the host.
 
 #### Phase 4C: Crash Triage
 
@@ -171,9 +160,10 @@ names the code reproduction testers. Code differences:
   settle the ticket count before drafting any of them.
 
 When every reportable finding is `reported`, close with the code gates. `transition-phase complete
---track code` also blocks on `missing_submission_qc` for any registered submission without a passing
-independent QC, and on `missing_report_qc` when `report.md` is registered; unlike the coverage debt,
-those review blockers accept an audited `--force --reason` override. Both reviews are
+--track code` also blocks on `findings_blind_triage_incomplete` for a verified Medium-or-above code
+finding with no blind-triage Accept, on `missing_submission_qc` for any registered submission without
+a passing independent QC, and on `missing_report_qc` when `report.md` is registered; unlike the
+coverage debt, those deliverable-QC blockers accept an audited `--force --reason` override. Both reviews are
 engagement-wide, so on a combined web and code engagement code `complete` also waits on the QC of
 submissions and a `report.md` the web track registered.
 

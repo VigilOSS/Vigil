@@ -20,10 +20,12 @@ dispatched specialist's, and a `PreCompact` hook that exited 2 would **block** c
 outright, which is why the shared hook always exits 0.
 
 After the summary, a `SessionStart` hook matching `compact` runs `post-compact-resume.sh`, whose
-output reaches the continuation as context: it routes the operator through `vigil engagement mode`,
-`agent/rules/resume.md` and `vigil assess resume-brief` before any other action. The operator does
-not run `/vigil-resume` afterwards. Confirm `.claude/settings.json` has exactly one `SessionStart`
-entry with matcher `compact` invoking that script.
+output reaches the continuation as context: it verifies the session mode with
+`vigil engagement mode`, names the canonical prompt, states which engagement files exist, inlines
+`COMPACT.md`, and leaves one goal: re-read the prompt and `agent/rules/resume.md`, run
+`vigil assess resume-brief`, and reconcile the summary with the backend before any other action.
+The operator does not run `/vigil-resume` afterwards. Confirm `.claude/settings.json` has exactly
+one `SessionStart` entry with matcher `compact` invoking that script.
 
 Run the hook now and show the operator exactly what will be injected:
 
@@ -32,9 +34,10 @@ Run the hook now and show the operator exactly what will be injected:
 <!-- vigil:only codex -->
 Codex is automatic too, through two complementary controls. The engagement's
 `.codex/config.toml` carries a `compact_prompt` rendered from Vigil's standing contract, and a
-`SessionStart` hook matching `compact` injects mandatory backend rehydration before the immediate
-continuation. Both manual and automatic compaction use this path; the operator does not run
-`$vigil-resume` afterwards.
+`SessionStart` hook matching `compact` injects the verified session mode, its canonical prompt and
+the recovery goal before the immediate continuation; the model then hydrates from the backend.
+Both manual and automatic compaction use this path; the operator does not run `$vigil-resume`
+afterwards.
 
 Print the canonical contract and read it in full:
 
@@ -44,16 +47,18 @@ Then inspect `.codex/config.toml` and confirm that `compact_prompt` is non-empty
 `model_auto_compact_token_limit` is `510000`, and `hooks.SessionStart` contains exactly one
 `^compact$` entry invoking `post-compact-resume.sh`. The generated prompt is a mode-neutral
 copy of the standing contract; Codex loads it directly as its history compaction override.
-The continuation hook uses the session's `VIGIL_OPERATOR_MODE` and `vigil engagement mode`
-to restore only the selected operator prompt.
+The continuation hook checks the session's `VIGIL_OPERATOR_MODE` against `vigil engagement mode`
+and names only that mode's operator prompt.
 <!-- vigil:end -->
 
 <!-- vigil:only opencode -->
 Run `vigil engagement client-check --client opencode --json` through the context-bound
-helper. Inspect the assessment plugin and its native capability observations.
-OpenCode's awaited compaction hook adds the canonical preservation contract and current
-COMPACT.md to the summarizer; request-time recovery restores the selected operator after
-a successful summary. Registration alone does not prove either hook ran in this build.
+helper. Inspect the session's Vigil plugin (`assessment-hooks.js` for web and code,
+`standard-hooks.js` for blue, remediation and android) and its native capability
+observations. Both plugins' awaited compaction hook adds the canonical preservation contract
+and current COMPACT.md to the summarizer, and request-time recovery restores the selected
+operator for each completed summary. Registration alone does not prove either hook ran in
+this build.
 Print the canonical contract by running the matched agent root's scripts/hooks/pre-compact.sh
 with the explicit engagement and mode binding. Report native manual and automatic
 compaction verification separately; do not claim an absolute 510000-token setting.

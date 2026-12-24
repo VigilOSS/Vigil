@@ -63,7 +63,7 @@ Route each result by its state: an OPEN S3 bucket goes into Step 1 (sample) and 
 Download a representative sample first. Pulling the entire corpus when the bucket holds 100k+ objects burns disk + dispatch time for analysis you cannot use yet.
 
 ```bash
-vigil assess kali exec --technique INFO-DISCLOSURE --intent "list and sample bucket <name>" --probe-kind fingerprint --phase recon --timeout 60 -- \
+vigil assess kali exec --technique INFO-DISCLOSURE --intent "list and sample bucket <name>" --probe-kind payload --phase recon --timeout 60 -- \
   bash -c 'curl -s "https://<bucket>.s3.amazonaws.com/?list-type=2&max-keys=200" > /engagements/$ENGAGEMENT_KEY/scans/cloud-exposure/<bucket>-listing.xml'
 ```
 
@@ -84,7 +84,7 @@ Use `s3scanner` to turn the bucket name into a deterministic existence + permiss
 # Scan one bucket (or -bucket-file <list> from Step 0) for existence, region, and
 # the per-grant ACL (READ / WRITE / READ_ACP / WRITE_ACP).
 vigil assess kali exec --technique INFO-DISCLOSURE --intent "s3scanner permission + existence scan of <bucket>" \
-  --probe-kind fingerprint --phase recon --timeout 120 -- \
+  --probe-kind payload --phase recon --timeout 120 -- \
   bash -c 's3scanner -bucket <bucket> -json > /engagements/$ENGAGEMENT_KEY/scans/cloud-exposure/<bucket>-s3scanner.json'
 ```
 
@@ -119,7 +119,7 @@ client's subagent cap and leaves dispatch rows nobody accounts for. Build the it
 propose the swarm in the handoff:
 
 ```bash
-vigil assess kali exec --technique INFO-DISCLOSURE --intent "enumerate bucket source files" --probe-kind fingerprint --phase recon --timeout 60 -- \
+vigil assess kali exec --technique INFO-DISCLOSURE --intent "enumerate bucket source files" --probe-kind payload --phase recon --timeout 60 -- \
   bash -c 'curl -s "https://<bucket>.s3.amazonaws.com/?list-type=2" \
     | python3 -c "import sys,re; [print(m.group(1)) for m in re.finditer(r\"<Key>([^<]+)</Key>\", sys.stdin.read()) if m.group(1).endswith((\".js\",\".py\",\".rb\",\".go\",\".ts\",\".env\",\".yml\",\".yaml\"))]" \
     > /engagements/$ENGAGEMENT_KEY/scans/cloud-exposure/<bucket>-sources.txt'

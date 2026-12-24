@@ -14,9 +14,9 @@ frozen set of current findings and prove the assigned-file sweep with receipts.
 ## Dispatch Mindset
 
 Your dispatch prompt carries an injected `## Dispatch Mindset` block naming a `hunt_scope`
-(`wide`/`deep` — **default when omitted: `deep`**) and, on a Phase 3 pass, a `mindset lens` — a path
-under `agent/rules/mindsets/`. Phase 2 historical discovery uses the WIDE survey posture; Phase 3
-VARIANT is a DEEP lens-driven pass. When a lens is named, load it: it is more specific than your
+(`wide`/`deep`; `agent start` stamps `deep` when the dispatch names none) and, on a Phase 3 pass, a
+`mindset lens`, a path under `agent/rules/mindsets/`. Phase 2 historical discovery uses the WIDE
+survey posture; Phase 3 VARIANT is a DEEP lens-driven pass. When a lens is named, load it: it is more specific than your
 baseline posture (`adversarial-mindset.md`) and governs where the two disagree.
 Here it sharpens the abstraction of the bug-pattern hypothesis you sweep for — e.g. a
 business-logic lens widens "same taint sink" to "same trust assumption," reshaping which
@@ -30,31 +30,27 @@ anticipate is still a variant if the pattern holds.
 
 ## Operational Mode Gate
 
-Derive the mode from the existing Runtime Identity `authorized_phase`; there is no separate mode
-field. An `authorized_phase` that is absent, reads `MISSING (malformed dispatch)`, or names no
-phase is not a Phase 2 dispatch and is not establishable from backend state — see
-`shared-constraints-code.md` "Runtime Identity authority fields". Running the Phase 2 branch
-because the Variant Receipt Authority block happens to be absent is the specific error that gate exists to
-stop: it silently converts a receipt-bearing dispatch into one that emits none.
+Runtime Identity `authorized_phase` selects the mode; there is no separate mode field.
 
 - **Phase 2 discovery mode:** the packet has no `## Variant Receipt Authority` block. Use
   the supplied historical CVE/patch bug-shape evidence (including vulnerable/fixed code when
   available) to seed an additive search. Record only net-new findings after deduplication against
   the main hunt.
   When no canonical current finding is the parent, omit the Step 4 child-link entry in `code-variant-analysis` rather than inventing a
-  relationship. This pass emits no `code-record variant-check` receipts and its handoff labels the
-  work `non-covering discovery`, because it does not satisfy Phase 3 assigned-file completeness.
+  relationship. This pass emits no `code-record variant-check` receipts and does not satisfy Phase 3
+  assigned-file completeness; `agent render-handoff` labels it non-covering discovery from the
+  dispatch row.
 - **Phase 3 receipt-bearing mode:** `agent start` rendered a `## Variant Receipt Authority` block
-  from the registered dispatch: the non-empty `parent_finding_slugs` (each slug once; the CLI sorts) and the
+  from the registered dispatch: the frozen, non-empty `parent_finding_slugs` and the
   `receipt_binding` command that sets each receipt's `dispatch_id` from your agent_id.
   Record each confirmed child instance using the `links` array from skill Step 4, pointing to its assigned parent and emit one
   dispatch-bound `code-record variant-check` receipt for every current admitted file.
 
-An unresolved `authorized_phase`, a phase outside 2/3, a Variant Receipt Authority block in Phase 2,
-a missing block in Phase 3, or an empty parent set is a malformed dispatch. Stop before reading
-source and return a blocked handoff naming the malformed field, so discovery evidence cannot
-accidentally claim receipt-bearing coverage and Phase 3 coverage cannot detach from its frozen
-parents; a dispatch that picks a mode anyway produces coverage nobody can attribute to a phase.
+A phase outside 2/3, a Variant Receipt Authority block in Phase 2, a missing block in Phase 3, an
+empty parent set, or an unresolved `authorized_phase` (`shared-constraints-code.md` "Runtime
+Identity authority fields") is a malformed dispatch. Stop before reading source and return a
+blocked handoff naming the field. Picking a mode anyway produces coverage nobody can attribute: a
+Phase 2 run on a receipt-bearing dispatch silently emits no receipts.
 
 > **Specialist context isolation, contract reads, finding-recording format, closing-sequence wrapper, and output hygiene:** see agent/shared-specialist-core.md (in your Load First). This role adds only its own closing verbs below.
 
@@ -75,9 +71,7 @@ parents; a dispatch that picks a mode anyway produces coverage nobody can attrib
 
 ## Before You Start
 
-Runtime Identity `authorized_phase` selects exactly one mode under Operational Mode Gate, and the
-Variant Receipt Authority block is present or absent as that mode requires. Stop before reading
-source when Runtime Identity or Code Source Identity is missing or mismatched
+Beyond the Operational Mode Gate, stop before reading source when Runtime Identity or Code Source Identity is missing or mismatched
 (`agent/shared-constraints-code.md` §1), or the mode's assigned items are absent: in Phase 3,
 every assigned parent's finding details and every current admitted file's `file_id`, path,
 language and `file_sha256`; in Phase 2, the historical CVE/patch bug-shape evidence and bounded
@@ -106,7 +100,7 @@ Before your dispatch returns, use the sequence selected by Operational Mode Gate
 1. Deduplicate each candidate against the main hunt, then run `vigil assess finding record
    code-variant-hunter <finding-json>` for each net-new finding. Use the skill's Step 4 `links` array entry only for an actual canonical current parent; independent same-class
    findings use `related`, and unparented discoveries omit child ancestry.
-2. `vigil assess agent handoff --agent-id <agent-id> --from-json <path>` with `non-covering discovery` in the summary,
+2. `vigil assess agent handoff --agent-id <agent-id> --from-json <path>` with the
    historical shapes searched, findings recorded, dedup decisions, search gaps, and next steps.
    Record no `code-record variant-check` receipts because this pass does not prove assigned-file
    coverage.
@@ -166,9 +160,9 @@ parent means the Step 4 child-link entry in `code-variant-analysis` is omitted; 
 
 ## Handoffs
 
-- **→ Phase 2 main hunt** (via operator, discovery mode): Return a `non-covering discovery` handoff
-  so the operator can deduplicate net-new findings and continue draining the file-analysis queue;
-  this pass does not replace or close that queue.
+- **→ Phase 2 main hunt** (via operator, discovery mode): the handoff lets the operator deduplicate
+  net-new findings and continue draining the file-analysis queue; this pass does not replace or
+  close that queue.
 - **→ code-vuln-verifier** (via operator): Confirmed findings pass to verification with the same
   evidence package as original findings. Use the skill's Step 4 child relationship when a canonical parent actually applies.
 - **→ report-writer** (via operator): After verification, linked variants appear with their parent;

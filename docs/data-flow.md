@@ -125,7 +125,7 @@ local classifier's signal becomes durable state the depth gate can read.
 | **Per-host C40 audit** (`coverage.py:2104`) | services/surfaces/intel/findings (never command-runs) | 5 objectives per host (waf/inventory/fuzz/fingerprint/osint) | **WARN-only** |
 | **Resume brief** (`assessment_memory.py:580`) | ~everything | 12-section operating picture incl. **`## Per-Input Coverage`** grid | **Never blocks** (display) |
 | **Phase readiness** (`phase_readiness.py:306`) | coverage_readiness + per_host + depth_ledger + report_readiness + intel | assembled per-phase payload | Assembly only |
-| **`check-phase-readiness`** (CLI) | the above | text/JSON + exit code | **Mixed** (see §5) |
+| **`check-phase-readiness`** (CLI) | the above + the `transition-phase <phase>` preconditions | text/JSON (`transition_preview`) + exit code | **Preview**: exits 1 when `transition-phase <phase>` would refuse; stage gaps, scope-entry gaps and surfaces are advisory unless `--strict` (see §5) |
 | **Work-buffer triage** (`classify_buckets.py`, `dispatch/work_items.py`) | backend `assessment_work_items` | priority/cluster/terminal-reason; claimed dispatch batches | Advisory routing |
 | **`transition_phase.py`** (CLI) | scope, findings, dispatches, report-readiness, `terminal-block` | writes `scope.json[current_phase]` | **The only hard, process-exiting gates** |
 | **Report readiness** (`report_readiness.py:51`) | findings, coverage, links, artifacts, chains, handoffs | `{ready, blockers[], advisories[]}` (~18 blocker kinds) | **Blocks** report finalize + `report` transition |
@@ -192,12 +192,22 @@ override decision):
 
 The transition also prints advisories that never block, each with its count and the command that
 inspects it: `no_services` (entering `collect` with no live services), `empty_work_buffer` (entering
-`consume-test` with no pending work items), `no_active_findings` (entering `verify` with no active
-finding), and, at `exploit → report/complete`, `chain_construction_unchained`, which names the
-confirmed high/critical findings no recorded attack chain links (`vigil assess chain list`).
+`consume-test` with no pending work items), `no_active_findings` and `consumption_incomplete`
+(entering `verify`), `open_stage_gaps` (the recon/collect stage audit, on the edge that leaves the
+pipeline phase), `scope_stage_gaps` (the per-scope-entry enum/collection/consumption gate, on the
+edge that leaves recon, collect or consume-test; `coverage_checks.build_scope_gate_report` is the
+same report `check-phase-readiness` renders), `phase_exit_review` (entering `collect`, `exploit` or
+`report`: a separate read-only review dispatch at 5 or more open findings or 3 or more live hosts,
+otherwise an inline review), and, at `exploit → report/complete`, `chain_construction_unchained`,
+which names the confirmed high/critical findings no recorded attack chain links (`vigil assess chain
+list`). A read failure in one of these checks degrades to an advisory naming the failed check and
+never blocks. A successful transition ends with a `Next:` block (phase tracker, phase doc, counts,
+and the preview command for the following edge); a refusal lists every blocker and how to resolve
+or override it.
 
-`check-phase-readiness`'s `--strict`/`--strict-deep` are a *different* command's exit codes and do
-**not** drive the `transition_phase` gates. `signal_classes_uncovered` (the per-class refinement)
+`check-phase-readiness` previews `transition-phase <phase>`: its default exit code is 1 when that
+edge would refuse. Its `--strict`/`--strict-deep` escalate advisories in that command's exit code
+only and do **not** drive the `transition_phase` gates. `signal_classes_uncovered` (the per-class refinement)
 renders in the **default** `check-phase-readiness` text (`_render_depth_ledger`) as well as `--json`.
 For decisive and high-confidence units it is not advisory: an uncovered `BLOCK_HIGH` class feeds the
 one hard gate above (ADR 0012). It stays advisory-only for every other unit.
@@ -368,7 +378,7 @@ recon/discovery tools  ──►  classify_from_fields (inline, client-side, unc
 phase_readiness() assembles coverage_readiness + per_host + depth_ledger + report_readiness + intel
         │                                                              │
         ▼                                                              ▼
-   check-phase-readiness (mixed advisory/blocking, --strict/-deep;   report_readiness ═══► blocks report
+   check-phase-readiness (previews transition-phase; --strict/-deep;  report_readiness ═══► blocks report
      depth-ledger + would-block preview render for --phase
      report too, not only consume|verify — ADR 0012)
         └── INDEPENDENT of ──►  transition_phase hard gates (missing_variant_pass,

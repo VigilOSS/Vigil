@@ -96,8 +96,8 @@ clients and gcloud's ADC client is not on that list.
 ## DWD Scope Reality
 
 The DWD entry in Admin Console authorizes the following scopes for SA
-client_id `<numeric-sa-client-id>`. **The operator must verify each row
-against the live Admin Console after `tenant init`** — DWD drift is the
+client_id `<numeric-sa-client-id>`. The operator verifies each row
+against the live Admin Console after `tenant init`, because DWD drift is the
 single most common cause of GAM preflight false negatives.
 
 | Scope | Status | Notes |

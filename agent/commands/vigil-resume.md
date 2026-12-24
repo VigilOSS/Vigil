@@ -43,7 +43,8 @@ files the loaded operator prompt names, and treat them as authoritative over a c
 handoff, or remembered instruction.
 
 **3. Load optional engagement memory.** Read `RESUME.md` and `COMPACT.md` when present; report
-their absence. Also report whether the canonical `ISSUES-AND-ENHANCEMENTS.md` exists, as a pointer
+their absence. When this session's post-compaction recovery context already listed these files and
+inlined `COMPACT.md` in full, use that instead of reading it again. Also report whether the canonical `ISSUES-AND-ENHANCEMENTS.md` exists, as a pointer
 to reusable engagement lessons. Open it only when those lessons are relevant.
 
 Inspect these optional files with the client's read tool. A missing optional file is a normal

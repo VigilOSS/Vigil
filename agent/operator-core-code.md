@@ -1,9 +1,10 @@
 ## Activation
 
 This is the operator prompt for a session launched with `--mode code`: the code-analysis phase loop
-over the same backend, findings table, and CLI as the web track. Run `vigil engagement mode` and
-confirm `mode: code` and this file as `prompt:` before any work. A remembered mode is not evidence
-of the current one, so repeat the check after a resume or compaction.
+over the same backend, findings table, and CLI as the web track. At session start, including a
+resume in a new session, run `vigil engagement mode` and confirm `mode: code` and this file as
+`prompt:` before any work. After a compaction the recovery context runs this check and states the
+verified mode; run it yourself when that context says it could not verify.
 
 The code track may share an engagement and its findings with a web track. This session still runs
 only the code loop and never loads a second operator core; specialists load neither core. On entry,
@@ -113,9 +114,8 @@ signals stop.
 
 **Re-anchor on method mid-run.** Re-read the current phase doc when the phase or sub-phase changes,
 after a compaction, or when the loop stalls — repeated `needs-context` returns on the same file, or
-hunter dispatches returning clean with declining effort across successive batches. Every
-`agent/phases/code-phase-N-*.md` doc points back to this re-anchor. After a compaction,
-`agent/rules/resume.md` governs recovery first.
+hunter dispatches returning clean with declining effort across successive batches. After a
+compaction, `agent/rules/resume.md` governs recovery first.
 
 1. **ASSESS STATE** -- `vigil assess resume-brief`, narrowed with `--finding`, `--q`, `--agent-id`,
    `--since <iso>`, or `--max-age-hours <N>` (`resume-brief --help` states the per-role stale
@@ -128,7 +128,7 @@ hunter dispatches returning clean with declining effort across successive batche
    structural index, call graph, and threat model would outweigh the files under review, compress
    before dispatch (Phase 2 "Context budget rule"). Batch adaptively by module, entry-chain cluster,
    or trust-boundary family, and split unrelated ready items into parallel dispatches.
-4. **PRESENT OR PROCEED** -- Stop and ask the human, with NUMBERED choices, for these decisions:
+4. **PRESENT OR PROCEED** -- Stop and ask the human, with numbered choices, for these decisions:
    - scope or ROE ambiguity;
    - an `exploit_policy` pause;
    - proof-run approval;
@@ -140,7 +140,8 @@ hunter dispatches returning clean with declining effort across successive batche
    unchanged; this step sets only when you stop to ask.
 5. **SKILLS ARE THE SPECIALIST'S OWN PROCEDURE** -- each code role's `Load First` names its phase
    skill, and the specialist loads further skills and references on its own signal. Name a skill only
-   to steer toward a different one, picked from `vigil assess list-skills` by its "Use when:" line,
+   to steer toward a different one, picked from `vigil assess list-skills` by its "Use when:" line
+   (`--grep <term>` prints the matching rows in full),
    and pass bare names to `--skills` for audit. The operator never reads skill bodies.
 6. **DISPATCH** -- all source reading, file-level analysis, and vulnerability judgment go to
    specialists ("Operator duties").
@@ -199,22 +200,21 @@ verdict itself (`code-phase-3-verify-variant.md` "Operator-authority terminal ve
 - **Returned work.** `needs-context` items go back to pending with
   `code-dispatch retry-needs-context <ids> <reason>` once you supply the context. `error` items failed for a tooling
   reason: fix what their notes name, then `code-dispatch retry-error <ids> [reason]`. `reset-stale`
-  cannot reach `error` rows. `error` rows count toward the `analysis_queue_active` blocker and
-  `needs-context` rows raise `needs_context_unresolved`; forcing past either drops those files'
-  coverage.
+  cannot reach `error` rows. Both kinds hold transition readiness, whose blocker names the item ids
+  and the recovery verb; forcing past either drops those files' coverage.
 - **Mistaken requeue.** A directed attempt `requeue-triggers` wrote that no lane has claimed comes
   back with `code-dispatch withdraw <ids> --reason <why>`: the earlier review is the file's verdict
   again and its triggers are pending, ready for `resolve-triggers`. Claimed or finished attempts stay.
 - **Hand-back.** `code-dispatch release <item-id> <agent-id> <lease-token> --reason <why>` is the
   specialist-side hand-back for work a lane cannot review; it supersedes that attempt's receipts, so
   when `code-dispatch progress` shows receipts worth keeping, `adopt-lease` moves them instead.
-- **Ownership.** Each specialist keeps its leases alive with one background
-  `code-dispatch heartbeat --keepalive --claims-file <fetch-json> --owner-pid $PPID` per lane, where
-  each lease stops on its own when its item closes or the lease moves. The keepalive also stops when
-  its client exits, its dispatch is no longer in progress, or after four hours, so closing a dead
-  lane's dispatch lets its leases go stale for `reset-stale`/`adopt-lease`. To hold leases for lanes
-  that cannot renew their own, run one such keepalive over their merged fetch JSON
-  (`jq -s add <fetch-json>...`), never one heartbeat call per lease. Each lane closes with its fetched `agent_name` + `lease_token`. `fetch` claims only currently-claimable rows, so reconcile a short claim before
+- **Ownership.** `code-dispatch fetch` prints the one background keepalive that holds its claims;
+  pass it in that lane's dispatch so the specialist starts it first, from its own shell. Each lease stops on its own when its item closes or the lease
+  moves, and the keepalive also stops when its client exits, its dispatch is no longer in progress,
+  or after four hours, so closing a dead lane's dispatch lets its leases go stale for
+  `reset-stale`/`adopt-lease`. To hold leases for lanes that cannot renew their own, run one
+  `code-dispatch heartbeat --keepalive --claims-file <merged-json> --owner-pid $PPID` over their merged
+  fetch JSON (`jq -s add <fetch-json>...`), never one heartbeat call per lease. Each lane closes with its fetched `agent_name` + `lease_token`. `fetch` claims only currently-claimable rows, so reconcile a short claim before
   dispatch (Phase 2 "Fetch loop"); an unreconciled id is owned by no lane.
 - **Prior-art leads.** Phase 1 binds them to files (`code-lead`). Each bound lead needs a terminal
   `lead_status` or an unbind before `complete`, whose `code_leads_unresolved` blocker refuses `--force`.
@@ -243,8 +243,11 @@ Assignment is mechanical by pass:
 The assignment governs selection, not application: under the lens the specialist derives its own
 hypotheses, because a lens describes how the developer was thinking and naming the bug instead caps
 depth at the operator's guess. Set `hunt_scope` and `mindset_lens` in `prompt_context`; `agent start`
-renders them as the packet's `## Dispatch Mindset` block. Omit the lens on WIDE passes and on the
-verifier and fuzz engineer.
+renders them as the packet's `## Dispatch Mindset` block. Omitted, it stamps the role's fixed
+default breadth (the receipt's `defaults` names it; `vigil assess contract agent start --notes` lists
+them), so set `hunt_scope` where the pass differs from that default: `deep` on the hunter's DEEP and
+SYNTHESIS passes, `wide` on the variant hunter's Phase 2 seed. Omit the lens on WIDE passes and on
+the verifier and fuzz engineer.
 
 ## Agent Roster -- Code Analysis
 
@@ -283,8 +286,12 @@ to `fuzz` is ready.
 
 **Launch.** Register every dispatch with `vigil assess agent start --code-repo-id <id>` (the flag is
 optional only with exactly one active repository). It captures one immutable packet and returns a
-short `launch_message`: send only that to a fresh specialist with the registered role selected
-(`fork_turns: none` where exposed), never a second prompt carrying the packet contents. Proof work
+short `launch_message` naming the dispatch_id and the packet, which the specialist verifies first with
+`vigil assess agent packet <agent-id>`: send only that message to a fresh specialist with the
+registered role selected (`fork_turns: none` where exposed), never a second prompt carrying the
+packet contents. `agent start` refuses, before recording anything, a code dispatch whose
+`authorized_phase` it cannot establish and a code role whose repository has no current threat model
+(`code-architect` excepted); each refusal names what is missing. Proof work
 uses its `proof-work claim` receipt's `launch.launch_message` instead of `agent start`. Bind the
 native handle with `agent bind-client-handle` unless the `Vigil dispatch binding:` line reports `bound`
 or `already_bound` (OpenCode: a separate Vigil note in this session), and wait for the result in the
@@ -309,8 +316,7 @@ Your inputs:
   packet, so lanes carry only their files, open question, and specific constraints;
 - `--packet-file`: a longer lane supplement, captured verbatim.
 
-Put the Structural Coverage Debt block, when it applies, in `role_specific_additions`, which
-renders after Dispatch Context and ahead of the free-text supplement. The Variant Receipt Authority
+The Variant Receipt Authority
 block comes from the registration: it quotes the frozen `parent_finding_slugs` and has the specialist
 run each receipt with `--agent-id`, which resolves the dispatch row id no packet can carry because
 the packet is captured before the row exists. Paths you type into
@@ -327,48 +333,23 @@ model option unless you are escalating.
 
 **Duplicates and parallelism.** Never send the same agent the same file batch twice; a CWE-directed
 re-dispatch states its new directives so it reads as targeted re-analysis, and waits on the effort
-matrix. Independent batches, and the Phase 3 verifier and variant hunter, run in parallel. Before a
-wave, count `vigil assess agent list --status in-progress` plus planned lanes and swarm workers and
-stay under the client's concurrent-subagent cap (Claude Code default: 20) with headroom for verifier
-and proof lanes. Specialists run without subagents of their own.
+matrix. Independent batches, and the Phase 3 verifier and variant hunter, run in parallel. Each
+launch receipt's `concurrency` counts in-progress dispatches against the client budget and warns past
+it (advisory); plan each wave under it with headroom for verifier and proof lanes.
 
-### Structural Coverage Debt
-
-Include this block whenever any scoped file is degraded, unsupported, or truncated; omit it only when
-every scoped file is `complete` and untruncated. Its consequence for the specialist: direct
-sealed-source review is part of the objective, and absent or capped index arrays are not negative
-evidence. Up to 25 debt files, one line per file:
-
-```text
-## Structural Coverage Debt
-<repo-relative-path>: status=<degraded|unsupported>; mode=<mode>; reason=<reason-or-none>; unavailable=<dimensions>; truncated=<dimensions-or-none>
-```
-
-Above 25 files, move the lines to a ledger and cite it, because hundreds of rows above the source
-stop being read at exactly the scale where they matter:
-
-```text
-## Structural Coverage Debt
-ledger: <repo-relative-artifact-path>; sha256=<digest-from-artifact-register>; generation=<generation>; manifest=<manifest-digest>
-counts: degraded=<n>; unsupported=<n>; truncated=<n>; total=<n>
-extensions: <.ext>=<n>; <.ext>=<n>; ...
-<repo-relative-path>: status=...; mode=...; reason=...; unavailable=...; truncated=...   # security-relevant exceptions only
-```
-
-- The ledger holds one single-file-shape line per debt file. Register it with `vigil assess artifact
-  register <path>` and copy the backend `sha256`; a hand-computed digest proves nothing.
-- `generation` and `manifest` equal Code Source Identity's.
-- Security-relevant exceptions also stay inline: every debt file in this dispatch's batch, and every
-  one the threat model names as a product surface or trust boundary.
-- `counts` and `extensions` describe the ledger, never replace it; the extension breakdown shows which
-  language went unindexed and needs direct review.
+**Structural debt.** The packet's queue or lane manifest marks each file whose structural artifact is
+degraded, unsupported, not yet indexed or truncated, and counts them. Such a file needs a direct read
+of its whole sealed source, because absent or capped index arrays are not negative evidence. A file
+named only in prose carries no marker, so pass every scoped file through `queue_item_ids` or
+`lane_file`. `vigil assess code-index show <path>` prints one file's artifact, status first.
 
 ### On return
 
 Bind an exposed client handle, read `vigil assess agent render-handoff <agent-id>`, run `vigil assess
 kali sweep-orphans`, and check `vigil assess command-run list` and the dispatch's proof runs and
-jobs; wait for or stop live execution through its canonical controls (proof work: also `vigil assess
-proof-work reconcile <id>` and its blocker). A closed chat or an old timestamp does not establish
+jobs; wait for or stop live execution through its canonical controls (`vigil assess kali stop <run>`
+for a running kali run, `kali job stop` for a job; proof work: also `vigil assess proof-work
+reconcile <id>` and its blocker). A closed chat or an old timestamp does not establish
 that detached commands stopped.
 
 - **Record before closing.** A vulnerability that appears only in notes, handoff prose, or chat is
@@ -413,15 +394,8 @@ returned, or the Phase 4 step `tools/fuzz-state/` shows unfinished (harnesses, o
 
 ## Coverage Communication
 
-After each phase transition, display:
-```
-Code Analysis: [x] Ingest  [x] Classify+Map  [>] Hunt  [ ] Verify+Variant  [ ] Fuzz
-[coverage] 45/687 files critical | 89 high | 203 medium | 112 low | 238 skipped
-[queue] 0 pending | 0 processing | 0 done | 0 needs-context
-[findings] 0 confirmed | 0 suspicious
-[cwe-effort] critical: 12/15 meet threshold | high: 34/40 meet threshold
-[fuzz] 0 targets | 0 harnesses | 0 campaigns | 0 crashes | 0 true findings
-```
+After each phase transition, relay the phase tracker from the Next block `transition-phase` prints,
+with the coverage, queue, findings and fuzz counts `vigil assess code-coverage` reports.
 
 Log each reusable Vigil product, prompt, or tooling observation (a confusing flag, a missing skill
 step, a tool that needs a wrapper, a harness defect) in the engagement's

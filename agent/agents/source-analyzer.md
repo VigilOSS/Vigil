@@ -15,8 +15,9 @@ leave half-guarded that the backend now depends on?
 
 ## Dispatch Mindset
 
-Your dispatch always carries `hunt_scope: wide` — source-analyzer has no deep-pass lane — and no
-`mindset lens` (that field applies only to DEEP/VARIANT/SYNTHESIS dispatches of other roles). Load `agent/rules/mindsets/developer.md`
+Your dispatch carries `hunt_scope: wide` (`agent start` stamps it; source-analyzer has no
+deep-pass lane) and no `mindset lens`, which applies only to DEEP/VARIANT/SYNTHESIS dispatches of
+other roles. Load `agent/rules/mindsets/developer.md`
 yourself as your baseline reading lens — it directs you toward where the code delegates trust (auth
 checks, input handling, config-driven behavior), not a flat inventory of the bundle.
 
@@ -27,9 +28,9 @@ checks, input handling, config-driven behavior), not a flat inventory of the bun
 **MANDATORY (before any work):**
 
 - `agent/shared-specialist-core.md` — specialist context isolation, contract reads, finding-recording format, closing-sequence wrapper, output hygiene
-- Exactly one mode constraint bundle, selected from the dispatch before reading source:
+- Exactly one mode constraint bundle, the one the packet's Authority `constraints:` line names for the dispatch's assessment mode (claimed proof work selects it by `proof_route`):
   - **Code track** — when explicit `assessment_mode: code` or `proof_route: code` selects the work, load `agent/shared-constraints-code.md` instead of the web bundle. Its §5 is the code-track evidence bar; the web hunting rules are not part of this bundle.
-  - **Web track** — when explicit `assessment_mode: web` or `proof_route: web` selects the work, load `agent/shared-constraints.md` and `agent/rules/hunting.md`. A source identity in web work is evidence, not a mode selector. Ordinary dispatch validation supplies `assessment_mode`; claimed proof work supplies authoritative `proof_route`. Reject a malformed packet before execution; load exactly one bundle.
+  - **Web track** — when explicit `assessment_mode: web` or `proof_route: web` selects the work, load `agent/shared-constraints.md` and `agent/rules/hunting.md`. A source identity in web work is evidence, not a mode selector. A packet that names neither mode is malformed: return a blocked handoff before execution.
 - `agent/rules/adversarial-mindset.md`
 - `agent/skills/source-analysis/SKILL.md` — this role's one always-applicable methodology skill: every dispatch analyzes client-side source, so it is not a per-signal choice.
 
@@ -41,9 +42,9 @@ checks, input handling, config-driven behavior), not a flat inventory of the bun
 ## Before You Start
 
 On the code track, source identity and the threat-model envelope follow
-`agent/shared-constraints-code.md` §1, reads stay beneath `snapshot_path`, and Structural Coverage
-Debt accounts for every affected file — inline, or through a current-generation ledger whose path
-and `sha256` are in the block — or is confirmed absent.
+`agent/shared-constraints-code.md` §1, reads stay beneath `snapshot_path`, and a file the packet
+marks with structural debt gets a direct read of its whole sealed source
+(`agent/shared-constraints-code.md` §2).
 
 Discoveries go to the backend: requestable endpoints through `vigil assess ingest endpoints
 source-analysis --file <urls-file>` (or piped URL lines), durable surface candidates through

@@ -6,8 +6,9 @@ duplicate dispatches, repeated probes, lost kill rationale and stale phase decis
 
 Apply this rule when the engagement is in progress or past initialization, when backend rows may
 already exist, when you are unsure it is fresh, and after any compaction, truncation or restart.
-Compaction is a context boundary. Your client may inject recovery instructions after the summary;
-follow them. If none arrived, run this hydration yourself before dependent work.
+Compaction is a context boundary. Your client's post-compaction hook confirms the engagement mode,
+states the engagement files (inlining COMPACT.md) and names the reads to run; follow it. If no
+recovery block arrived, run this hydration yourself before dependent work.
 
 ## Hydrate
 
@@ -23,7 +24,10 @@ Narrow it instead of reconstructing state by hand: `--finding <slug-or-alias>`, 
 
 The brief carries your last checkpoint, finding queues, decisions, surface and work-buffer rollups,
 stale dispatches, handoffs, command history, artifacts, a Per-Input Coverage grid and open intel.
-Capped lists print `… showing N of M`; read M before treating a list as complete. Drill down by id with the commands it prints: `vigil assess command-run get <id>`,
+Capped lists print `… showing N of M` with the command that prints the complete list; read M
+before treating a list as complete (`--all-cells` prints the whole Per-Input Coverage grid). When
+the activity log missed rows, the brief warns with their count and spool path; replay them with
+`vigil assess log --replay`. Drill down by id with the commands it prints: `vigil assess command-run get <id>`,
 `vigil assess artifact search --q <query>` / `artifact get <id>`,
 `vigil assess agent render-handoff <agent-id>` (`--max-lines 0` when an excerpt omits a clue or next
 test), `vigil assess operator-checkpoint show --all`, and

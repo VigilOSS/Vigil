@@ -32,10 +32,10 @@ too narrow, not the surface.
 
 Every dispatch in this push:
 
-- Sets `hunt_scope: deep` **where the role has that axis**, and exactly one mindset lens where the
-  role carries one — `source-analyzer` has neither (`agent/agents/source-analyzer.md`). Copy
-  `agent/references/runtime-guides/dispatch-template.md` rather than re-deriving the shape; it
-  carries the explicit not-applicable form both fields need.
+- Sets `hunt_scope: deep` and exactly one mindset lens on each `vulnerability-analyst` lane.
+  `agent start` stamps the fixed breadth and lens of the other roles (`source-analyzer` stays `wide`
+  with no lens, `agent/agents/source-analyzer.md`) and names what it stamped in the receipt's
+  `defaults`; `agent/references/runtime-guides/dispatch-template.md` has worked examples.
 - Declares its resource envelope — candidate count, rate limit, threads, retries, timeout, output
   mode, stop condition, expected wall-clock — from
   `agent/references/runtime-guides/dispatch-resource-policy.md`. "Enough budget" is not a number,

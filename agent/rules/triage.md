@@ -66,9 +66,10 @@ finding linked from `details.chain_required=true`.
 - `downgraded` — adversarial primitive confirmed but proved impact is narrower than
   the rule's original claim (e.g., rule fired on "credential theft" but evidence
   only supports "failed credential probe")
-- `disputed` — evidence ambiguous or conflicting; routes to the
-  Multi-Perspective Voting Protocol section of `alert-fp-verification` or to
-  external escalation (vendor, on-call, legal)
+- `disputed` — evidence ambiguous or conflicting; held with the evidence on each
+  side and the proof that would settle it (`alert-fp-verification` "Evidence
+  Adjudication"), for the operator to re-dispatch or escalate externally (vendor,
+  on-call, legal)
 - `pending_runtime_proof` — source/invariant evidence is promising but material runtime
   uncertainty remains
 - `blocked` — the required counter-check could not run; record the missing precondition
@@ -84,7 +85,8 @@ other value, and free-text fields carrying one (`verified`, `partially_verified`
 
 ## 4. Symmetric evidence bar — verify and FP are the same cost
 
-Verbatim from `agent/skills/code-finding-verification/SKILL.md:36`: *"absence of
+The five-check protocol (`agent/skills/code-finding-verification/SKILL.md`, which
+`alert-fp-verification` translates to telemetry) states the rule: *"absence of
 counter-evidence is not PASS evidence, and plausibility of counter-evidence is not
 KILL evidence."*
 
@@ -254,10 +256,11 @@ The verifier flags a missing cross-source timeline as a `coverage_gaps` entry on
 the handoff — incomplete correlation blocks `confirmed` status on the
 multi-platform finding.
 
-## 15. Devil's advocate is mandatory in verify
+## 15. Verify tests the plausible legitimate-actor explanations
 
-`incident-verifier` enumerates at least one alternative explanation per check.
-Examples of legitimate-actor hypotheses:
+`incident-verifier` assumes the finding is wrong and tests the legitimate-actor
+explanations the evidence makes plausible for this alert. The list below is where to
+look, not a quota: an MDM-job hypothesis on an AWS access-key alert is noise.
 
 - Delegated mailbox owner reading shared inbox
 - MDM scheduled job triggering OAuth re-auth
@@ -267,9 +270,12 @@ Examples of legitimate-actor hypotheses:
 - Traveling user on hotel / airport / mobile network
 - Conditional-access policy change that altered the user's login pattern
 
-The counter-argument requires the **same evidence bar** as the finding itself
-(rule 4). A devil's-advocate hypothesis with no citation is not enough to
-false-positive — it is only enough to set `verification_status=disputed`.
+Verify is done when every hypothesis the evidence leaves open has a
+`details.devils_advocate[]` entry with its counter-evidence and an outcome
+(`ruled_out`, `holds`, `unresolved`); silence across them is not survival. The
+counter-argument requires the **same evidence bar** as the finding itself (rule 4). A
+hypothesis with no citation is not enough to false-positive — it is only enough to set
+`verification_status=disputed`.
 
 ## 16. Severity ↔ technique alignment audit before report
 
@@ -286,25 +292,31 @@ proved impact:
   a completed structured counter-check plus its proof receipts; severity is no longer
   the load-bearing field once the decision lands
 
-Fix mismatches via `vigil assess finding update <slug> --details-inline
-'{"mitre_techniques": [...], "severity_rationale": "..."}'`. A finding whose
-severity contradicts its technique makes the report look unverified to the
-client.
+The verifier aligns these in its verdict write: `mitre_techniques` and
+`severity_rationale` go in `finding verify --details-inline` and a re-band rides
+`--new-severity`, so one attested write carries both. A mismatch found later on a
+verified finding goes back to a verifier dispatch. Editing it with `finding update`
+moves the verdict's footing: a changed `details` key on a confirmed or downgraded
+finding raises claim review (report readiness `finding_claim_review_pending`), which
+only a verifier dispatch that neither authored nor edited the finding can clear, and
+`--severity` resets the verdict to `unreviewed`. A dispatch that edits a finding
+passes `--agent-id` so independent review excludes it; `vigil assess contract
+"finding update"` prints each field's verdict effect. A finding whose severity
+contradicts its technique makes the report look unverified to the client.
 
 ## 17. Stale-text scrub before publishing
 
-Before report-writer dispatch, read each active finding's `summary` and `details`
-text and strip phrases that contradict current state:
-
-- "originally classified as disputed" when `verification_status` is now `confirmed`
-- "downgraded from critical to high" when severity has shifted twice since
-- "pending verifier review" when the finding has a disposition
-- "see updated timeline below" when the timeline is now the only timeline
-
-The executable recipe lives in `agent/skills/report-generation/SKILL.md`
-"Stale-text scrub" (a slug loop over `vigil assess finding report --mode draft --json`).
-Stale narrative is invisible to backend status fields and ends up in the
-incident report verbatim.
+Before report-writer dispatch, make each active finding's `summary` and `details`
+prose match current state. `vigil assess check-phase-readiness --phase report` lists
+`prose_predates_claim_change`: reportable findings whose prose was written before
+their severity, location or merge last changed, with the axes that moved. Reread each
+with `finding get` and rewrite with `finding update <slug> --summary …` or
+`--details-inline`, which marks the prose current (on a confirmed or downgraded
+finding that rewrite raises claim review, rule 16). Still read each report-bound
+summary against current fields, since prose like "pending verifier review" on a
+finding with a disposition is invisible to the advisory and ends up in the incident
+report verbatim. Procedure: `agent/skills/report-generation/SKILL.md` "Stale-text
+scrub".
 
 ## 18. Containment proposals are specific — target, action, rollback
 
@@ -348,14 +360,18 @@ directory. False-positive disposition is not a license to destroy evidence.
 `vigil assess transition-phase <next>` refuses a blue edge on the gaps it checks
 and prints each one with its fix:
 
-- **→ triage:** tenant refs declared in `scope.json`; an `alert_intake` artifact
-  and its `alert_intake` activity row
+- **→ triage:** tenant refs declared in `scope.json` (a listed file missing on disk
+  is advisory); an `alert_intake` artifact and its `alert_intake` activity row
 - **→ investigate:** at least one finding recorded; a completed L1 dispatch
 - **→ verify:** no finding still `draft`; every active finding has a linked
   artifact; a completed L2 dispatch (missing `details.mitre_techniques` is
   advisory)
 - **→ respond:** no active finding still `unreviewed`; a completed L3 dispatch
-- **→ report:** containment closure for every `confirmed` high/critical finding
+- **→ report:** containment closure for every `confirmed` high/critical finding: a
+  recorded containment, a `containment_proof` artifact, or a `no_containment_required`
+  log row, which clears the findings it names (a row naming none counts only when
+  exactly one confirmed high/critical finding is in scope). Open findings with no
+  review verdict are named as an advisory, never a block
 - **→ complete:** a registered `report.md` (`ir_evidence`) or closeout
   (`ir_closeout`) artifact; every finding in a terminal workflow status
 
@@ -452,8 +468,8 @@ observed via <evidence_ref>.`
   data live there.
 - `agent/skills/alert-fp-verification/SKILL.md` — the five-check protocol
   (Reachability / Detection-control corroboration / Config gating / Reproduction /
-  Devil's advocate) and the Multi-Perspective Voting Protocol that handles
-  `disputed` verification statuses.
+  Devil's advocate) and the Evidence Adjudication that ends in a `disputed`
+  verification status when no side closes a check.
 - `agent/shared-constraints-blue.md` — cross-cutting blue constraints: tenant
   scope and the missing-tenant-ref halt, read-only-by-default and the
   propose/approve/execute WRITE path, artifact-index chain of custody, host-exec

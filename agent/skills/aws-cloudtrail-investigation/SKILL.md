@@ -73,13 +73,15 @@ All target-facing CLI is wrapped through `vigil assess host-exec`:
 vigil assess host-exec \
   --tool aws \
   --intent "<one-line purpose>" \
-  --technique <T-id> \
+  --technique AUDIT-PULL \
   --phase investigate \
   --scope-host <aws-account-id-or-org-slug> \
   -- aws <verb> ...
 ```
 
-`--scope-host` takes the 12-digit account ID or the org slug from the
+`--technique` is a MITRE ATT&CK id (`T1098.001`) when the call tests one
+technique, otherwise an IR tag such as `AUDIT-PULL`; host-exec refuses any
+other value in a blue engagement. `--scope-host` takes the 12-digit account ID or the org slug from the
 tenant ref (`scope.json:platforms[].account_id` or
 `tenant_ref:org_slug`); never a hostname — AWS scope is the account
 boundary.
@@ -92,10 +94,12 @@ stolen-key rotation goes through the proposal queue.
 
 ## Methodology
 
-The seven steps below run in order on a fresh dispatch. On
-continuation (resume-brief returned prior pulls), skip steps whose
-artifacts are registered and resume at the first unsatisfied
-evidence demand.
+Seven steps, listed in the order they usually run (identity resolution
+decides the credential family every later pull filters on). The goal is a
+principal timeline and blast radius the verifier can test. Done when each
+step's evidence demand is met by a registered artifact or recorded as a
+`coverage_gaps` entry. On a continuation, steps whose artifacts
+resume-brief already shows are met; start at the first unmet one.
 
 ### Step 1 — Identity resolution + decision tree
 
@@ -579,8 +583,9 @@ five-check protocol runs.
   view (the two independent controls disagree on what happened).
 
 A finding L2 cannot disposition without an IdP-side pull is
-`disputed`, never a `verified`/`pending` invention. Voting in
-`alert-fp-verification` resolves escalations; L2 marks and routes.
+`disputed`, never a `verified`/`pending` invention. The verifier's
+evidence adjudication (`alert-fp-verification`) resolves escalations;
+L2 marks and routes.
 
 ## Activity Log Convention
 

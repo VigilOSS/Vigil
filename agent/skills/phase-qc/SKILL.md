@@ -65,10 +65,14 @@ clean stage verdict. Apply the judgment questions below at every phase boundary.
 vigil assess check-phase-readiness --phase recon --by-host  # use collect at that boundary
 ```
 
-Walk the output for any stage flagged `timed_out`, `partial`, or never run (absent from the ledger). For each:
-
-- [ ] **Re-run the stage** if it is still worth running (scope unchanged, tool available, budget permits). A `timed_out` nuclei sweep over 500 hosts is not a verdict — it is a coverage gap. Raise `--timeout` or scope the list down and re-dispatch.
-- [ ] **Accept with reason** only when a supported host objective is intentionally deferred: record `vigil assess agent decision --kind coverage_deferral --payload-json '{"host":"api.example.com","deferred_objectives":["directory_fuzz"],"reason":"..."}' --surfaced-to-user`. Name any remaining pipeline-stage gap in the handoff; an objective deferral does not mark an arbitrary stage complete.
+A stage flagged `timed_out`, `partial` or never run is a coverage gap, not a verdict: a
+`timed_out` nuclei sweep over 500 hosts says nothing about the hosts it never reached. Re-run a
+stage that is still worth running (raise `--timeout` or scope the list down). For one skipped on
+purpose, record the `coverage_deferral` the output prints: `engagement_wide: true` with
+`deferred_stages` for a pipeline stage, or `host` with `deferred_objectives` for one host's
+objective. The audit then reports the stage as deferred. Done when every flagged stage has a clean
+run or a deferral on record. The transition out of collect, consume-test and verify prints the same
+gaps per scope entry as its `scope_stage_gaps` advisory.
 
 In `recon` and `collect`, a stage silently absent from the ledger is a gap the
 five judgment questions cannot see. The stage audit catches that pipeline gap;
@@ -78,9 +82,11 @@ it does not generalize to phases without an expected-stage checklist.
 
 For each in-scope host/surface (from the ledger) and each finding (from the list),
 ask the five judgment questions below and emit a miss row whenever the answer
-reveals a gap. Then hand the miss-list back to the operator. After the operator
-re-dispatches, **re-run phase-qc** to confirm the miss cleared (the loop closes
-only when the boundary is clean or every open miss is a recorded, justified deferral).
+reveals a gap. Then hand the miss-list back to the operator. After the operator acts,
+re-check the rows that were open: the boundary is clean when each miss is fixed, its
+re-dispatch has resolved it, or it is a recorded deferral with a reason. The transition
+edge's `phase_exit_review` advisory says whether the review owes a separate read-only
+dispatch or an inline pass.
 
 Before a report, also read the working notes (`notes/*.md` and the engagement-root notes the team
 wrote) and each lane's handoff summary for a finding nobody recorded. A candidate that exists only

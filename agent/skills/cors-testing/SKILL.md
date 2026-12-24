@@ -7,9 +7,10 @@ vuln_class: cors
 
 # CORS Misconfiguration Testing
 
-> **`vigil assess kali` audit flags:** use `--technique CORS` — `--probe-kind fingerprint`
-> for the header-only baseline/reflection/preflight probes, `--probe-kind exploit` once you
-> host and fire the credential-theft PoC. Route every crafted-`Origin` curl call through
+> **`vigil assess kali` audit flags:** use `--technique CORS` — `--probe-kind baseline` for the
+> unmodified control request, `--probe-kind payload` for the crafted-`Origin` reflection and
+> preflight probes, `--probe-kind exploit` once you host and fire the credential-theft PoC (a
+> `fingerprint` run earns no CORS coverage). Route every crafted-`Origin` curl call through
 > `vigil assess kali exec`.
 
 ## When to Activate

@@ -37,9 +37,10 @@ write whose `verification_effect` is `invalidate`; both need someone other than 
 - Email disclosure mode: `agent/references/disclosure-email-format.md`.
 - Internal-report mode (draft / QC / publish): the full `agent/skills/report-generation/SKILL.md`;
   it owns the backend pull, `report.md` structure, QC, and publish steps.
-- Blue incident report: `agent/shared-constraints-blue.md`, `agent/rules/triage.md`,
+- Blue incident report (the packet's Authority `constraints:` line names
+  `agent/shared-constraints-blue.md` on a blue engagement): that file, `agent/rules/triage.md`,
   `agent/rules/ir-evidence.md`, `agent/skills/report-generation/SKILL.md`, and
-  `agent/skills/report-generation/templates/blue.md`, instead of the red set above. The operator
+  `agent/skills/report-generation/templates/blue.md`, in place of the red set above. The operator
   gates blue readiness with `transition-phase report` / `complete`.
 - `agent/shared-constraints.md` (web) or `agent/shared-constraints-code.md` (code) only if the
   dispatch explicitly assigns fresh source or target investigation. A writing or review assignment

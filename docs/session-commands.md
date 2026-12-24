@@ -178,7 +178,9 @@ exit state, in-flight ownership, evidence status, decisions, and unmasked auth
 state. Its core hydration block names `resume-brief`, `operator-checkpoint show`,
 `agent list`, and `finding list`; web adds report readiness and code adds code coverage.
 It never asks one session to load both cores. The final route sends the resumed operator
-through the engagement's `AGENTS.md` and the selected canonical prompt.
+through the engagement's `AGENTS.md` and the selected canonical prompt, and the summary ends
+with a line pointing the next turn at the injected recovery block, or at
+`agent/rules/resume.md` when none arrived.
 Remediation sessions rehydrate with `vigil remediation -k <key> list` and
 `vigil remediation -k <key> show <case-id>`; their case gates do not use
 offensive phase readiness.
@@ -188,28 +190,56 @@ session wedged.
 
 An engagement can add rules without editing shared configuration by dropping a
 `COMPACT.md` in its directory. Claude appends its current contents to the
-summarizer contract; Codex injects them into the immediate post-compaction
-continuation, so additions and edits do not wait for reinstall. They are
-**additive only** and cannot rescind a standing rule.
+summarizer contract, and the post-compaction hook inlines them into the immediate
+continuation on every client, so additions and edits do not wait for reinstall. They are
+**additive only** and cannot rescind a standing rule. The inlined copy is cut at a whole
+line to keep the recovery context within 5,000 bytes, with a marker giving the bytes
+shown and the file that holds the rest.
 
 Claude's unfiltered `PreCompact` hook supplies the contract as summarizer instructions.
 Codex cannot use `PreCompact` stdout for that purpose, so each engagement's installer
 renders a mode-neutral copy of the canonical hook output into Codex's stable
-`compact_prompt` setting. This remains valid if another session selects a different mode.
+`compact_prompt` setting. It says the mode was selected at launch and leaves that mode's
+hydration to the post-compaction hook, so it remains valid if another session selects a
+different mode.
 Both clients then run `post-compact-resume.sh` through a `SessionStart` hook matching
 `compact`; its context reaches the immediate continuation after both manual
 and automatic compaction, including an automatic compaction in the middle of a turn.
-The hook verifies the session-selected mode through `vigil engagement mode` and directs
-the operator to only that mode's canonical prompt. If mode selection is unavailable,
-it stops target-facing work. The resumed operator re-hydrates authoritative backend
-state without waiting for the human to invoke `/vigil-resume` or `$vigil-resume`.
+The hook checks the session-selected mode with `vigil engagement mode --json`, bounded at
+2.5 seconds, and injects a recovery block: the verified mode and its canonical prompt, the
+engagement directory, which of `ENGAGEMENT.md`, `RESUME.md`, and `COMPACT.md` exist, and the
+current `COMPACT.md` additions. The block directs the operator to re-read that prompt to its
+end in bounded parts and `agent/rules/resume.md`, run `vigil assess resume-brief`, and
+reconcile the summary with live backend state before target-facing work, without waiting
+for the human to invoke `/vigil-resume` or `$vigil-resume`. A remediation session is directed
+to `PROJECT.md` and its case commands instead.
+
+If the session has no selected mode, or `vigil engagement mode` resolves a different one,
+the block stops target-facing work and names the start command for the intended mode. If the
+check itself fails or times out, the block says the mode is unverified and names the command
+that confirms it. A compacted specialist is told to restore only its own assignment and
+never to load an operator core.
 
 Claude sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW`; Codex sets
 `model_auto_compact_token_limit`. Both use an absolute token count, so 510,000 is the
 configured approximation of 51% of a one-million-token context. `/vigil-compact` and
-`$vigil-compact` audit the respective client wiring. kimi, pi, goose, and opencode have
+`$vigil-compact` audit the respective client wiring. Kimi, Pi, and Goose have
 neither compaction integration nor a command surface — paste the bodies of
 `agent/commands/vigil-compact.md` and `agent/commands/vigil-resume.md`.
+
+### Compaction (OpenCode)
+
+OpenCode's Vigil plugins run the same two scripts around native compaction.
+`pre-compact.sh` extends the native summary request with the contract. Once a completed
+summary is visible, `post-compact-resume.sh` runs once for the operator session and its
+recovery block is repeated on later requests for that summary, marked to be applied once.
+In a web/code session, a request made before the pending summary is visible carries a hold
+note: recovery context follows, and target-facing work does not resume from memory meanwhile.
+A recovery run that fails is retried once on a later request; after that, a recovery note
+names the commands to recover by hand. In a web/code session these commands name the
+session's bound helper, and a hook failure never stops the session: only a failed binding or
+identity check, or the recovery block's own mode check, stops dependent work. Specialist and
+child sessions receive no operator recovery.
 
 ### ZCode compaction and explicit recovery
 
@@ -217,6 +247,12 @@ Native manual or automatic compaction and Vigil recovery are separate capabiliti
 Successful compression, an enabled plugin, or a startup receipt does not prove that
 fresh recovery context reached the continuation. Vigil leaves ZCode's native
 compaction settings unchanged.
+
+When a `compact` event does reach the plugin, it adds the task's bound pointers and the
+`post-compact-resume.sh` recovery block to the continuation. The hook fails open: if that
+script fails or does not finish within 3.5 seconds, the context says recovery could not run
+and names the bound helper's `engagement mode`, the canonical prompt, `agent/rules/resume.md`,
+and `resume-brief` instead of stopping the task.
 
 After compaction, pause ongoing work and invoke `/vigil-resume` explicitly when
 fresh recovery has not been verified. The command restores the selected workflow

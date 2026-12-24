@@ -67,11 +67,14 @@ less. Either way the callback proves the primitive, not impact (`agent/rules/hun
 blind SSRF with no internal data and no privileged follow-on belongs on the chain-only list.
 Without OOB, fall back to the error oracle and timing.
 
-**OOB self-resolution.** A hit whose `from=` address is RFC-1918, a container-bridge range or the
-Kali runtime's own IP is the Kali side resolving your host, not the target. Put the callback host
-in the request body or the parameter under test rather than in curl header argv, where Kali-side
-tooling resolves it first, and confirm a public egress source (or a real HTTP interaction from the
-target's egress path) before recording.
+**OOB self-resolution.** A hit from a private, loopback or link-local address is usually the Kali
+side resolving your host, not the target: `vigil oob poll` marks those hits
+`(private/runtime source: likely self-resolution)` (`source_class` in `--json`). The runtime's own
+public egress IP is not marked, because Vigil does not record it, so compare a public source
+against your egress too. Put the callback host in the request body or the parameter under test
+rather than in curl header argv, where Kali-side tooling resolves it first, and confirm a public
+source that is not your egress (or a real HTTP interaction from the target's egress path) before
+recording.
 
 ## Classify the guard first
 
@@ -103,7 +106,7 @@ JavaScript-only URL handling are not SSRF.
 
 1. Pull the role/instance credential document (`--probe-kind exploit`).
 2. Always read user-data/startup-script/customData and the attribute tree too (`--probe-kind
-   fingerprint`): the credential document usually does not name the next hop, the provisioning
+   exploit` as well): the credential document usually does not name the next hop, the provisioning
    payload does (object-store endpoint, bucket, DB DSN). Skipping it is what stalls a chain with
    credentials in hand and nowhere to spend them.
 3. Pivot with the stolen credential forwarded: list first (discovery), then read the named

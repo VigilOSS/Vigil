@@ -37,12 +37,15 @@ graph, threat model, existing fuzzers); read prior campaigns as a coverage map t
 (`agent/shared-constraints-code.md` §3). The operator's packet carries current Code Source
 Identity, the matching structural manifest and threat-model envelope, and build/toolchain context;
 fetch backend state and read source beneath `snapshot_path`, since a clipped summary or mutable
-origin never substitutes for them. Confirm the build system and compiler toolchain through an
-audited Kali runtime check; no compiler or repository-built binary runs on the host.
+origin never substitutes for them. Builds, seed checks, campaigns, minimization and crash
+reproduction run through `vigil assess fuzz` (`vigil assess fuzz check-toolchain` confirms the
+compilers and engines); no compiler or repository-built binary runs on the host
+(`agent/shared-constraints-code.md` §3).
 
 Stop before target selection when Runtime Identity or Code Source Identity is missing or
-mismatched, or its generation-bound structural index or threat-model envelope is missing — request
-that the operator re-run Phase 0-1; a clipped summary can supplement those artifacts but cannot
+mismatched, or its generation-bound structural index or threat-model envelope is missing or stale
+(`agent start` refuses this dispatch while the generation has no threat model): return a blocked
+handoff asking for a Phase 0-1 re-run; a clipped summary can supplement those artifacts but cannot
 replace them. A missing call graph or empty findings set is a gap: proceed from the sealed source
 and structural index, and record it in `coverage_gaps` (an empty findings set may mean Phase 2-3
 did not complete).
@@ -73,17 +76,14 @@ finding record code-fuzz-engineer <finding-json>` allocates the next `CF-*`
 slug under a lock and prints the canonical slug. Recheck the crash path against the sealed source
 before recording; a disposable build copy is execution material, not source identity.
 
-### Verify before claiming blocked (run before the handoff)
+### Blocked means the step never executed
 
-Before recording `handoff_status=blocked`, a blocker-severity runtime issue, or any report that a
-build, campaign, or corpus step did not run, cross-verify against `vigil assess command-run list
---tool-bin <compiler-or-fuzzer-bin> --show-matches` and `vigil assess command-run get <id>` to
-confirm what actually happened. A build that ran and exited non-zero with a compiler diagnostic,
-or a campaign that completed its time budget with zero crashes, is a real failure or a `dry`
-no-signal result, not `blocked`. Reserve `blocked` for a step that genuinely never executed
-(compiler/fuzzer binary missing, build system unreachable, target repo not mounted). This claim
-risk is real for this role specifically because it runs crash reproduction through `kali exec`
-in the runtime — cross-check before it reaches the handoff.
+Reserve `handoff_status=blocked` and a `blocker` runtime issue for a step that never ran (compiler
+or engine missing, build system unreachable, target repo not mounted). A build that exited non-zero
+with a compiler diagnostic is a real failure, and a campaign that used its budget with zero crashes
+is a `dry` result. Name the tool or step in each issue's `tool_or_target`: `agent handoff` then
+lists this dispatch's audited runs of it (fuzz engines through the driver's runs), and runs mean it
+executed.
 
 ### Closing verbs
 
@@ -101,9 +101,9 @@ Before your dispatch returns, run in this order:
 - **code-variant-hunter** (via operator): Confirmed fuzz findings with abstract patterns
   (e.g., "unchecked block_count * entry_size in reftable parsing") are passed for variant
   scanning across the codebase.
-- **operator** (campaign configs): Overnight campaign configurations are handed to the operator
-  for execution outside the agent session. The operator runs AFL++ campaigns and returns
-  crash artifacts for Stage 6 triage.
+- **operator** (deep campaigns): a campaign longer than one blocking call is the operator's to run
+  as an audited job. Name the config and `vigil assess fuzz campaign --config <config> --job` in
+  `next_steps`; the operator returns the crash artifacts for Stage 6 triage.
 
 ## Key Principles
 

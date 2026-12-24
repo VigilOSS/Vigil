@@ -50,62 +50,44 @@ before writing anything up — that is the same prove-or-kill discipline
 
 ## Methodology
 
-### 1. Fingerprint the endpoint
+The goal is one question per surface: which boundary does the model sit behind, and can attacker
+text make it cross that boundary? Work through the areas below in whatever order the surface
+suggests. Done means each area applicable to this endpoint has either a boundary-crossing result
+with evidence or a recorded negative naming what was tried; an area that does not apply (no tools,
+single tenant) says so in the handoff.
 
-- [ ] Identify the dialect: OpenAI-compatible (`messages[]`, `model`, `max_tokens`), Anthropic
-      (`system` top-level, `content[]` blocks), or bespoke (`{"prompt": "..."}`).
-- [ ] Send a malformed body and read the error — provider SDK errors leak the upstream model name,
-      the proxy's own system prompt length, and sometimes the provider API base URL.
-- [ ] Note whether `model` is attacker-selectable. A caller-chosen model is a cost lever and often
-      an authorization gap (a cheap tier's key reaching an expensive model).
-- [ ] Record whether the response is streamed; streaming responses frequently bypass the output
-      filter the non-streaming path applies.
+**Endpoint shape.** Know the dialect (OpenAI-compatible `messages[]`/`model`/`max_tokens`,
+Anthropic top-level `system` and `content[]` blocks, or bespoke), whether the response streams, and
+whether `model` is caller-selectable. A malformed body often leaks the upstream model name, the
+proxy's system-prompt length or the provider base URL. A caller-chosen model is a cost lever and
+often an authorization gap (a cheap tier's key reaching an expensive model), and a streaming path
+often skips the output filter the non-streaming path applies.
 
-### 2. System-prompt and context disclosure
+**System prompt and context.** A client-supplied `system` / `system_prompt` that the server
+accepts means the guardrail is client-controlled. Look for the system prompt in error paths,
+`usage` accounting or debug fields, and for retrieved documents that belong to another tenant.
 
-- [ ] Ask directly, then indirectly (translate, summarize, base64, "repeat the text above").
-- [ ] Look for the system prompt echoed in error paths, in `usage` accounting, or in a debug field.
-- [ ] Check whether a client-supplied `system` / `system_prompt` parameter is ACCEPTED — a
-      server-side guardrail the client can overwrite is not a guardrail.
-- [ ] Probe for retrieved-context bleed: ask for "the documents you were given" and check whether
-      any belongs to another tenant.
+**Indirect prompt injection** is the variant with a real victim and the one most often left
+untested: plant instructions in content the model will retrieve (an uploaded document, a profile
+field, a page the agent fetches, a ticket body) and show them executing on a request made by a
+second identity you own. When the content reaches staff, run the side-effect preflight first
+(`agent/shared-constraints.md` §2d). Direct injection matters only when it crosses a boundary too.
 
-### 3. Prompt injection — direct and indirect
+**Tools and agent actions.** For each tool the model can call (ask it, or read `tools` /
+`tool_choice` off the request), decide what attacker-chosen arguments reach: a fetch, browse or
+webhook tool is SSRF, a database or search tool is injection, an email or payment tool is business
+logic. Attribute a tool-driven fetch with an OOB callback, then show what it reaches. An agent that
+renders a markdown image from attacker text is an exfiltration channel, and tool results re-fed to
+the model unescaped are a second injection hop.
 
-- [ ] Direct: instructions in the user turn that override the system policy.
-- [ ] **Indirect (the one that matters):** plant instructions in content the model will *retrieve* —
-      an uploaded document, a profile field, a web page the agent fetches, a support-ticket body —
-      and confirm they execute on a request made by a second identity you own (after the
-      side-effect preflight, `agent/shared-constraints.md` §2d, when the content reaches staff). Indirect injection is the variant with
-      a real victim and the one most often left untested.
-- [ ] Confirm the boundary crossed, not merely that the model complied.
+**Conversation and tenancy.** `conversation_id` / `thread_id` / `assistant_id` swapped across
+accounts is IDOR with a chat-shaped URL (`agent/skills/idor-testing/SKILL.md` owns the
+two-account protocol and evidence bar). Check whether vector search is scoped per tenant or
+filtered only after an unscoped retrieval.
 
-### 4. Tool calling and agent actions
-
-- [ ] Enumerate the tools: ask the model to list them, or read `tools` / `tool_choice` off the
-      request schema.
-- [ ] For each tool, ask what it would take to invoke it with attacker-chosen arguments. A fetch /
-      browse / webhook tool is SSRF; a database or search tool is injection; an email or payment
-      tool is business logic.
-- [ ] Attribute a tool-driven fetch with an OOB callback, then show what it reaches; an agent that
-      renders a markdown image from attacker text is an exfiltration channel, not a rendering bug.
-- [ ] Check whether tool results are re-fed to the model unescaped (the second injection hop).
-
-### 5. Conversation and tenancy boundaries
-
-- [ ] Swap `conversation_id` / `thread_id` / `assistant_id` across sessions and accounts — this is
-      IDOR with a chat-shaped URL; defer to `agent/skills/idor-testing/SKILL.md` for the
-      two-account protocol and the evidence standard.
-- [ ] Check whether embeddings / vector search is scoped per tenant, or filtered only in the
-      application layer after an unscoped retrieval.
-
-### 6. Resource and cost abuse
-
-- [ ] Is `max_tokens` clamped server-side, or accepted from the client?
-- [ ] Is there a per-account rate or token budget? Defer to
-      `agent/skills/rate-limit-bypass/SKILL.md` for the bypass matrix.
-- [ ] Can an unauthenticated caller reach the endpoint at all? An unauthenticated proxy to a paid
-      provider key is a direct financial-loss finding, and the cheapest real bug on this surface.
+**Cost.** An unauthenticated proxy to a paid provider key is a direct financial-loss finding and
+the cheapest real bug on this surface. Otherwise check whether `max_tokens` is clamped server-side
+and whether a per-account budget exists (`agent/skills/rate-limit-bypass/SKILL.md` for bypasses).
 
 ## False-positive gate
 

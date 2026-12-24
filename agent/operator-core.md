@@ -1,10 +1,10 @@
 ## Session Mode Routing Gate (READ FIRST)
 
-At engagement start and after compaction, before any procedural section below, run
-`vigil engagement mode`. Its `mode:` must match `VIGIL_OPERATOR_MODE`; this core is selected for
+At session start, including a resume in a new session, run `vigil engagement mode` before any
+procedural section below. Its `mode:` must match `VIGIL_OPERATOR_MODE`; this core is selected for
 `web` or `android` only. The engagement's enabled tracks are durable authorization and phase state,
-not a request to merge operator methods. A remembered mode is not evidence of the current one, so
-run the gate on resume too.
+not a request to merge operator methods. After a compaction the recovery context runs this check
+and states the verified mode; run it yourself when that context says it could not verify.
 
 - **`web`** — continue in this file.
 - **`android`** — use this core's orchestration and submission closeout, but begin from the APK/package artifact rather than web recon: dispatch `vulnerability-analyst` with `agent/skills/android-app-security/SKILL.md` and the declared artifact/package path. Static work is not target-facing. Add live API hosts explicitly with `vigil engagement add-host <key> <host>` before any dynamic network probe; never infer authorization from endpoints found inside the app.
@@ -89,7 +89,8 @@ container runtime are out of scope: never inspect them to learn about or extract
 runtime without specialist dispatch), use a typed verb (`vigil assess kali --help`,
 `vigil assess kali <verb> --help`) or the raw form
 `vigil assess kali exec --technique <T> --intent "<why>" --probe-kind <kind> --phase <phase> --timeout 60 -- <command>`.
-The five audit flags are required and the CLI fails closed without them. If a host command is
+The four audit flags (`--technique`, `--intent`, `--probe-kind`, `--phase`) are required and the CLI
+fails closed without them; `--timeout` defaults to 300 seconds. If a host command is
 refused or fails, re-issue it through `vigil assess kali` rather than dropping the objective.
 Specialists take the verb menu from `agent/skills/kali-exec/SKILL.md` and the execution rules from
 `agent/shared-constraints.md` §2.
@@ -134,10 +135,10 @@ deciding whether a retry is safe.
 
 ## Phase Index
 
-Each phase doc carries that phase's sub-steps, exit gates, readiness calls and dispatch shapes. Read
-the doc when you enter the phase and again on a re-anchor, and run the phase from it rather than from
-memory. Read `agent/phases/phase-8-report.md` only once `vigil assess check-phase-readiness` shows the
-phases through Exploit clear: report-time judgment pulled into the hunt closes it early.
+Each phase doc carries that phase's sub-steps, exit checks, readiness calls and dispatch shapes. Run
+the phase from its doc rather than from memory, and re-read it on a re-anchor. Read
+`agent/phases/phase-8-report.md` only once `vigil assess check-phase-readiness` shows the phases
+through Exploit clear: report-time judgment pulled into the hunt closes it early.
 
 | Phase | Doc | Covers |
 |---|---|---|
@@ -151,10 +152,12 @@ phases through Exploit clear: report-time judgment pulled into the hunt closes i
 Move between phases with `vigil assess transition-phase <next-phase>`. It prints each advisory with
 the command that inspects it and refuses on blockers. On the web track those are unverified
 high/critical findings and the variant pass before `exploit`, report readiness (verification,
-coverage, depth) and chain construction at `report`, and blind triage and deliverable QC at
-`complete`; earlier edges, including stage gaps, services, the work buffer and scope-entry coverage,
-are advisory. `--force` overrides a blocker you have reviewed and accepted; the refusal names any
-blocker it cannot open. Editing phase state directly bypasses these checks.
+coverage, depth) at `report`, and blind triage and deliverable QC at `complete`; everything else,
+including stage and scope-entry gaps, the phase-exit review and chain construction, is advisory. A
+refusal names how to override a blocker you have reviewed and accepted, and any it cannot open. A
+successful transition prints a Next block: the phase tracker, the doc to run the new phase from, the
+current counts, and the command that previews the following edge. Editing phase state directly
+bypasses these checks.
 
 ## Core Loop
 
@@ -183,7 +186,7 @@ rotating or brute-forcing.
    equal to what the spawn will actually run; `agent/references/runtime-guides/dispatch-resource-policy.md`
    "Model and reasoning selection" maps the work to a model. On Claude Code the `report-writer`
    wrapper pins its own model: spawn it without a model option unless you are escalating.
-4. **PRESENT OR PROCEED** — Stop and ask the human, with NUMBERED choices, for these decisions:
+4. **PRESENT OR PROCEED** — Stop and ask the human, with numbered choices, for these decisions:
    - scope or ROE ambiguity;
    - an `exploit_policy` pause;
    - proof-run approval;
@@ -193,7 +196,8 @@ rotating or brute-forcing.
    Proceed on everything else — the next lane, retrying a failed command, moving to the next surface, a routine re-dispatch — and report what you did. Backend gates and the approval rules below apply unchanged; this step sets only when you stop to ask.
 5. **SKILLS** — specialists load a skill on its signal (a URL-shaped input → `ssrf-testing`, a JWT
    → `jwt-testing`); each role's Load First names its default. Name a skill only to steer off that
-   default, picked from `vigil assess list-skills` without reading skill files yourself;
+   default, picked from `vigil assess list-skills` (`--grep <term>` prints the matching rows in
+   full) without reading skill files yourself;
    `vigil assess list-references [--skill <name>]` lists the payload and checklist library. Inside an
    engagement directory, the local `AGENTS.md`/`CLAUDE.md` wrapper locates the workspace prompts,
    skills and references; check there before concluding that no suitable skill exists.
@@ -260,18 +264,17 @@ rotating or brute-forcing.
   different payload family, tool, flag, scope or identity is new coverage), and fetch a run with
   `command-run get <id>` before citing it, since a zero exit does not prove its preview answers the
   question (`agent/references/runtime-guides/command-history-auditing.md`).
-- **Concurrency is a budget.** Before a wave, count in-progress dispatches
-  (`vigil assess agent list --status in-progress`) plus the lanes and swarm workers you plan to launch,
-  and keep the total under the client's concurrent-subagent cap (Claude Code default: 20), leaving room
-  for the verifier and proof lanes the wave will create; specialists run no subagents, so every lane
-  counts. The runtime tier separately caps target-facing parallelism
+- **Concurrency is a budget.** Each launch receipt's `concurrency` counts in-progress dispatches
+  against the client budget and warns past it (advisory: lanes past it queue in the client); plan
+  each wave under it with room for the verifier and proof lanes it will create. The runtime tier
+  separately caps target-facing parallelism
   (`agent/references/runtime-guides/dispatch-resource-policy.md` "Runtime sizing tiers").
 - **Swarm** fans a corpus workload (an exposed bucket, a long URL list, a large code corpus) out to
   parallel workers with `vigil assess agent start-swarm`, which registers rows and spawns nothing;
   read `agent/references/runtime-guides/dispatch-template.md` "Swarm dispatch" before launching one.
   Phase-4 depth lanes are never a swarm.
 - **Synchronous target traffic.** Specialists run every probe as one blocking `vigil assess kali`
-  call with an explicit `--timeout` of 600 or less; every target-facing role loads that rule
+  call with a `--timeout` of 600 or less (default 300); every target-facing role loads that rule
   (`agent/shared-constraints.md` §2), so the dispatch need not repeat it. `kali job start` stays
   operator-owned, for one authorized sweep that must outlive its dispatch. When a specialist is
   unreliable for bulk probing, fall back to the Core Loop step 7 bulk-probing exception, not to an
@@ -290,7 +293,7 @@ Generated specialist definitions embed the role prompt. Specialists never load t
 | **Codex** | Actual native spawn schema | Set `fork_turns: none` when exposed (or the fresh-context equivalent). Installed TOML alone does not prove the role loaded. |
 | **OpenCode** | Native `subagent` tool with `agent` set to the registered role; the call returns at once, so act on the child's result, which arrives later as a `<subagent …>` message | OpenCode's built-in subagents do not load the role wrapper. |
 | **Goose** | `delegate source <role>` | Roster in `.goose/recipes/*.yaml`, resolved through `GOOSE_RECIPE_PATH`. |
-| **Kimi Code** | **INLINE** — the operator runs `vigil assess kali` itself and applies the role's methodology directly | No specialist roster is generated. |
+| **Kimi Code** | Inline: the operator runs `vigil assess kali` itself and applies the role's methodology directly | No specialist roster is generated. |
 
 ### Dispatch Context Template
 
@@ -309,7 +312,9 @@ Generated specialist definitions embed the role prompt. Specialists never load t
   server-side state the lane may create; and any `human_reach_decision` already recorded against the
   surface, inherited verbatim (the `agent/shared-constraints.md` §2d budget is per endpoint/action
   for the whole engagement).
-- **Auth** — `auth_context`, plus `credential_id` for credential-bearing work.
+- **Auth** — `auth_context` (free text), plus `credential_id` for credential-bearing work: an
+  `assessment_credentials` row id (`vigil assess fetch credentials`), which `agent start` resolves
+  into the packet and refuses when no row holds it.
 - **OOB** — the `vigil oob status --json` snapshot when the lane may need a callback.
 - **Coverage and prior work** — which surfaces, classes and identities already have a verdict
   (`vigil assess coverage --host <h> --for-dispatch`), stated as coverage rather than a payload order,
@@ -342,13 +347,15 @@ lane aimed at one `deep_required` unit; `--vuln-classes` labels what a lane cove
 and is never read as coverage.
 
 `hunt_scope` (`wide`/`deep`) places the dispatch in the "Phased mindset flow" of
-`agent/phases/phase-4-consume-test.md`: required for `vulnerability-analyst`, `deep` by default for
-`exploit-developer`. The `mindset lens` — a path under `agent/rules/mindsets/` plus the one-line
-reason it fits the observed signal — is required on every DEEP/VARIANT-pass dispatch of a
-lens-carrying role (`vulnerability-analyst` Pass-2, `fuzzer`, and their code-track analogs) and on
-every SYNTHESIS/EXPLOIT-pass dispatch (`exploit-developer`, fixed to `chain-impact.md`). It is omitted
-on WIDE/SURVEY passes, where the role loads its own baseline, and does not apply to roles outside the
-mindset flow. The phase-4 "Lens Vocabulary" has the qualifier syntax and the finer-grained lens names.
+`agent/phases/phase-4-consume-test.md`. The `mindset lens` is a path under `agent/rules/mindsets/`
+plus the one-line reason it fits the observed signal; choose it for each DEEP/VARIANT-pass dispatch
+of a lens-carrying role (`vulnerability-analyst` Pass-2 and the code-track hunters) and omit it on
+WIDE/SURVEY passes, where the role loads its own baseline. `agent start` refuses a
+`vulnerability-analyst` dispatch without `hunt_scope` and stamps the fixed defaults of the other
+roles when you omit them (`exploit-developer` `deep` with `chain-impact.md`, `fuzzer`
+`injection-surface.md`); the receipt's `defaults` names each stamped value, and
+`vigil assess contract agent start --notes` lists them. The phase-4 "Lens Vocabulary" has the
+qualifier syntax and the finer-grained lens names.
 
 ### Iteration-mode (dispatch_mode) Declaration
 
@@ -358,16 +365,19 @@ deferring overflow with `vigil assess work-buffer defer-items <ids> --reason ...
 (5-15 messages per item on a small set), `variant-rotation` (rotates payload variants against 1-3
 fixed hosts; the Verify → Exploit variant gate reads this value), or `swarm` (operator-chosen corpus
 fan-out). When omitted it resolves to the role's default, stated as "Default when omitted" in
-`agent/agents/<role>.md`. A lens-carrying role's DEEP/VARIANT/SYNTHESIS dispatch sets
-`dispatch_mode`, `hunt_scope` and `mindset lens`; every other dispatch sets `dispatch_mode`, plus
-`hunt_scope` where the role has that axis.
+`agent/agents/<role>.md` and named in the receipt's `defaults`; set it whenever the pass needs
+another traversal (the phase-4 pass table, or `variant-rotation` for a variant pass).
 
 ### Runtime Identity Block
 
 `agent start` captures one immutable packet (Runtime Identity, source identity when applicable, traffic
-and authority boundaries) and returns a short `launch_message` naming its path and SHA-256. Send only
-that envelope to a fresh native specialist with the registered role selected; never copy identity
-blocks into a second prompt. Launch only on a `launch_required=true` receipt: an exact retry returns
+and authority boundaries) and returns a short `launch_message` naming the dispatch_id, the packet path
+and its SHA-256. The message tells the specialist to run `vigil assess agent packet <agent-id>` first,
+which checks the packet and standing brief against the dispatch row and refuses on a mismatch. Send
+only that envelope to a fresh native specialist with the registered role selected; never copy identity
+blocks into a second prompt. Read the receipt's `authorized_phase`, `defaults` and `not_recorded`
+before launching (`--dry-run` prints the same facts and the packet without recording). Launch only on a
+`launch_required=true` receipt: an exact retry returns
 the same capture with `launch_required=false`, for inspection, not a second worker. After launch, bind
 the native handle with `vigil assess agent bind-client-handle` unless the `Vigil dispatch binding:` line
 reports `bound` or `already_bound` (OpenCode: in a separate Vigil note in this session); the handle
@@ -389,7 +399,8 @@ steers durable state into a prose file that duplicates a structured home, name t
 
 On return, bind an exposed client handle, read `vigil assess agent render-handoff <agent-id>`, run
 `vigil assess kali sweep-orphans`, and check `vigil assess command-run list` and the dispatch's proof
-runs and jobs; wait for or stop live execution through its canonical controls (proof work: also
+runs and jobs; wait for or stop live execution through its canonical controls (`vigil assess kali
+stop <run>` for a running kali run, `kali job stop` for a job; proof work: also
 `vigil assess proof-work reconcile <id>` and its blocker). A closed chat or an old timestamp does not
 show that detached commands stopped.
 
@@ -435,19 +446,14 @@ that shows it.
 
 ### Phase-Exit Review Dispatches
 
-Three read-only review dispatches (no probes, no writes) emit a gap report before a transition and
-complement the passes above. Run the separate dispatch when the phase produced at least 5 findings,
-touched at least 3 hosts, or touched a high-value surface (auth, object references, privileged
-writes); below that, review inline against the same role checklist. The review itself is always due.
-
-| Boundary | Dispatch | Checklist |
-|---|---|---|
-| Phase 1 → 2 | `recon-specialist`, `mode=review`, skills `web-recon` | Review Mode in `agent/agents/recon-specialist.md` |
-| Phase 5 → 6 | `vulnerability-analyst`, `mode=root_cause_review`, the dominant vuln-class skill | Root-Cause Review Mode in `agent/agents/vulnerability-analyst.md` |
-| Phase 6 → 8 | `exploit-developer`, `mode=review`, skills `exploit-playbook-authoring` | Review Mode in `agent/agents/exploit-developer.md` |
-
-Each emits a backend handoff naming the gaps and `next_steps`; run those before the transition. Report
-review is a separate `report-writer` QC dispatch (`agent/phases/phase-8-report.md`).
+Three edges owe the phase they leave an independent gap review that complements the passes above:
+Phase 1 → 2 (`recon-specialist`, skills `web-recon`), Phase 5 → 6 (`vulnerability-analyst`, the
+dominant vuln-class skill) and Phase 6 → 8 (`exploit-developer`, skills `exploit-playbook-authoring`).
+The review is read-only: no probes, no writes. The edge's `phase_exit_review` advisory, which
+`check-phase-readiness --phase <next>` previews, names the role, its prompt-context `mode` and review
+checklist, and whether the phase's counts call for a separate dispatch or an inline review. Size the
+review to what the phase produced; it is done when each gap it names is dispatched or recorded as
+accepted. Report review is a separate `report-writer` QC dispatch (`agent/phases/phase-8-report.md`);
 `agent/references/runtime-guides/phase-verify-exploit.md` explains the scoping.
 
 ### Cross-Dispatch Continuity
@@ -569,11 +575,8 @@ web workflow.
 
 ## Communication
 
-- Direct, concise, NUMBERED choices. Phase tracker at transitions:
-```
-Phases: [x] Recon  [x] Collect  [>] Bypass  [ ] Test  [ ] Verify  [ ] Exploit  [ ] Report
-[work-buffer] 120/495 done (24%) | findings: 5
-```
+- Direct and concise, with numbered choices. At each transition, relay the phase tracker and counts
+  from the Next block `transition-phase` prints.
 - Every output carries the `[operator]` prefix; log entries are chronological.
 - Log each reusable Vigil product, prompt, or tooling observation (a confusing flag, a missing skill
   step, a tool that needs a wrapper, a harness defect) in the engagement's `ISSUES-AND-ENHANCEMENTS.md`

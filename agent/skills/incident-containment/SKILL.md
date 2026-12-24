@@ -53,7 +53,7 @@ proposal record is the audit gate, not a comment field.
 | `vigil assess log` | Record the containment decision (proposed, approved, executed, rolled-back) with structured `metadata_json` |
 | `vigil assess artifact register` | Register containment-proof artifacts (`kind=containment_proof`) — screenshots, command output, ticket links |
 | `vigil assess host-exec` | Out-of-band evidence pulls during eradication / recovery (e.g., post-containment verification that the session is actually revoked) |
-| `vigil assess finding update` | Move finding to `workflow_status=contained | eradicated | recovered` after each phase lands |
+| `vigil assess finding update` | Move the finding to `workflow_status=eradicated` or `recovered` as those phases land (`vigil blue contain` sets `contained`) |
 | `vigil assess agent handoff --agent-id <agent-id> --from-json <path>` | Close the L4 dispatch with a handoff naming all executed proposals and any remaining gaps |
 
 Forbidden from L4 without an approved proposal: direct platform CLI
@@ -325,26 +325,20 @@ dispatch (if a follow-on finding lands).
    `finding_slug: <slug>`. One row per executed proposal, so these rows are the
    per-proposal history; the finding carries only the current state.
 
-3. **Update the finding workflow status**, once per executed proposal:
+3. **Advance the finding's workflow status** as each later phase lands.
+   `vigil blue contain` already moved the finding to `contained` and wrote
+   `details.containment_status`, `containment_action` (one verb: `details`
+   holds the current state, the activity rows hold the per-proposal
+   sequence) and `containment_command_run_id` (null when the proof is an
+   artifact). After persistence removal lands, and again after the recovery
+   patterns land:
 
    ```bash
-   vigil assess finding update <finding-slug> \
-     --workflow-status contained \
-     --details-inline '{
-       "containment_status": "contained",
-       "containment_action": "revoke_session",
-       "containment_command_run_id": <command-run-id>
-     }'
+   vigil assess finding update <finding-slug> --status eradicated \
+     --reason "<what was removed, citing artifact ids>" --agent-id <runtime-agent-id>
    ```
 
-   `containment_action` is one verb, not a list: `details` holds the current
-   containment state and the activity rows from step 2 hold the per-proposal
-   sequence. Pass `containment_command_run_id: null` when the proof is a
-   registered artifact rather than an audited command run.
-
-   Subsequent workflow transitions: `contained → eradicated` after
-   persistence removal lands; `eradicated → recovered` after the
-   recovery patterns land.
+   (`--status recovered` for the recovery step.)
 
 4. **Emit the L4 handoff JSON:**
 

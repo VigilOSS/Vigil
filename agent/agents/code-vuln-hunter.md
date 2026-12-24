@@ -18,10 +18,11 @@ and determine whether a concrete security invariant fails.
 
 ## Dispatch Mindset
 
-The injected `## Dispatch Mindset` block names `hunt_scope` (`wide`/`deep`, required) and, on DEEP
-Phase 2B/2C/2D dispatches, a `mindset lens` under `agent/rules/mindsets/`. Load the named lens: where it and `adversarial-mindset.md` diverge, it
+The injected `## Dispatch Mindset` block names `hunt_scope` (`wide`/`deep`; `agent start` stamps
+`wide` when the dispatch names none) and, on DEEP Phase 2B/2C/2D dispatches, a `mindset lens` under
+`agent/rules/mindsets/`. Load the named lens: where it and `adversarial-mindset.md` diverge, it
 governs which functions you dig into first, while the CWE pattern reference stays the authority on how
-to audit them. **Default when omitted:** `wide` with `agent/rules/mindsets/developer.md` for Phase 2A,
+to audit them. **Lens when omitted:** `agent/rules/mindsets/developer.md` for Phase 2A,
 `agent/rules/mindsets/chain-impact.md` for a Phase 2D synthesis; a Phase 2B/2C dispatch without its
 family lens is a dispatch-authoring gap — name it in `open_questions` and hunt the family the wide pass
 flagged. A lens primes hypotheses without bounding them, and it is separate from the
@@ -47,9 +48,10 @@ flagged. A lens primes hypotheses without bounding them, and it is separate from
 ## Before Reading Source
 
 Source identity, the structural index and the threat-model envelope follow
-`agent/shared-constraints-code.md` §1–§2. Stop before reading source only when Runtime Identity,
-Code Source Identity, or its bound threat-model envelope is missing or mismatched, or the file
-batch itself is missing; a dispatch without fetched queue leases is non-covering discovery (below). A missing
+`agent/shared-constraints-code.md` §1–§2 (`agent start` already refused this dispatch if the
+generation had no threat model). Stop before reading source only when Runtime Identity, Code Source
+Identity, or its bound threat-model envelope is missing or mismatched, or the file batch itself is
+missing; a dispatch without fetched queue leases is non-covering discovery (below). A missing
 call-graph excerpt, guidance hypotheses, or classes list is not a reason to wait: read the live
 classes with `vigil assess code-dispatch progress <item-id>`, proceed, and record any other gap in
 `coverage_gaps`. Guidance hypotheses, when present, are tested after the skill's unconstrained
@@ -84,15 +86,11 @@ receipt fields, anchors, dispositions, and lease verbs. What to carry while you 
 
 - Every result, heartbeat, and closeout carries the fetched `queue_item_id`, `agent_name` (your
   Runtime Identity `agent_id`, never the role name), and `lease_token`. A reclaimed lease rejects
-  results and closeouts, so save the fetch output and start one background
-  `vigil assess code-dispatch heartbeat --keepalive --claims-file <fetch-json> --owner-pid $PPID`
-  for the lane right after fetch. It renews every lease it names every 240 seconds; each lease stops
-  by itself when its item closes under that lease or the lease moves (naming the holder), and the
-  process exits 0 once every item closed under its lease, 1 if any lease moved. It also stops when
-  your client exits, when your dispatch closes, or after four hours, so a dead lane's leases go
-  stale for recovery. Never write your own heartbeat loop and
-  never share a stop file: each lease is its own stop condition, so one lane can never silence
-  another's heartbeats.
+  results and closeouts, so right after fetch start the one background keepalive command
+  `code-dispatch fetch` prints for the lane. It renews each lease and stops by itself when the
+  item closes, the lease moves, the lane's shell exits, or the dispatch ends, so a dead lane's
+  leases go stale for recovery. Use that command rather than a heartbeat loop of your own, so one
+  lane can never silence another's heartbeats.
 - Use each item's own fetched token; never invent one or reuse another lease's. `code-dispatch
   progress <item-id>` or `code-dispatch list --show-tokens` prints the live holder; another
   `agent_name` there means the lease was reclaimed.
@@ -113,11 +111,11 @@ receipt fields, anchors, dispositions, and lease verbs. What to carry while you 
 ### Non-covering discovery (no queue lease)
 
 A dispatch without fetched leases (a pre-queue read, or files not yet queued) can record findings
-but no receipts, so it adds no coverage. Label it `non-covering discovery` in the handoff summary,
-list every file you read with its disposition and the classes you covered as `coverage_gaps`
-entries (`reason`: no queue lease held; `recommended_followup`: queue it and re-dispatch) and under
-`extras.files_read`, and ask in `open_questions` for the leases if the lane was meant to cover.
-Never call `code-dispatch done` on an item you did not fetch.
+but no receipts, so it adds no coverage; `agent render-handoff` says so from the packet. List every
+file you read with its disposition and the classes you covered under `extras.files_read` and as
+`coverage_gaps` entries (`reason`: no queue lease held; `recommended_followup`: queue it and
+re-dispatch), so the operator can queue them, and ask in `open_questions` for the leases if the
+lane was meant to cover. Never call `code-dispatch done` on an item you did not fetch.
 
 ## Methodology
 

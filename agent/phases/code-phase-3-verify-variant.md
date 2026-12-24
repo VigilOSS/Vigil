@@ -18,10 +18,9 @@ runs; Agent B repeats the registered parent set in every receipt because rebuild
 live state would detach the scan from its dispatch.
 
 Entry readiness (`code-coverage --require-transition-ready verify-variant`) passed at the Phase 2
-exit. If it fails on a resumed session, return each blocker to its owner: `needs-context` items,
-unaccounted files, and pending triggers to Phase 2; missing or stale source, index, or threat model
-to Phase 0/1. An identity blocker cannot be replaced by a prose summary, and an item left
-unresolved at this entry never reaches the report. Review quality stays advisory: route meaningful
+exit. If it fails on a resumed session, each blocker names its items and the verb that clears it:
+queue and trigger work goes back to Phase 2, source, index or threat-model identity to Phase 0/1. A
+prose summary never replaces an identity blocker. Review quality stays advisory: route meaningful
 `code-coverage --cwe-matrix` warnings through the Phase 2B loop.
 
 #### Agent A: Verification
@@ -51,30 +50,26 @@ the Phase 2 hunter dispatch context (CWE pattern references, threat model) befor
 
 #### Agent B: Variant Scanning (conditional)
 
-Before verification starts, read and freeze the parent set's slugs:
-`vigil assess fetch "code/readiness?target_phase=fuzz"` prints it as `variant_parent_finding_slugs`
-on the repository's `variant_checks_incomplete` blocker, and the report blocker
-`finding_variant_receipts_incomplete` carries the same field. Its `slugs` list only the
-report-durable subset that creates the debt; never freeze that as the dispatch scope. Unreviewed and
-disputed roots are included. Children are visible in each finding's `finding get` `links` and a
-parent's `inbound_links`; a row with `retired_at` set is history, not a live child. A rejected
-`agent start` names the expected set.
+Register Agent B before verification starts, with `--finding-slugs frozen`: `agent start` reads the
+backend's current parent set (`vigil assess fetch "code/variant-parents?repo_id=<repo-id>"`, which
+includes unreviewed and disputed roots), freezes it sorted and echoes it. Children are visible in each
+finding's `finding get` `links` and a parent's `inbound_links`; a row with `retired_at` set is
+history, not a live child.
 
-If no current root exists, variant review is not applicable: dispatch no `code-variant-hunter`,
-create no empty-scope dispatch, and fabricate no per-file receipts. Continue the verifier path and
-the Phase 4 applicability decision; complete/fuzz readiness derives the non-applicability from the
-absence of current parents.
+If no current root exists, `agent start` refuses the frozen registration and variant review is not
+applicable: dispatch no `code-variant-hunter`, create no empty-scope dispatch, and fabricate no
+per-file receipts. Continue the verifier path and the Phase 4 applicability decision; complete/fuzz
+readiness derives the non-applicability from the absence of current parents.
 
 Variant relationships use the `links` array in `code-variant-analysis` Step 4: a same-class
 independent finding uses `related` and stays a root, and naming a parent only in
 `details.variant_of` does not establish child ancestry. A root added or promoted after the freeze
 needs covering work for the new scope: inspect `vigil assess fetch --paginate
-"code/variant-checks?include_stale=true"` currency diagnostics and the blocker's
-`variant_parent_finding_slugs`, and preserve the frozen dispatch and its old receipts.
+"code/variant-checks?include_stale=true"` currency diagnostics against the current parent set, and
+preserve the frozen dispatch and its old receipts.
 
-When the frozen set is non-empty, dispatch under the role's **Phase 3 receipt-bearing mode**,
-registering the frozen slugs with `--finding-slugs`, each slug once (the CLI sorts; the packet's
-Variant Receipt Authority block comes from that registration; `agent/operator-core-code.md`
+When the set is non-empty, the dispatch runs under the role's **Phase 3 receipt-bearing mode**; the
+packet's Variant Receipt Authority block comes from that registration (`agent/operator-core-code.md`
 "Dispatch"):
 
 ```bash
@@ -82,7 +77,7 @@ vigil assess agent start --agent-id <agent-id> --role code-variant-hunter \
   --code-repo-id <repo-id> \
   --task "Scan assigned files for variants of the frozen Phase 2 parent set" \
   --dispatch-mode hypothesis-driven --skills code-variant-analysis \
-  --finding-slugs CH-001,CH-004 --no-target-traffic \
+  --finding-slugs frozen --no-target-traffic \
   --prompt-context-json dispatch-context.json
 ```
 
@@ -182,9 +177,9 @@ Fuzz entry also requires every current Phase 2 root to leave unreviewed/disputed
 it stays outside report-durable completion until runtime proof resolves it.
 
 Next read only `agent/phases/code-phase-4-fuzz.md` **Pre-entry applicability decision** and record
-its current-generation `required` or `not_required` decision before asking whether Phase 4 entry is
-ready. Readiness validates that receipt, so checking readiness first deadlocks the transition. A
-codebase with no eligible target still records `not_required`; an absent decision is not a skip.
+its current-generation `required` or `not_required` decision; fuzz readiness refuses until it exists
+and names the verb. A codebase with no eligible target still records `not_required`; an absent
+decision is not a skip.
 
 Exit: all findings verified; the variant scan complete, or not applicable because the parent set is
 empty. A `required` decision enters Phase 4 to run campaigns. A `not_required` receipt enters the

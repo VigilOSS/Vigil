@@ -17,7 +17,8 @@ Import contracts from their owner; pin standalone mirrors with regressions.
   A schema without a spec is hand-written. See: `orchestrator/backend/tests/test_schema_generation.py`.
 - `agent/scripts/assess/lib/vuln_taxonomy.py` owns classes, families, bucket/surface mappings,
   and skill mappings. See: `orchestrator/backend/tests/test_vuln_taxonomy.py`. `depth_ledger.py:_GENERIC_FAMILIES`
-  mirrors its `GENERIC_COVERAGE_FAMILIES` (`test_generic_coverage_family_mirror.py`).
+  mirrors its `GENERIC_COVERAGE_FAMILIES` (`test_generic_coverage_family_mirror.py`). `CLASS_TO_TECHNIQUE` reverses
+  `TECHNIQUE_TO_CLASS`; `skill_default_techniques` gives the `--technique` tags a packet's skills block prints.
 - `agent/scripts/assess/lib/classify_buckets.py:INERT_TYPES` owns inert work-item types;
   `agent/scripts/assess/commands/dispatch/work_items.py` mirrors the backend-side predicate.
 - `classify_buckets.py:_BUCKETS` owns URL bucket scoring and skip tags.
@@ -63,6 +64,9 @@ Import contracts from their owner; pin standalone mirrors with regressions.
 - `orchestrator/backend/app/services/state_manager/finding_change_policy.py` owns each finding write's verdict
   effect and the versioned claim digest (ADR 0039); `contract_registry.py:FINDING_CHANGE_EFFECTS` mirrors its
   table. See: `orchestrator/backend/tests/test_finding_change_effects_contract_mirror.py`.
+- `state_manager/links.py:finding_linked_surface_ids` owns "this surface belongs to a finding" (recorded links, never a
+  shared host); `coverage_readiness.py` reads it for the surface blocker. `finding_change_policy.py:prose_predates_claim_change`
+  compares `claim_row_version`/`prose_row_version` (claim digest v3).
 - `state_manager/links.py:DEFAULT_ROOT_CAUSE_EFFECT` owns what a root-cause link with no stated effect
   means; `api/assessment.py:RootCauseLinkRequest` imports it, the CLI's `--effect` default mirrors it, and
   every read-side fallback that labels a sibling residual or root-resolved has to agree with it.
@@ -121,7 +125,12 @@ Import contracts from their owner; pin standalone mirrors with regressions.
 - `contract_registry.py:KALI_TARGET_VERBS` and `KALI_MAINT_VERBS` own the Kali
   roster; `KALI_VERBS` is their union. Registration and `agent/skills/kali-exec/SKILL.md` mirror it.
 - `agent/scripts/assess/lib/kali_output.py:KALI_EXIT_CODES` owns terminal status exit codes;
-  `kali_cli.py:emit_result` is the output funnel and renders the help table.
+  `kali_cli.py:emit_result` is the output funnel and renders the help table. `truncation_marker` is the one marker a
+  bounded output view prints (`command_run_range_command` names the range read).
+- `kali.py:run_stop_marker` (`kali stop`) and the `kali_jobs.py` `.deadline` marker make a signalled run read `killed`
+  or `timed_out`, not a tool failure.
+- `command_runs.py:_find_prior_identical_run` adds `prior_identical_run` to a command-run POST (same hash and host,
+  engagement-wide, advisory). `audit_enums.py:BLUE_TECHNIQUE_TAGS` owns blue `host-exec` tags; `CONTAINMENT` backs proof.
 - `agent/skills/<name>/SKILL.md` owns discovered skill names; directory walking is the roster.
   `lib/contracts.py` rejects explicitly unknown names before dispatch; omitted skills allow self-selection.
 - `orchestrator/backend/app/api/report_export.py`'s five `_*_FIELDS` rosters own what the
@@ -150,40 +159,32 @@ Import contracts from their owner; pin standalone mirrors with regressions.
   row recorded with `supersedes` stamps the replaced row `superseded_by_id`, and every gate,
   readiness reader and approval flow reads only current rows (`list_decisions` defaults to
   them). See: `orchestrator/backend/tests/test_decision_supersession.py`.
+- `submission_versions.py:_BLOCKER_GUIDANCE` owns each export blocker `code`'s fix and command
+  (`submissionsApi.ts:SubmissionBlockerItem`); `_rubric_version` mirrors `export_triage_packet.py:rubric_version`, which
+  blind-triage currency compares (ADR 0050).
 - `state_manager/report_readiness.py:report_qc_state` owns report.md QC currency (ADR 0045),
   served as report readiness `report_qc`; `transition_phase._report_qc_blockers` reads it.
   `finding_severity_band` owns the band-departure rule readiness and the finding point read share.
-- `agent/scripts/assess/lib/config.py` checks backend engagement visibility through the
-  engagement detail read before commands; summary/readiness assembly belongs to explicit readers.
-- `orchestrator.py:lifecycle_endpoint` selects the backend bind from its receipt, configured loopback, or 127.0.0.1:18000.
-  `paths.py:global_default_install_root` scopes global settings. `assess/lib/config.py:resolve_base_url` mirrors CLI URL resolution.
 - `assess/commands/proof_work.py` renders claim packets through `commands/agent.py`; `prompt_census.py` derives loads.
   `services/proof_approval.py` verifies protected approval; `state_manager/proof_work.py` grants authority (ADR 0048).
   `scripts/enroll_proof_authenticator.py` provisions the pin for `vigil orchestrator enroll-approval`.
 - `assess/commands/agent.py` captures standing briefs by digest; continuations and `handoff_renderer.py` share that identity.
-- `code_analysis.py:list_queue_items` and `list_code_files` own exact dispatch reads. `list_skip_accounting` previews
-  current skips using the terminal accounting predicate. `state_manager/findings.py:count_findings` owns count-only reads.
-- `app/browser_ingress.py` validates HTTP and WebSocket Host and Origin. Vite preserves both headers.
-- `app/aggregate_reads.py` owns the aggregate GET budget, coalescing and deadline. `depth_projection_bytes` binds
-  cancellable depth workers to the server's database. See `test_aggregate_read_limiter.py` and `test_terminal_backstop.py`.
-- `orchestrator/backend/app/json_response.py` owns lossless JSON escaping for validation errors
-  and the activity API; activity response models validate Python values before transport rendering.
+  `agent packet <id>` (`_verify_packet`) rehashes packet and brief and refuses on a mismatch. `contract_registry.py:`
+  `ROLE_DEFAULT_HUNT_SCOPE`/`ROLE_DEFAULT_MINDSET_LENS` own what `agent start` stamps and reports under the receipt's
+  `defaults`; `BLUE_BUNDLE_ROLES` get `BLUE_CONSTRAINTS_PATH` on blue engagements.
 - `log_entry.py:_OCCURRED_AT_MAX_LENGTH` mirrors `ActivityEntryRecordRequest.occurred_at`; see `test_activity_api.py`.
+- `post-tool-log.sh:spool_unrecorded_row` owns the `.vigil-activity-unrecorded.jsonl` row (`{recorded_at, error,
+  identity_digest, payload}`; digest of [client, session, tool_use_id], else payload bytes); `assessment-hooks.js`,
+  `standard-hooks.js` and ZCode `context.mjs` mirror it. `log_entry.py` (`spool_summary`, `log --replay`) reads and
+  replays; `activity.py:record_activity_entry_outcome` records one entry per `metadata.identity_digest`.
+- `agent/.claude/settings.json` logs every PostToolUse matcher `async`; `client_rosters.py:ensure_claude_settings` copies it.
 - `standard-hooks.js` and `assessment-hooks.js` mirror spool `CLAIM`/`DRAIN`; see `test_opencode2_plugin.py`.
 - `orchestrator/frontend/src/components/record/RecordView.tsx` is the one detail view: Submissions, Proof work
   (`?proof={slug}`) and Activity (`activity/ActivityRecord.tsx`, `?entry={id}`) open in it; `App.tsx` parses the routes.
-- `artifact_index.py:prepared_artifact_health` owns root-pinned evidence observations;
-  `state_manager/proofs.py` prepares health before finding writes and reconciles file identities
-  and database receipt ownership before commit. Nested writers retain their atomic boundary.
-- `state_manager/findings.py` owns verification request digests on canonical transitions;
-  `code_analysis.py` owns exact closeout reconciliation. API audit mirrors distinguish these
-  recorded replays from fresh mutations.
 - `src/vigil_cli/engagements.py:CLIENT_PROVIDER_KEY` and `CLIENT_MESSAGE_FLAGS` own client launch
   identity. Generated launchers and preflight consume them.
 - `src/vigil_cli/image_freshness.py` owns the content-digest mechanism every freshness check uses (never mtime).
 - `src/vigil_cli/runtime_images.py` owns immutable release pins and label validation; the release workflow embeds the pin.
-- `src/vigil_cli/mitmproxy.py` owns the proxy `docker build` argv and its inputs-digest label.
-- `agent/docker/runtime-full/Dockerfile` — the supported target-facing tool surface. All baked inputs participate in image-digest drift checks.
 - `tools/runtime_release.py` owns native-platform runtime publication, OCI release labels,
   multi-platform index validation, and the immutable pin written into matched release artifacts.
   `.github/workflows/runtime-release.yml` supplies tag identity, native runners, registry auth and draft uploads.
@@ -215,14 +216,6 @@ Import contracts from their owner; pin standalone mirrors with regressions.
   owns the outcome vocabulary; `command_run_queries.py` reads old `noop` as `already_present`.
 - `lib/config.py:input_path` types every file/directory input: `cli.py` runs `resolve_input_path_arguments`, so a relative
   path absent from the cwd resolves under the engagement directory. See: `test_engagement_relative_input_paths.py`.
-- `code_dispatch.py:_keepalive` owns one heartbeat process per lane. A lease's response stops its heartbeat.
-  Owner exit, dispatch close, or `--max-lifetime` stops the process.
-- `code_analysis.py` stamps lease owner and receipt producer dispatch IDs. `post-tool-log.sh` records native
-  agent IDs separately in activity metadata.
-- `state_manager/findings.py:_file_location_is_line_bound` owns whether a `file:` line names one place; in a minified file
-  (`LINE_UNBOUND_AVERAGE_LINE_BYTES`) duplicate and sibling matching compares `_IN_FILE_ANCHOR_KEYS` instead.
-- `src/vigil_cli/runtime.py:NUCLEI_TEMPLATES_DIR` (`/data/nuclei-templates`, kept across recreates) is where
-  `provision_nuclei_templates` downloads templates on a fresh runtime and `kali nuclei --update-templates` refreshes them.
 - `agent/.opencode/plugin/assessment-hooks.js:resolveDispatch` binds an OpenCode specialist to its packet-verified dispatch
   (`agent bind-client-handle`); `statusReport` builds `Vigil dispatch status:` (handoff, held leases, next commands).
 - `agent/scripts/assess/lib/vocabulary.py:word_folder` mirrors `api/assessment.py:folded_vocabulary` (case and
@@ -294,8 +287,15 @@ Prompt-defined durable artifacts are executable contracts, not prose-only change
   `agent/phases/code-phase-1-classify-map.md`; code dispatch normalizes, `api/code_analysis.py`
   validates `list[str]`) and the `call-graph.json`, `attack-hypotheses.json`, `cve-bug-shapes.jsonl`
   contracts later code dispatches consume; `code-history check-shapes` checks the last.
-- `code_dispatch.py` loads `file-analysis-queue.json`; each `priority` must equal the file's current band-valid `analysis_priority`; drift rejects the whole batch before mutation.
-- `transition-phase` runs no stage check into `collect`/`consume-test`/`verify`; `check-phase-readiness` is that advisory check (ADR 0046).
+- `code_analysis.py:computed_analysis_priority` owns `analysis_priority` (classify fills an omitted one); a supplied
+  queue `priority` must equal it, and drift rejects the whole batch before mutation.
+- `code_analysis.py:current_variant_parent_set` (`GET code/variant-parents`) owns the root set a variant dispatch freezes.
+  Readiness blockers list `sample_paths|sample_slugs|sample_item_ids`, `omitted` and `full_list` (`full_lists=true` uncaps).
+- `vigil assess fuzz` (`commands/fuzz.py`) stages `agent/scripts/fuzz/runtime_driver.py` per engagement by content
+  digest and runs it through `kali_exec`; it is no image input.
+- `transition-phase` never refuses on a stage check: the edge leaving a stage prints its stage audit and scope-entry gate
+  (`coverage_checks.py:build_scope_gate_report`, shared with `check-phase-readiness`) as advisories (ADR 0046), then a
+  `Next:` block naming `phases.py:web_phase_doc`/`code_phase_doc`.
 
 ---
 

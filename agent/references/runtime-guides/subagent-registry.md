@@ -41,8 +41,10 @@ every closure is auditable.
 is printed with the receipt and rendered into the prompt, but it is not stored on the row. The
 prompt-only context fields come from `dispatch-template.md`. Unknown keys and explicitly empty
 values are refused before the row is written; an omitted field stays unknown in the packet and
-grants no authority (an omitted `authorized_phase` makes the specialist stop and ask for a
-corrected packet).
+grants no authority. `authorized_phase` is the exception: an omitted one is resolved from the
+engagement's track phase, and when scope.json cannot answer unambiguously a code-track or
+lease-bearing dispatch is refused, while any other packet is marked so the specialist asks for the
+phase before phase-gated work (`vigil assess contract agent start`).
 
 Launcher-effective and provider-observed model, reasoning and client values are audit fields
 that callers cannot write. They stay `unknown`/null until a trusted launcher or session integration

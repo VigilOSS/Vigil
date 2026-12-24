@@ -26,8 +26,10 @@ supplemental. Never trust hunter annotations without reading the source.
 Read, `rg`, Glob, and ctags beneath the sealed `snapshot_path`; Git provenance only from the repo
 envelope. Name the lookups you ran in each memo (`audit_metadata.cross_ref_usage` when recorded).
 Before building native source or using sanitizers, load `agent/skills/code-fuzz-campaign/SKILL.md`
-**Generation-Bound Build Workspace** and **Source-build and allocator preflight**, and record the
-toolchain and allocator settings with the receipt. Keep a diagnostic allocator configuration
+**Tools and execution boundary**, **Generation-Bound Build Workspace**, and **Source-build and
+allocator preflight**: sanitizer builds and crash reproduction run through `vigil assess fuzz`
+(`check-toolchain`, `build`, `reproduce`), whose driver receipts record the tools and build
+environment, and you record the allocator settings with the receipt. Keep a diagnostic allocator configuration
 separate from the production configuration that supports the impact claim: a crash under one does
 not prove behavior under the other.
 

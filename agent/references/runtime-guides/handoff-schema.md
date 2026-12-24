@@ -93,6 +93,11 @@ response should explain the connections and the outcome, not just list IDs.
 `blocker`. A `blocker` means the objective could not be completed, and the next dispatch should know
 that before it retries the same approach.
 
+"Blocked" means the tool never executed. For a `blocked` handoff and for every `blocker` issue,
+`agent handoff` looks up this dispatch's command runs of each `tool_or_target` and prints a stderr
+note listing them when any exist, because a tool that ran is slow, dry or failing rather than
+blocked; say which in `detail`. The note is advisory and the handoff is recorded as written.
+
 ### `working_artifacts`
 
 `path` is engagement-relative (`scans/sans_acme_social.txt`, `tools/exploit-state/EX-001-payload.sql`).

@@ -104,7 +104,8 @@ vigil engagement start <engagement-key> --client codex --no-autoprompt
 
 Explicit client messages are still forwarded. In code mode, source confirmation remains
 required before first ingest or refresh. Existing sealed work resumes without repeating consent.
-Claude's `-r`/`--resume` and Codex's `resume` requests start without an automatic opening message.
+Claude's `-r`/`--resume` and `-c`/`--continue` and Codex's `resume` requests start without an
+automatic opening message, because the resumed conversation already holds it.
 
 Startup refreshes generated client files only for the selected engagement. After an
 application upgrade, an older official session on that same engagement must be ended
@@ -222,15 +223,21 @@ The specialist roster is shared across tracks and shipped with every engagement:
 those roles rather than adding roster surface.
 
 Transitions are gated on every track by `transition-phase`, which resolves the track from the
-engagement (`--track web|code|blue` overrides). `--force` records a durable override decision, and
-some integrity blockers cannot be forced at all.
+engagement (`--track web|code|blue` overrides). `--force` records a `forced_transition_override`
+decision naming each blocker. A blocker the backend marks non-overrideable cannot be forced, and
+the code track's `complete` opens only its deliverable QC blockers to `--force`. A refusal lists
+every blocker with the command that resolves it. Each edge also prints advisories that never
+block, such as open stage gaps of the phase it leaves or a phase-exit review recommendation, and
+a successful transition ends with a `Next:` block: the phase tracker, the doc to run the phase
+from, the counts, and how to preview the following edge.
 
 ```bash
 vigil assess transition-phase <phase> [--track code] [--force --reason "<why>"]
 ```
 
 Previewing readiness before a transition is per-track, because the tracks measure different
-things. `check-phase-readiness` is the **web** gate and accepts only web phases; the code track
+things. `check-phase-readiness` is the **web** preview and accepts only web phases; its exit code
+is non-zero when `transition-phase <phase>` would refuse. The code track
 reads its readiness out of the coverage ledger; the blue gate runs inside `transition-phase`
 itself and has no separate preview command.
 

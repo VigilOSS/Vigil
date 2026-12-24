@@ -255,6 +255,15 @@ workflow instructions only if a `compact` event actually reaches it; it does not
 choose the native compaction threshold or certify completed hydration. Native
 manual or automatic compression alone does not establish Vigil recovery.
 
+The plugin's hooks fail open. A tool result starts a detached logger, so a slow or failed
+backend write never delays the tool call or changes the task's context; a row the logger
+cannot record is kept for replay (see [activity logging](agent-clients.md#activity-logging)).
+A `compact` event runs the recovery hook, which verifies the session mode, within 3.5 seconds;
+if it fails or times out, the context says so and names the bound helper's recovery commands
+instead of stopping the task. Only a binding or identity failure stops dependent work: a
+`SessionStart` whose context cannot be verified, or a task whose retained binding the
+dispatcher cannot verify.
+
 After compaction, pause ongoing work and invoke `/vigil-resume` in the same task
 when fresh recovery has not been verified. This reloads the selected workflow
 instructions, engagement constraints, and current backend state using the task's

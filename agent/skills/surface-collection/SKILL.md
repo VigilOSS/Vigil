@@ -115,8 +115,10 @@ Triage is classification, so it sends no target-facing probes. Read rows without
 vigil assess work-buffer peek api 50    # also: page, unknown, …
 ```
 
-`peek` leaves rows pending. Claiming with `fetch` for triage and then releasing with `reset-stale`
-returns every processing row in the engagement to pending, sibling lanes' claims included.
+`peek` leaves rows pending. If you did claim rows with `fetch` and will not finish them, hand back
+only your own claims with `vigil assess work-buffer release <id> [<id> …] --agent <the name your
+fetch used>`; it reports any named row it kept. `reset-stale` is the wrong tool here, because it
+returns every stale processing row in the engagement to pending, sibling lanes' claims included.
 
 For corpora over about 500 URLs, or when response-body secret scanning is in scope, ask the
 operator for a follow-up surface-collector dispatch with `agent/skills/gau-triage/SKILL.md`.

@@ -4,9 +4,10 @@ Skills and references are self-registering — they declare themselves through t
 frontmatter, so there is no index to hand-update when one is added or renamed. Use the CLI to
 discover them:
 
-- **Pick a skill:** `vigil assess list-skills` — compact `name` + one-line "Use when:" for every
-  skill under `agent/skills/`, generated live from each `SKILL.md`'s frontmatter and its
-  "When to Activate" section.
+- **Pick a skill:** `vigil assess list-skills [--grep <term>]` — `name` + one-line "Use when:" for
+  every skill under `agent/skills/`, generated live from each `SKILL.md`'s frontmatter and its
+  "When to Activate" section. A footer counts any descriptions cut to fit; `--grep` (name,
+  description or `vuln_class`) and `--json` print rows in full.
 - **Find a skill's paired references:** `vigil assess list-references --skill <name>` — the
   reference library (`agent/references/`) is self-registering the same way; each reference names
   its paired skill(s) in its own frontmatter.

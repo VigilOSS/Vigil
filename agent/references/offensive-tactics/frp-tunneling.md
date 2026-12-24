@@ -143,8 +143,10 @@ vigil oob poll --client vuln-ssrf-api
 
 The nonce is bound to the minting client's interactsh id, so polling another client misses the
 hit. `poll` prints `matched <N> unmatched <M>` and one line per correlated hit carrying the
-technique and target you minted with, so a matched pair documents itself. Add `--json` to capture
-the matched set as evidence.
+technique and target you minted with, so a matched pair documents itself. A hit from a private,
+loopback or link-local source is marked as likely self-resolution (`source_class` in `--json`;
+`agent/skills/ssrf-testing/SKILL.md` "OOB self-resolution"). Add `--json` to capture the matched
+set as evidence.
 
 ### 5. Raw logs are for infra debugging
 

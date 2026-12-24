@@ -45,7 +45,8 @@ boundaries, privileged workflows) and hand it to the next skill or phase.
 403/000 are candidates, not cause proof (`000` = no HTTP answer observed; a WAF/edge response is
 inconclusive; one control proves nothing estate-wide or per-route). On `cluster_blackholed` (at
 least 80% of the sample blackholed with controls live, the `--block-threshold` default), stop
-target-facing recon, wait five minutes and re-run the check; only a second `cluster_blackholed`
+target-facing recon on that cluster. The verb prints when to re-run (five minutes on); a second
+`cluster_blackholed` at least five minutes after the first records `checkpoint_due: true` and
 surfaces the operator's Egress reputation checkpoint
 (`agent/references/runtime-guides/cdn-ip-blocking.md` owns the four mitigations and the give-up
 rule). Only an observed blackhole's blocked-hosts file goes to
@@ -123,10 +124,10 @@ candidates.
 
 **Step 11 — API surface**: OpenAPI/Swagger paths and GraphQL endpoints (POST `{__typename}`).
 
-**Step 12 — recon to hypothesis.** Proxy + framework leakage → route normalisation, cache
-confusion, trust-boundary mistakes. Auth-protected admin/internal routes → realistic escalation
-paths. Error traces/versions → validate in stages. Shared cookie scope, API prefixes or odd host
-routing → cross-app chains and auth-context drift.
+**Step 12 — recon to hypothesis.** Record each lead the fingerprints suggest (proxy or framework
+leakage, protected admin routes, version strings, shared cookie scope, odd host routing) as a
+surface candidate with the evidence behind it, so Phase 4 dispatches on it instead of
+rediscovering it.
 
 ## What to Record
 

@@ -47,7 +47,7 @@ dispatch halts and re-routes to `alert-triage` first.
 
 All target-facing queries (Advanced Hunting, Falcon FQL, Deep Visibility,
 VT) go through `vigil assess host-exec` with `--technique IOC-ENRICH` (TI)
-or `--technique TRIAGE-PULL` (vendor audit). The audit pipeline records
+or `--technique AUDIT-PULL` (vendor telemetry and audit). The audit pipeline records
 the full envelope so the verifier can cite the exact query.
 
 For a `curl` call to a vendor API, the host must be in `scope.json`
@@ -411,7 +411,7 @@ L3 records the verdict; L2 seeds honestly.
 | `false_positive` | Every signal explained by tenant baseline: chain matches `documented_admin_lolbin`, destinations match `vendor_telemetry_baseline`, no Step 4 persistence, no Step 5 adversarial TI. |
 | `downgraded` | The adversarial primitive is confirmed but the proved impact is narrower than the alert claims: e.g. the LOLBin chain ran under an attacker-controlled parent, but Steps 2-5 show no C2, persistence or data access. |
 | no verdict yet | A single suspicious indicator without corroboration: LOLBin alone, OR S1 `confidenceLevel=suspicious` only, OR an ML detect on a packed installer with clean Steps 2-5. The finding stays `unreviewed`; name the missing corroboration as a `coverage_gaps` entry. |
-| `disputed` | Vendor `confidenceLevel=suspicious` only AND tenant ref doesn't cover the pattern, OR the chain crosses into another EDR's host — L3 voting needed. |
+| `disputed` | Vendor `confidenceLevel=suspicious` only AND tenant ref doesn't cover the pattern, OR the chain crosses into another EDR's host — needs L3 adjudication. |
 
 L2 severity recompute: L1's severity is the alert's claimed impact; reset it
 to the impact Steps 1-6 prove, in either direction (`triage.md` rule 2). L3

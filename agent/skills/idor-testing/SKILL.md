@@ -18,9 +18,9 @@ jwt-testing or cache-poisoning.
 
 ## Vigil mechanics
 
-- Audit flags: `--technique IDOR` for object-reference probes, `AUTH` for identity/tenant
-  override; `--probe-kind payload` for swaps, `exploit` for confirmed cross-user access.
-  `vigil assess kali exec` also needs `--intent`, `--phase` and `--timeout` (see `--help`).
+- Audit flags: `--technique IDOR` for object-reference and identity/tenant-override probes;
+  `--probe-kind payload` for swaps, `exploit` for confirmed cross-user access.
+  `vigil assess kali exec` also needs `--intent` and `--phase` (see `--help`).
 - **Named identities.** Cross-user/tenant IDOR is only real across ≥ 2 named identities. Import
   each test account (`vigil auth import [engagement] --identity user_a --source <file>`, likewise
   `user_b`, `admin`; SaaS accounts in separate tenants) and replay with `--identity <name>`, which

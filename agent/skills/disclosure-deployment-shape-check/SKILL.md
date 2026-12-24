@@ -105,11 +105,13 @@ primitive applies to Y because [structural reason]".
 
 ### 8. Negative-control bundling completeness
 
-Does the bundle contain every evidence file the email and writeup cite? List every evidence reference
-in the staged deliverables (`submissions/<slug>/submission.md`, `disclosure.txt`), list the files
-actually staged or attached (`submissions/<slug>/`, the registered artifacts the export selects), and
-diff them. Negative-control files are the ones most often cited from the engagement working directory
-and never copied in; copy them or rewrite the citation to what ships.
+Does the bundle contain every evidence file the email and writeup cite? `vigil assess export
+submission` diffs the pasteable body's citations of engagement files against the selected
+`--attachment-id`s and prints an advisory naming each cited file no attachment ships. Read that
+list, then check what it cannot see: citations in `disclosure.txt` or other staged text outside the
+pasteable body, and references that are not engagement-relative paths. Negative-control files are
+the ones most often cited from the engagement working directory and never copied in; attach them or
+rewrite the citation to what ships.
 
 **Disclosure language:** cite what is in the bundle. An engagement-internal path in an external
 disclosure tells the reader the bundle was assembled in a hurry.
@@ -120,14 +122,16 @@ disclosure tells the reader the bundle was assembled in a hurry.
 |------|-------|
 | Eight-category check table | Top of the audit memo, one row per category with ✓/✗/N/A and citation |
 | Per-distro deployment matrix | The disclosure or the audit memo; rows per vendor distro × columns per load-bearing flag (allocator, plugin gate, key defaults) |
-| Evidence-bundle citation diff | Every evidence reference in the staged deliverables, paired with the files actually staged or attached |
+| Evidence-bundle citation diff | The export's unshipped-citation advisory, plus any evidence reference outside the pasteable body, each paired with the file staged or attached |
 | Required text edits | For each ✗, the lines in `submission.md` / `disclosure.txt` that need correction, plus the corrected text |
 | Required runtime work | For each ✗ caused by evidence claimed but not collected (TLS claimed, HTTP tested), the re-run required before send |
 
 The audit memo lives at `tools/analysis-state/disclosure-shape-check-<slug>.md`, registered with
 `vigil assess artifact register tools/analysis-state/disclosure-shape-check-<slug>.md --finding <slug>`
 so it is attached to the finding (`agent/shared-specialist-core.md` "Output Hygiene"). A finding
-without a passed audit memo does not ship as a critical-severity disclosure.
+without a passed audit memo does not ship as a critical-severity disclosure. For CVSS 8.0 or above,
+`export submission` advises when the memo is missing or not registered to the finding; whether the
+audit passed is the memo's content, which the report-writer reads.
 
 ## Severity Recalibration Against Categories
 

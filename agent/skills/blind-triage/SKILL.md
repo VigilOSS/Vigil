@@ -28,7 +28,10 @@ blind isolation is what gives Pass 2 its value.
 ## What the packaged rubric binds
 
 `vigil assess export triage-packet` embeds this file verbatim as the packet's `## Verdict rubric
-(verbatim)` section, digested under `inputs.verdict_rubric`. It binds the reviewer to the review
+(verbatim)` section, digested under `inputs.verdict_rubric` with this file's `rubric_version`
+(frontmatter). Verdict currency compares that version, not the file's bytes, so raise it with every
+substantive change to the review request, verdict table or FP/overclaim bar; wording and operator-section
+edits leave it alone. It binds the reviewer to the review
 request, the verdict table, and the FP/overclaim bar below; that vocabulary and that bar are what the
 reviewer answers in. The operator's sections — Pass 1 above, "Running the review", and "Gating rule" —
 say what the operator does with the verdict and are not instructions to the reviewer;
@@ -86,7 +89,7 @@ return to the word `Accept`.
 finding in a submittable workflow state whose latest verdict is not `Accept@P1`..`Accept@P5` on a
 packet, so an unrecorded verdict reads the same as no triage. Final export also checks that the latest
 Accept's packet covers the current external body, selected attachments, platform, program brief, and
-rubric; any changed input needs a new packet and review.
+rubric version; any changed input needs a new packet and review.
 
 Any verdict other than `Accept` (at any priority) blocks submission. Route the finding back to the
 report-writer or operator with the reviewer's weak points, fix or kill it, and send the rebuilt packet

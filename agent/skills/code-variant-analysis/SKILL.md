@@ -39,7 +39,8 @@ match that identity. Runtime Identity `authorized_phase` selects the mode:
 - Phase 3's packet carries the `## Variant Receipt Authority` block `agent start` renders: the
   non-empty `parent_finding_slugs` (each slug once; the CLI sorts them) and the `--agent-id`
   receipt binding, plus the corresponding finding/pattern evidence and every current admitted
-  file's identity.
+  file's identity. The set is the backend's current Phase 2 root set for the repository
+  (`vigil assess fetch "code/variant-parents?repo_id=<id>"`); the backend refuses any other.
 
 Apply the malformed/partial-input stop in the role prompt before source reading. A clipped threat
 summary is supplemental and never substitutes for the bound envelope.

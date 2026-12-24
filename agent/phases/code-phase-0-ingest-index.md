@@ -59,7 +59,9 @@ child process per file (`--jobs`), falling back to a bounded streaming security 
 crosses the parser boundary. Each per-file artifact holds the function map, `<top-level>` file-scope
 segments, entry points, sinks, exports, and call sites, and is marked `complete`, `degraded`, or
 `unsupported` with its unavailable or truncated dimensions. The manifest's `path_to_index` map is the
-only supported file-to-index lookup; its values are relative to the `structural-index/` root. The
+only supported file-to-index lookup; its values are relative to the `structural-index/` root, and
+`vigil assess code-index show <path>` prints one file's artifact, status first, after checking it
+against the current published index. The
 artifact path carries an indexer digest, so rebuilding after a Vigil upgrade writes a new immutable
 artifact for sync to publish. `code-index sync` validates every file against the backend
 inventory before an all-or-none write. If tree-sitter is unavailable, fix the local `uv` environment

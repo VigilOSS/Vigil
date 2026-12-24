@@ -18,7 +18,8 @@ tier first; disclosures feed every other test class.
   endpoints.
 
 `--technique INFO-DISCLOSURE`; endpoint probes via `vigil assess kali exec … --probe-kind
-fingerprint --phase consume-test --timeout <N> -- curl …`, sweeps via `vigil assess kali ffuf`.
+payload --phase consume-test -- curl …` (`baseline` for the unmodified control request; a
+`fingerprint` run earns no coverage), sweeps via `vigil assess kali ffuf`.
 Standard paths (framework debug endpoints, `/.env` and config files, actuator, VCS, backups):
 `agent/references/payloads/info-disclosure-probes.md`.
 

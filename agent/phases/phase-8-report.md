@@ -4,7 +4,7 @@
 
 8. **REPORT** → keep reporting inside the existing `report` phase. **Per-finding submissions are the default closeout.** Each finding moves through authoring, independent QC, a cold reproduction and claim check, blind triage, and publish, so every review judges the same final bytes before lifecycle state changes. The internal `report.md` (step f) is optional and operator-requested; it does not gate or substitute for the per-finding closeout below.
 
-   **Before drafting anything — readiness and ticket count.** Run `vigil assess check-phase-readiness --phase report` and resolve its blockers. Then decide the ticket count ONCE across the whole reportable set: re-drafting after a dup-close wastes the submission, and splitting a root cause across two tickets under-states its blast radius. Blind triage judges one finding's bytes and never sees the cluster, and the per-surface hunt never sees it either, so this cross-finding pass is yours:
+   **Before drafting anything — readiness and ticket count.** Run `vigil assess check-phase-readiness --phase report` and resolve its blockers. Then decide the ticket count once across the whole reportable set: re-drafting after a dup-close wastes the submission, and splitting a root cause across two tickets under-states its blast radius. Blind triage judges one finding's bytes and never sees the cluster, and the per-surface hunt never sees it either, so this cross-finding pass is yours:
 
    1. **Cluster by root cause** — group findings that share the same vulnerable control, component, or endpoint family (not merely the same host). A shared *selector* — every handler trusting the same client-supplied `userId`/`id` — is a cluster signal.
    2. **Pick the lead** — the highest-impact finding in the cluster is the canonical submission and carries the cluster's severity. A cross-user *write* leads a cross-user *read*; an RCE leads the info-leak that enabled it.
@@ -49,18 +49,22 @@ and blind-triage verdicts at `complete` — and name the rest as advisories (sev
 divergence among them, which submission QC also reads). Resolve every blocker
 `vigil assess check-phase-readiness --phase report` names and do not re-walk its checks by hand. It
 blocks any report candidate whose `verification_status` is not `confirmed`/`downgraded`, which is what
-holds a parked theoretical finding out of the report; no readiness path reads `evidence_type`.
+holds a parked theoretical finding out of the report; no readiness path reads `evidence_type`. Coverage
+blocks only on open surfaces linked to a reportable finding; its `surfaces_on_finding_hosts` advisory
+names open surfaces that merely share a host with one, so link any of those a finding came from
+(`vigil assess finding link <slug> --link-kind related --target-kind surface --target-id <id>`).
 
 Run the `phase-qc` skill (`agent/skills/phase-qc/SKILL.md`) at each phase and wind-down boundary and
-before the report. It is an advisory critic over the coverage ledger, the lanes' handoffs and the
-findings list, and emits a miss-list (`coverage`, `depth`, `grading`, `chain`, `waf-blind`) with a
-suggested re-dispatch per row; act on each row and re-run it. What remains is judgment:
+before the report. It is an advisory critic over the coverage ledger, the lanes' handoffs and the findings list,
+and emits a miss-list (`coverage`, `depth`, `grading`, `chain`, `waf-blind`) with a suggested
+re-dispatch per row; it is done when each row is dispatched or recorded as accepted. What remains is
+judgment:
 
 - [ ] **The variant/sibling pass really hunted** (web track). The gate sees a completed `variant-rotation` row per confirmed finding; only you can tell whether it hunted the adjacent routes, controllers, content types and auth contexts or went through the motions.
 - [ ] **Chains were genuinely sought** (web track). An `exploit-developer` pass enumerated A→B candidates across the confirmed set ("Mandatory Phase-Exit Passes" in `agent/operator-core.md`), and each advisory-named unchained high/critical finding was considered.
 - [ ] **A cleared depth unit was deep-tested, not talked past** (web track). Decisive or high-confidence `deep_required` units clear by deep testing, a recorded `depth_deferral` (`vigil assess agent decision --kind depth_deferral --surfaced-to-user --payload-json '{"host":"<host>","path_prefix":"<prefix>","vuln_classes":[...],"reason":"<why>"}'`), or `--force --reason`; `check-phase-readiness --by-app-unit` shows the ledger.
-- [ ] **Finding prose matches current state.** Read each active finding's `summary` and `details` text and strip phrases that contradict it ("severity adjusted from X to Y" when it is no longer Y, "merged from W" after W was split off, "downgraded to medium" against the current field). Stale narrative reaches `submission.md` verbatim; `agent/skills/report-generation/SKILL.md` "Stale-text scrub" is the recipe.
-- [ ] **Runtime-proven findings that skipped the debate passed the FP & severity gate.** Per `agent/references/finding-fp-and-severity-gate.md`, each confirmed data-exposure, write-impact, auth-bypass, race or business-logic finding has a recompute-checked CVSS vector, a proven real-object impact (a read-back, not an orphan write) and a recorded enumerability assessment.
+- [ ] **Finding prose matches current state.** Readiness's `prose_predates_claim_change` advisory names each reportable finding whose prose was written before its severity, location or merge last changed; reread those, and any other whose narrative may contradict its fields, and rewrite what no longer holds ("severity adjusted from X to Y" when it is no longer Y, "merged from W" after W was split off). Stale narrative reaches `submission.md` verbatim; `agent/skills/report-generation/SKILL.md` "Stale-text scrub" is the recipe.
+- [ ] **Confirmed findings passed the FP & severity gate.** Per `agent/references/finding-fp-and-severity-gate.md`, each confirmed data-exposure, write-impact, auth-bypass, race or business-logic finding has a recompute-checked CVSS vector, a proven real-object impact (a read-back, not an orphan write) and a recorded enumerability assessment.
 - [ ] **The reviews were real.** Each QC blocking row cited a genuine checklist failure; the latest rehearsal followed the steps cold and observed the claimed outcome; each blind reviewer honored the packet-only boundary and differs from the author and writer.
 - [ ] **No self-inflicted duplicates.** Before submitting any cluster that shares a root cause, the cross-finding pass at the top of step 8 picked the lead and recorded consolidation or distinct-primitive framing plus `finding link --root-cause` for each sibling. Blind triage is per finding and cannot see the cluster.
 - [ ] **The backend reflects external reality.** Findings sent to the program (or marked accepted/duplicate) carry a matching workflow and submission status; nothing sent out remains `draft`.

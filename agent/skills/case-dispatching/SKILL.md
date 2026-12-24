@@ -82,16 +82,12 @@ default skill. The signals point at likely classes; they do not limit what the s
 Naming the skill puts it in the specialist's first load; specialists can still find others with
 `vigil assess list-skills`, but a named skill is the one the lane is built around.
 
-## Batch strategy and progress
+## Batch strategy
 
-Send up to 10 same-type items per cycle and dispatch at once, in the priority order api-spec > api
-> form > graphql > page > javascript > others. After every batch, run `vigil assess work-buffer
-stats` (one `status|type|count` row per pair) and show a progress line:
-
-```
-Phases: [x] Recon  [x] Collect  [>] Consume & Test  [ ] Exploit  [ ] Report
-[work-buffer] 120/495 done (24%) | api: 15/21 | page: 98/464 | js: 7/10 | findings: 5
-```
+Dispatch same-type items in batches of up to 10, highest-value types first: api-spec > api > form >
+graphql > page > javascript > others. `vigil assess work-buffer stats` prints one
+`status|type|count` row per pair whenever you need to know what is left. The loop is done when no
+row is pending or processing, and every `error` row has been retried or explained.
 
 When a subagent errors, mark its items `error`, log it and carry on; halting abandons the rest of
 the batch. If the producer itself (surface-collector, ingestion, a nuclei sweep) is stuck or
@@ -137,7 +133,8 @@ vigil assess work-buffer stats
 vigil assess work-buffer fetch <type> <limit> <agent_name>
 vigil assess work-buffer done 101 102 103
 vigil assess work-buffer error 101 102 103
-vigil assess work-buffer reset-stale <minutes>
+vigil assess work-buffer release 101 102 --agent <agent_name>   # your own claims only
+vigil assess work-buffer reset-stale <minutes>                  # every stale claim, other lanes' too
 echo '{"url":"...","method":"GET","type":"api","auth_context":"anonymous"}' | vigil assess work-buffer requeue
 echo '{"url":"https://target.example/api/search","method":"GET","type":"api","auth_context":"anonymous","request_variant_id":42,"coverage_item_id":77,"queue_key":"variant:42:api"}' | vigil assess work-buffer requeue
 ```

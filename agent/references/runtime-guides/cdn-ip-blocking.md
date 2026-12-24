@@ -35,7 +35,9 @@ response evidence and an independent control or route agree:
    and possible JA3/JA4 fingerprint blocks. `000` alone means only that no HTTP answer was seen.
 
 If the verdict is blackholed, re-sample after five minutes, because a transient rate-limit
-window often clears. Surface the four options below only when the second sample agrees. Pass the
+window often clears. `vigil assess egress-check` tracks this for you: a first `cluster_blackholed`
+prints the re-run time, and a second one at least five minutes later records
+`checkpoint_due: true` (also on its stdout line). Surface the four options below only then. Pass the
 emitted file to later ingestion so URLs to those hosts defer with
 `cluster_key=deferred:egress-blocked` instead of filling the work buffer:
 

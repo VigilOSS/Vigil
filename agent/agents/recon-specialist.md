@@ -134,18 +134,16 @@ assumed.
 
 ## Mandatory Closing Sequence
 
-### Blocked-claim self-check (run before the handoff)
+### Blocked means the tool never executed
 
-Before any `handoff_status=blocked`, `runtime_issues[].severity=blocker`, or "tool
-X could not run" claim, cross-verify against `vigil assess command-run list`
-(`--tool-bin <bin> --show-matches`, then `vigil assess command-run get <id>`). A
-tool that ran — even for 30 minutes with no useful output — is `slow`/`dry`, not
-blocked. Reserve blocked for a tool that genuinely never executed (missing from
-the image, target unreachable, hard WAF lockout). For the recon JOB, read
-`recon-status` + the stage `exit_code`s: a `failed` stage is a real gap; a
-`partial` stage ran but some of its rows (`backend_refused`, `write_uncertain`) never reached
-the work buffer, and its errors say where those rows are listed; a `done`-with-low-counts stage
-is `dry`, not blocked.
+Reserve `handoff_status=blocked`, a `blocker` runtime issue, and "tool X could not run" for a tool
+that never executed (missing from the image, target unreachable, hard WAF lockout); a tool that ran
+for 30 minutes with no useful output is `slow` or `dry`. Name the tool in each issue's
+`tool_or_target`: `agent handoff` then lists this dispatch's audited runs of it, and runs mean it
+executed. For the recon job, read `recon-status` and each stage's `exit_code`: a `failed` stage is
+a real gap; a `partial` stage ran but some of its rows (`backend_refused`, `write_uncertain`) never
+reached the work buffer, and its errors say where those rows are listed; a `done` stage with low
+counts is `dry`.
 
 ### Closing verbs
 

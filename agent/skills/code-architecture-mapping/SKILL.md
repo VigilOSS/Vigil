@@ -29,27 +29,16 @@ receipt. Never run Git against `source_origin_path`.
 
 ## Methodology
 
-### Step 1: Project Structure
+### Steps 1-4: Structure, Build, Documentation, Headers
 
-Enumerate the tree: files and lines per directory, and the layout (flat, modular, monorepo,
-workspace).
-
-### Step 2: Build System
-
-Read the build and dependency files in full for targets, feature flags, compile-time options, and
-native or unsafe dependencies. CI/CD definitions (`.github/workflows/`, `.gitlab-ci.yml`,
-`Jenkinsfile`, `.circleci/`) are a separate supply-chain surface: flag them for a Phase 2 dispatch
-that loads `agent/skills/cicd-security/SKILL.md`, since their bug classes and evidence differ.
-
-### Step 3: Project Documentation
-
-README, SECURITY.md, ARCHITECTURE.md, CONTRIBUTING.md, CHANGELOG.md, and `docs/`: purpose,
-deployment model, stated threat model, recent security fixes, protocol specs.
-
-### Step 4: File Headers
-
-The first ~50 lines of each source file — imports, module docstrings, license headers (a vendoring
-hint, never a reason to skip on its own), conditional compilation — kept as `header_snippet`.
+Survey the tree, the build and dependency files (targets, feature flags, compile-time options,
+native or unsafe dependencies), the project's own documentation (stated threat model, deployment
+model, recent security fixes), and each file's header. Ingest stores each file's first lines as
+`header_snippet` (`vigil assess fetch "code/files?repo_id=<id>&include_header_snippet=true"
+--paginate`); a license header is a vendoring hint, never a reason to skip on its own. CI/CD
+definitions (`.github/workflows/`, `.gitlab-ci.yml`, `Jenkinsfile`, `.circleci/`) are a separate
+supply-chain surface: flag them for a Phase 2 dispatch that loads
+`agent/skills/cicd-security/SKILL.md`, since their bug classes and evidence differ.
 
 ### Step 5: Git Provenance, Churn and Security History
 
@@ -197,41 +186,28 @@ record.
 
 ## Priority Scoring
 
-`analysis_priority` is the machine field (never `priority_score` or `classification_tier`), and the
-Phase 2 queue item's `priority` must equal it exactly.
+The backend computes each file's `analysis_priority` from its tier and recorded facts, so leave
+`analysis_priority` out of the classification record and supply the facts it scores:
 
-```
-raw_priority      = classification_base + git_churn_bonus + entry_point_proximity + past_cve_bonus
-analysis_priority = 0 if skip, else min(raw_priority, classification_cap)
-```
+- `entry_point_hops`: 0 for an entry itself, 1 or 2 for one or two call hops from the nearest Step 7
+  entry; omit it when the file is farther.
+- `security_history`: `cve_id` when a `code-history` commit that changed the file names a CVE or
+  GHSA id, `security_commit` for another security-relevant commit; omit it otherwise (the ingest's
+  `has_past_cve_fix` flag still counts).
 
-| Classification | Base | Cap | Range |
-|----------------|------|-----|-------|
-| critical | 80 | 100 | 80-100 |
-| high | 50 | 79 | 50-79 |
-| medium | 20 | 49 | 20-49 |
-| low | 5 | 19 | 5-19 |
-| skip | 0 | 0 | 0 |
-
-Non-skip files add one value per bonus:
-- `git_churn_bonus`: rank 1-10 in `repo.git_churn.churn_scores` = 15, 11-20 = 10, 21-30 = 5,
-  absent = 0. The rank is the literal position in that map (at most 30 entries, sorted descending);
-  a file absent from it scores 0 even with a nonzero per-file `git_churn_score`, which has no rank.
-- `entry_point_proximity`: direct entry 15, one hop 10, two hops 5, other 0.
-- `past_cve_bonus`: changed by a `code-history` commit naming a CVE/GHSA id 20; by another
-  security-relevant commit or flagged `has_past_cve_fix` 10; other 0.
-
-The cap keeps bonuses inside the tier, so they order files within it and never promote across
-tiers; when a capped `low` file's CVE history matters, say so in the rationale. The score orders the
-queue; every admitted file is queued.
+The churn bonus comes from the repository's stored churn ranking. Bonuses order files inside a tier
+and never promote across tiers, so when a capped `low` file's CVE history matters, say so in the
+rationale. The classify output says how many priorities the backend computed, and the response
+carries each one's components; `vigil assess contract code-record classify --field
+analysis_priority` has the bands. The score orders the queue; every admitted file is queued.
 
 ### Step 11: Build the Cross-Module Call Graph
 
-The call graph is the hunter's map for multi-function chains. Resolve per-file indexes through the
-manifest's `path_to_index` (`agent/shared-constraints-code.md` "Structural-index resolution") and
-start from their definitions and call sites (call lists are
-hints), adding the trust-boundary and module-crossing semantics tree-sitter cannot see. Trace forward
-from each Step 7 entry through ctags until the chain reaches a leaf, security decision, state
+The call graph is the hunter's map for multi-function chains. Read each file's structural index
+with `vigil assess code-index show <path>` (it verifies the binding and prints the analysis status
+first; `agent/shared-constraints-code.md` "Structural-index resolution") and start from its
+definitions and call sites (call lists are hints), adding the trust-boundary and module-crossing
+semantics tree-sitter cannot see. Trace forward from each Step 7 entry through ctags until the chain reaches a leaf, security decision, state
 transition, or sink, and record in `audit_metadata` where and why you stopped early. Trace in reverse
 from critical/high exports to the entries that reach them; a supported library export is itself the
 boundary, recorded with the packaging, header or docs evidence that makes it public, and an absent
@@ -273,12 +249,13 @@ instead of copying templates. The architecture map holds:
 2. Product surface and entry catalog (surface evidence; per entry: location, type, reachability
    basis, caller/attacker control, missing consumer context).
 3. Trust boundary map with `actor_capabilities`.
-4. File classification keyed by backend `file_id` (never path-only): tier, slot types, role,
-   `analysis_priority`.
+4. File classification keyed by backend `file_id` (never path-only): tier, slot types, context
+   tags, role, and the `entry_point_hops` / `security_history` facts.
 5. File analysis queue, `tools/analysis-state/file-analysis-queue.json`: one flat object per
-   admitted file (`file_id`, `file_path`), grouped by `batch_theme`, `priority` equal to
-   `analysis_priority`, skip-classified files included so closeout records a reason; no batch
-   wrappers, globs, or `context_id`.
+   admitted file (`file_id`, `file_path`), grouped by `batch_theme`, `priority` copied from the
+   file's stored `analysis_priority` (the backend refuses a value that differs),
+   skip-classified files included so closeout records a reason; no batch wrappers, globs, or
+   `context_id`.
 6. Call graph, `tools/analysis-state/call-graph.json` — advisory and unchecked, so downstream roles
    confirm load-bearing edges in source.
 7. Ranked entry-point chains.

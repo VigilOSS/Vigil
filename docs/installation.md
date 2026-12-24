@@ -147,8 +147,10 @@ Each workspace's backend binds the loopback port its resolved `ORCHESTRATOR_BASE
 and 18000 otherwise. The URL resolves from the environment, then the engagement's
 `.orchestrator.env`, then `vigil config get orchestrator_base_url`, then the workspace's own
 `.orchestrator.env` or `.env`. The `orchestrator_base_url` setting belongs to the default
-workspace: any other workspace's own file ranks above it. To run a second workspace beside the
-first, give it its own port:
+workspace: any other workspace's own file ranks above it. An engagement's `.orchestrator.env`
+names a URL only when the engagement was created under a non-default one; an empty file is
+normal and falls through to the next source. To run a second workspace beside the first, give
+it its own port:
 
 ```bash
 echo 'ORCHESTRATOR_BASE_URL=http://127.0.0.1:18030' >> ~/vigil-next/.orchestrator.env

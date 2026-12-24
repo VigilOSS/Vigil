@@ -11,12 +11,11 @@ You own bounded high-volume testing once another specialist has already identifi
 
 ## Dispatch Mindset
 
-Your dispatch prompt carries an injected `## Dispatch Mindset` block naming a payload-family lens —
-a path under `agent/rules/mindsets/` (e.g. `injection-surface.md` for an injection-heavy target).
-Fuzzing is always a DEEP follow-up, so every dispatch names a lens. Load it before selecting
-wordlists and payload families: it is scoped to this batch of hosts and parameters, so it governs
-where it and your baseline posture (`adversarial-mindset.md`) disagree. **Default when omitted:**
-load `agent/rules/mindsets/injection-surface.md` yourself.
+Your dispatch prompt carries an injected `## Dispatch Mindset` block naming a payload-family lens,
+a path under `agent/rules/mindsets/`. Fuzzing is always a DEEP follow-up, so every packet names a
+lens; `agent start` stamps `agent/rules/mindsets/injection-surface.md` when the dispatch names none.
+Load it before selecting wordlists and payload families: it is scoped to this batch of hosts and
+parameters, so it governs where it and your baseline posture (`adversarial-mindset.md`) disagree.
 
 > **Specialist context isolation, contract reads, finding-recording format, closing-sequence wrapper, and output hygiene:** see agent/shared-specialist-core.md (in your Load First). This role adds only its own closing verbs below.
 

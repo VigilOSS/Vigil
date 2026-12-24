@@ -359,8 +359,8 @@ the verifier owns the decision.
   challenge with no subsequent `ALLOWED` and no factor/session change.
   Technique attempted, not landed.
 - Lean **`disputed`**: one or two checks positive, others inconclusive
-  (e.g., factor enrollment with no session anomaly). Voting belongs in
-  the verifier's skill, not here.
+  (e.g., factor enrollment with no session anomaly). Adjudicating it
+  belongs to the verifier's skill, not here.
 
 ## Activity Log Convention
 

@@ -57,6 +57,9 @@ decisions. Resolve:
     Before relying on a named identity, load `agent/references/runtime-guides/credential-liveness.md`
     and prove its liveness using the auth contract. Missing signatures and transport failures
     mean unknown, never dead or authenticated. An active credential-store row is not proof.
+    A packet `credential_id` line lists each assigned credential row (`agent start` refuses an id
+    no row holds) and says that row records no liveness; where the row names an identity, the line
+    prints the `auth status --probe` command that checks it.
 
     An anonymous fallback is useful only for surfaces that actually have an anonymous lane. If the
     dispatch objective requires a named identity and no live material exists, do not relabel the
@@ -111,19 +114,17 @@ before you plan a step around a tool you have not run in this engagement.
   later is not, because a specialist that halts for a completion notice is auto-resumed, relaunches,
   and halts again. On `--timeout` expiry the CLI cascades SIGTERM→SIGKILL into the in-container
   PID, so the call ends cleanly.
-- **Fit each call in minutes.** Above the CLI's `--timeout` sits an agent-harness ceiling you do
-  not control: a call that runs too long is auto-backgrounded and the agent is killed (exit 144 /
-  SIGUSR1), orphaning the probe and writing no handoff. Keep `--timeout` at or under 600 seconds
-  so the CLI's clean kill fires first (where your shell tool takes its own timeout, give it at
-  least as long), and size each sweep (host list, wordlist, rate) to finish inside it.
-  Enumeration that cannot fit belongs to an operator-owned `kali job`; say so in `next_steps`
-  instead of starting one.
+- **Fit each call in minutes.** Above the CLI's `--timeout` (default 300 seconds) sits an
+  agent-harness ceiling you do not control: a call that runs too long is auto-backgrounded and the
+  agent is killed (exit 144 / SIGUSR1), orphaning the probe and writing no handoff. Keep
+  `--timeout` at or under 600 seconds so the CLI's clean kill fires first (where your shell tool
+  takes its own timeout, give it at least as long), and size each sweep (host list, wordlist,
+  rate) to finish inside it. Enumeration that cannot fit belongs to an operator-owned `kali job`;
+  say so in `next_steps` instead of starting one.
 - **Signal only your own run.** Never `pkill`/`killall` by binary name (`pkill -f nmap`): the
   runtime is shared, so a broad selector kills sibling specialists' scans. A timed-out run needs no
-  cleanup. When you must stop a running call, signal its in-container PID file through
-  `vigil assess kali exec` (the file exists only inside the runtime; every audit row carries the
-  `run_uuid` that names it): `agent/references/runtime-guides/kali-cli.md` "Stopping one synchronous
-  run". Operator jobs stop with `vigil assess kali job stop <id>`.
+  cleanup. Stop one running synchronous call with `vigil assess kali stop <run_id|run_uuid>`, which
+  signals only that run's process tree. Operator jobs stop with `vigil assess kali job stop <id>`.
 
 The mode table and runtime troubleshooting live in `agent/skills/kali-exec/SKILL.md` and
 `agent/references/runtime-guides/kali-cli.md`.
@@ -159,10 +160,12 @@ CLI fails closed when they're missing rather than degrading to a stale env-var d
 `--technique`/`--probe-kind`/`--phase` enum values, and the `--agent-id` attribution rule;
 `agent/skills/kali-exec/SKILL.md` ("Audit-flag mapping", "Phase tags") is the worked-example form.
 
-Two judgment points that the mechanical layers can't give you: derive `--technique` from the
-skill you loaded (`ssrf-testing` → `SSRF`, `sqli-testing` → `SQLI`; `HEALTH` for runtime/tool
-inventory), and pass `--phase` for the phase the **dispatch was authorized for**, not
-the mutable engagement phase — engagements routinely operate between phases.
+Two judgment points that the mechanical layers can't give you: tag `--technique` with the class
+the probe tests (the packet's skills block prints each named skill's tag, such as
+`ssrf-testing (--technique SSRF)`; a probe that tests a downstream sink takes that sink's class;
+`HEALTH` for runtime/tool inventory), and pass `--phase` for the phase the **dispatch was
+authorized for**, not the mutable engagement phase, because engagements routinely operate between
+phases.
 
 ---
 
@@ -188,50 +191,26 @@ When exploitation requires a reverse-shell listener or tunnel exposure:
 
 ---
 
-## 2b. Coverage Check Before Probing
+## 2b. Command History Is a Coverage Map
 
-Every `vigil assess kali` call records its full audit row to the orchestrator
-backend. Treat that history as a **coverage map** — a record of what's already been
-probed so your next probe goes somewhere the engagement hasn't covered yet.
+Every `vigil assess kali` call records its full audit row, so the engagement's command history
+shows what has already been probed; send each probe somewhere the engagement has not covered.
+Before a run starts, kali prints a note when this exact command already finished against the same
+host, naming that run's id; the run still proceeds. To see which variants other lanes already tried
+on a surface, search `vigil assess command-run list --q <keyword> --show-matches`
+(`vigil assess contract command-run list` owns the search modes, filters and paging).
 
-Before issuing a probing, scanning, fuzzing, or credential-testing command,
-search for prior work on this surface:
+Red-team depth comes from variants, and every variant is new coverage that needs no permission: a
+different payload family, tool, flag, wordlist, target scope or identity. If `sqlmap` already ran a
+UNION technique against this endpoint, try another SQLi class; if `ffuf` ran
+`raft-medium-directories`, try `quickhits` or a tech-specific list. An identical command against
+identical input adds no coverage, unless you are re-running it for your own proof receipt.
 
-```bash
-vigil assess command-run list --q <keyword> --show-matches
-```
+Cite a prior run in place of a fresh probe only after `vigil assess command-run get <id>` shows its
+stored output answers your question. `success=true` means only `return_code=0`, and soft-failure
+pages, WAF intercepts and rate-limited stubs exit cleanly.
 
-Default to the unscoped fuzzy search — cross-agent and cross-phase context is
-usually the most valuable coverage signal — and narrow only if the broad result is
-overwhelming. The search modes (`--q` alias-expanding fuzzy default, `--match-all`
-to require every term, `--exact` to skip alias expansion), the filter set, and
-paging are canonical in `vigil assess contract command-run list`.
-
-Read the results as a coverage map, not a reuse gate. Red-team depth comes
-from variants — different SQLi techniques, different SSRF payload encodings,
-different XXE entity styles, different wordlists, different auth contexts.
-If `sqlmap` already ran against this endpoint with the audit row's
-`--technique SQLI` and a `--intent` mentioning UNION, your next probe picks a
-different SQLi class. If `ffuf` ran `raft-medium-directories`, try
-`quickhits` or a tech-specific wordlist.
-
-**The only probe you should skip is an identical command against identical
-input.** Any variant — different payload family, different tool, different
-flag, different target scope, different credentials — is new coverage and
-belongs in the engagement. Don't ask for permission to probe a variant. Pass
-the audit-flag set on every variant (`--technique`, `--intent`, `--probe-kind`,
-`--phase`, `--timeout`, plus `--destructive` when applicable) so the next
-specialist's coverage check sees it.
-
-When a prior run genuinely covers your current question, cite its id in your
-output — but first fetch the preview with `vigil assess command-run get <id>`
-and confirm the stored evidence actually answers that question. A row with
-`success=true` only means `return_code=0`, not that the output is on-point.
-Open the preview to rule out soft-failure pages, WAF intercepts, and
-rate-limited stubs that exit cleanly. Citing an id you never looked at is
-worse than running a fresh probe.
-
-Full coverage-vs-duplicate decision table and output-field interpretation:
+The decision table and output fields are in
 `agent/references/runtime-guides/command-history-auditing.md`.
 
 ---

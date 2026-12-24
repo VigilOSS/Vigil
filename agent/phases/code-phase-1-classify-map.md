@@ -86,9 +86,9 @@ finding, so specialists examine the configuration instead of inheriting an opera
 6. **File analysis queue** -- every admitted file queued for Phase 2 regardless of classification
    or whether a hypothesis names it. Files without hypotheses appear with an empty
    `guidance_hypotheses` array. The queue is grouped by `batch_theme` (logical module) so the
-   hunter can reason across related files in the same dispatch. Use the architecture-mapping
-   skill's `Priority Scoring` contract; queue `priority` must exactly equal the same file's
-   classification `analysis_priority`. A `skip` classification still gets a row and later requires
+   hunter can reason across related files in the same dispatch. Queue `priority` may be omitted:
+   the backend fills it from the file's classification `analysis_priority` and refuses a supplied
+   value that differs. A `skip` classification still gets a row and later requires
    an explicit `skipped` closeout with a reason. The on-disk queue artifact is a flat per-file JSON
    array -- no nested batch wrappers or glob patterns.
 
@@ -128,10 +128,8 @@ On return:
 ```bash
 # Record classifications
 vigil assess code-record classify <classifications-json>
-# Record threat model
-vigil assess code-record threat-model <repo-id> <threat-model-json> \
-  --repo-generation <generation> \
-  --source-manifest-digest <source-manifest-digest>
+# Record threat model (bound to the repository's current generation and digest)
+vigil assess code-record threat-model <repo-id> <threat-model-json>
 # Record modules
 vigil assess code-record modules <repo-id> <modules-json>
 # Ensure analysis-state exists for Phase 2 handoff artifacts
@@ -157,14 +155,13 @@ vigil assess code-coverage --require-transition-ready hunt
 ```
 
 Broad-hunt queue items are file-level only (no `context_id`). Each item carries `file_id` and
-`file_path` plus `priority` (exactly equal to classification `analysis_priority` under the
-architecture-mapping skill's `Priority Scoring` contract), `batch_theme`,
-`slot_types`, and `guidance_hypotheses`. `code-dispatch queue` normalizes the artifact before
-posting -- include both `file_id` and `file_path` so the queue stays human-readable and the
-normalizer can resolve either one; `repo_id` is a disambiguation helper only, not a queue field.
-Priority is required: the CLI rejects missing/out-of-range values rather than defaulting or
-clamping them, and the backend rejects the whole batch before mutation if any value differs from
-the file's current `analysis_priority`. Reanalysis uses the same exact-priority invariant.
+`file_path` plus `batch_theme`, `slot_types`, and `guidance_hypotheses`; `priority` is optional and
+backend-filled from the file's `analysis_priority`, which the backend computes at classification when
+the architect omits it. `code-dispatch queue` normalizes the artifact before posting -- include both
+`file_id` and `file_path` so the queue stays human-readable and the normalizer can resolve either
+one; `repo_id` is a disambiguation helper only, not a queue field. The backend rejects the whole
+batch before mutation if a supplied priority differs from the file's current `analysis_priority`;
+reanalysis uses the same invariant.
 The backend owns initial-queue idempotency per file/current generation: a retry inserts missing
 rows, safely refreshes only unleased pending metadata, reports identical active work, and refuses
 to mutate a live lease or terminal evidence. Review the printed per-file outcomes; the CLI exits

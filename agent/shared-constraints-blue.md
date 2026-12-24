@@ -81,8 +81,8 @@ Approval is per-action per-target — a broad "you can contain this BEC"
 approval is not specific. Execution is two operator steps after approval:
 first run the platform command through `vigil assess host-exec --require-audit
 --phase respond --technique CONTAINMENT --finding <finding-slug> --intent
-"containment proposal=<id> action=<action>"`, with the approved target as a
-distinct command argument,
+"containment proposal=<id> action=<action>"` (the intent stays within 200 characters,
+§6), with the approved target as a distinct command argument,
 then record the already executed action with `vigil blue contain <finding-slug> --proposal <id> --command-run-id <id>`
 or `vigil blue contain <finding-slug> --proposal <id> --proof-artifact <path>`,
 which logs structured metadata to `activity_entries` and bumps the finding's
@@ -231,14 +231,16 @@ No host-exec required (no tenant data): `jq` over a registered artifact,
 - **`--tool <name>`** — the platform CLI or helper being invoked. Loose
   whitelist at the wrapper layer; enforced at the dispatch-contract layer
   (tools that touch tenant data require `tenant_reference_paths[]` present).
-- **`--intent "<text>"`** — a ≤200-char one-liner describing what this specific
-  command is trying to accomplish. Replaces the `echo "=== label ==="` pattern
-  forbidden in red mode (see §2 of `agent/shared-constraints.md`); the same
-  ban applies here.
-- **`--technique <id-or-tag>`** — MITRE ATT&CK technique ID when the command
-  tests a specific technique (`T1078.004`), otherwise an IR-tag from
+- **`--intent "<text>"`** — a one-liner of at most 200 characters describing what
+  this specific command is trying to accomplish. It is recorded whole, and a longer
+  intent is refused rather than cut, because `vigil blue contain` reads the
+  `proposal=` and `action=` values out of it. It takes the place of the
+  `echo "=== label ==="` banners that `agent/shared-constraints.md` §2 rules out.
+- **`--technique <id-or-tag>`** — a MITRE ATT&CK technique ID when the command
+  tests a specific technique (`T1078` or `T1078.004`), otherwise an IR tag from
   `{TRIAGE-FETCH, AUDIT-PULL, IOC-ENRICH, CORRELATION, REPRO, CONTAINMENT,
-  HEALTH, META, LOG-READ, OTHER}`.
+  HEALTH, META, LOG-READ, OTHER}`. host-exec refuses any other value in a blue
+  engagement and records the canonical spelling.
 - **`--phase <enum>`** — one of the blue phases: `intake`, `triage`,
   `investigate`, `verify`, `respond`, `report`. Pass the phase the dispatch
   was authorized for, not the mutable operator phase (which may have moved on
@@ -330,7 +332,7 @@ other top-level key on stderr and exits 1, so blue role-specific fields go insid
   `escalated` words belong only to the operator wrapper `vigil blue verify --disposition`, which
   maps them to `confirmed` / `disputed`.
 - **`extras.evidence_refs`** — array of artifact IDs (from `assessment_artifacts.id`),
-  NOT local filesystem paths. The downstream specialist (verifier consuming
+  never local filesystem paths. The downstream specialist (verifier consuming
   the L2 handoff, report-writer consuming the L3 handoff) resolves artifacts
   by ID through `vigil assess artifact get <id>` rather than re-reading files
   on disk.

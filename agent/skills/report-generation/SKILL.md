@@ -327,25 +327,19 @@ Per the "Finding prose matches current state" Definition-of-Done item in `agent/
 no finding's `summary` or `details` may contradict current state. Stale narrative ("severity adjusted
 from X to Y" when severity is no longer Y, "merged from W" after W was split off, "downgraded to
 medium" against the current field) is invisible to status fields and lands verbatim in the deliverable.
-Scan the backend before rendering, since a fix made only in `report.md` or `submission.md` returns on
-the next render. The report projection carries every report-bound finding in one read:
+Fix it at the backend before rendering, since a fix made only in `report.md` or `submission.md`
+returns on the next render.
 
-```bash
-for slug in $(vigil assess finding report --mode draft --json \
-    | jq -r '(.groups[] | .root.slug, .siblings[].slug), .standalone[].slug' | sort -u); do
-  hit=$(vigil assess fetch findings/$slug --jq '.summary,.details' \
-    | grep -iE 'adjusted from|originally rated|previously (high|medium|low)|severity (was|changed)|merged from|downgraded to|upgraded to')
-  if [ -n "$hit" ]; then
-    echo "==> stale text in $slug:"
-    echo "$hit"
-  fi
-done
-```
-
-The grep only surfaces candidates; read each hit. Rewrite stale text with a `--payload-file` patch
-("Submission-First Closeout" has the shape, with `reason_text` "stale-text scrub before report QC"),
-read its `verification_effect`, and re-run the scan. A finding that still carries stale text is a
-`QA BLOCKED` reason.
+`vigil assess check-phase-readiness --phase report` lists, as the advisory
+`prose_predates_claim_change`, each reportable finding whose summary or claim prose was written
+before its severity, location or merge last changed, with the axes that moved. Reread each named
+finding (`vigil assess finding get <slug>`) and rewrite what no longer holds with
+`finding update <slug> --summary …` / `--details-inline`, or a `--payload-file` patch
+("Submission-First Closeout" has the shape, with `reason_text` "stale-text scrub before report
+QC"); the rewrite marks the prose current, and its `verification_effect` says whether it touched
+the verdict. The advisory compares stored versions, so it cannot judge wording: as you render each
+report-bound finding, read its summary against its current fields once more. A finding that still
+carries stale text is a `QA BLOCKED` reason.
 
 ## Post-Generation Self-Review
 

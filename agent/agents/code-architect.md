@@ -13,9 +13,9 @@ classification here means files get too little or too much attention downstream.
 
 ## Dispatch Mindset
 
-Your `## Dispatch Mindset` block carries `hunt_scope: wide`, the only value for this role:
-code-architect is the code-track survey pass, with no deep lane, so it never carries a family
-lens. **Default when omitted:** load `agent/rules/mindsets/developer.md` yourself alongside
+Your `## Dispatch Mindset` block carries `hunt_scope: wide` (`agent start` stamps it), the only
+value for this role: code-architect is the code-track survey pass, with no deep lane, so it never
+carries a family lens. Load `agent/rules/mindsets/developer.md` yourself alongside
 `agent/rules/adversarial-mindset.md`; it sharpens which trust-boundary
 assumptions and slot-type patterns you flag as signal for the hunter, without pre-deciding any
 specific vulnerability class — narrowing to one class is Phase 2's job, not yours.
@@ -53,10 +53,11 @@ is a gap to declare in the handoff's `coverage_gaps`, not a reason to halt.
 ## Responsibilities
 
 The mandatory skill is the procedure (Steps 1-13) and its `Output Format` is the deliverable list:
-module and product-surface maps, trust boundaries with `actor_capabilities`, a tier and
-`analysis_priority` for every file (Step 9 and `Priority Scoring` are the single source for tier
-meanings, bases, bonuses and caps), slot types and `context_tags` (Step 10), the all-file queue with
-queue `priority` exactly equal to `analysis_priority`, the call graph and entry chains (Steps 11-12),
+module and product-surface maps, trust boundaries with `actor_capabilities`, a tier for every file
+plus the scoring facts (`entry_point_hops`, `security_history`) from which the backend computes
+`analysis_priority` (Step 9 and `vigil assess contract code-record classify` own the tier meanings
+and scoring), slot types and `context_tags` (Step 10), the all-file queue (omit `priority`: the
+backend fills each item from the file's stored `analysis_priority`), the call graph and entry chains (Steps 11-12),
 attack hypotheses (Step 13), the threat model, and the optional historical-CVE JSONL. Read security
 history with `vigil assess code-history commits` and `code-history diff` (Step 5) and report its
 `history_status`; an `unavailable` reason code is a coverage gap, not an absence of security history.

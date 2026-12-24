@@ -26,10 +26,31 @@ require an explicit key, `--client`, and any ambiguous mode.
 Claude and Codex compact automatically
 ([compaction hooks](session-commands.md#compaction-claude-and-codex)) and run with their
 cross-session memory disabled, so the orchestrator ledger stays the engagement's single record.
+OpenCode's plugins steer its native compaction and inject the same recovery context
+([OpenCode compaction](session-commands.md#compaction-opencode)).
 
 Run one lead operator per engagement at a time unless you are deliberately coordinating a
 dual-client run: both clients share durable orchestrator state, but filesystem artifacts under
 an engagement directory are still ordinary files.
+
+## Activity logging
+
+Claude, Codex, Goose, OpenCode, and ZCode log one tool set to the engagement's backend
+activity log through `agent/scripts/hooks/post-tool-log.sh`: shell commands (`Bash`),
+specialist dispatch (`Agent`), `Write` and `Edit` of engagement files, `apply_patch`, and MCP
+tools (`mcp__*`). Read-only tools are not logged. Each client's adapter maps its native tool
+names onto this set. Claude, Codex, OpenCode, and ZCode run the logger asynchronously; Goose
+runs it in line with a 30-second limit. The logger prints no per-call line and never turns a
+successful tool call into a failed one. Kimi and Pi install no activity hooks.
+
+A row the logger cannot confirm recorded is appended to the engagement's
+`.vigil-activity-unrecorded.jsonl` as `{recorded_at, error, identity_digest, payload}`, where
+`payload` is the logging hook's own input. Payloads are target-derived text, so
+`vigil assess resume-brief` and `vigil engagement client-check <key> --client opencode|zcode`
+report only row counts and the spool path. Replay the spool with
+`vigil assess --engagement-dir <dir> log --replay`: each row goes back through the logging hook
+under its identity digest, and the backend keeps one row per digest, so a row whose first write
+did land is not duplicated. Rows still unrecorded stay in the spool and the command exits 1.
 
 ## Closed-model clients
 

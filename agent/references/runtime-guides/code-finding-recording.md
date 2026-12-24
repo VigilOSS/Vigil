@@ -69,8 +69,10 @@ adds no new evidence, record `vigil assess finding corroborate <slug> --dispatch
 proof: it never changes verification status, and a verifier still needs its own receipts.
 
 **`notes` holds replayable proof commands:** the exact build flags, PoC input generation,
-sanitizer invocation, unit-test repro, or debugger invocation that confirmed the bug, so another
-analyst can rerun the proof from `notes` and the referenced source files without rediscovery.
+sanitizer invocation, unit-test repro, or debugger invocation that confirmed the bug (for a fuzz
+crash, the `vigil assess fuzz reproduce` call with its campaign config and minimized input), so
+another analyst can rerun the proof from `notes` and the referenced source files without
+rediscovery.
 
 **Committed secrets with live-target reach are also credentials.** A session cookie value, API
 key, JWT signing secret, or DB/service credential usable against the in-scope deployed app is also

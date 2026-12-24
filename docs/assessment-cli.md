@@ -71,8 +71,9 @@ vigil assess resume-brief [--finding <slug>] [--q <text>] [--agent-id <id>] \
 One bounded JSON + markdown operating picture: your current operator checkpoint,
 finding queues, a recent-decisions ledger, surface and work-buffer rollups, stale
 dispatches, handoff gaps, the newest dispatch and handoff rows, command-history
-matches, indexed artifacts, and an intel section. Capped lists print
-`… showing N of M` — read the M before assuming the list is complete.
+matches, indexed artifacts, and an intel section. A capped list prints
+`… showing N of M` and the command that returns the complete list; read the M before
+assuming the list is complete. `--all-cells` prints every input cell.
 
 The JSON includes `operator_checkpoint`, `recent_decisions_count`,
 `dispatches.recent_dispatches_count`, and `dispatches.latest_handoffs_count`. Each
@@ -294,7 +295,15 @@ The mixed-role specialists (`exploit-developer`, `source-analyzer`) require
 For a blue engagement the emitter reads `customer`, `platforms`, and
 `tenant_reference_paths` from `scope.json`, validates every tenant reference, and
 captures the canonical packet atomically with registration. Send only the receipt's short
-`launch_message` to a fresh native child; the message points to its packet path and digest.
+`launch_message` to a fresh native child. It names the `dispatch_id` and tells the child to run
+`vigil assess agent packet <agent-id>` first, which checks the captured packet and standing brief
+against their recorded digests, prints the verified bytes, and refuses on any mismatch.
+
+The receipt also reports what the dispatch left to a default (`defaults`, such as a role-default
+dispatch mode, a stamped breadth or lens, or self-selected skills), what it did not record
+(`not_recorded`), and `concurrency`: in-progress dispatches against the client budget, an advisory
+that never refuses. `--dry-run` prints the same facts and the rendered packet without recording
+anything.
 The optional prompt-context JSON shape is documented in
 [`dispatch-template.md`](../agent/references/runtime-guides/dispatch-template.md).
 
@@ -311,7 +320,7 @@ The optional prompt-context JSON shape is documented in
 | Phases | `transition-phase`, `check-phase-readiness` |
 | Discovery of docs | `list-skills`, `list-references`, `list-commands`, `list-mindsets`, `prompt-census` |
 | Blue | `host-exec`, `approve-proposal` |
-| Code track | `code-ingest`, `code-index`, `code-history`, `code-coverage`, `code-record`, `code-dispatch`, `code-size-summary`, `code-snapshot-repair`, `code-sourcemap-extract` |
+| Code track | `code-ingest`, `code-index`, `code-history`, `code-coverage`, `code-record`, `code-dispatch`, `code-size-summary`, `code-snapshot-repair`, `code-sourcemap-extract`, `fuzz` |
 | Runtime tools | `kali` (see below), `egress-check` |
 
 `vigil assess code-dispatch list|fetch ... [--path-prefix PATH]... [--path-glob GLOB]...`
@@ -340,9 +349,14 @@ each verdict and whether it still clears.
 
 `vigil assess check-phase-readiness --phase consume-test` also accepts `consume`
 or `consume_test` as input aliases. Its JSON response always returns the canonical
-`phase: "consume-test"` value. `vigil assess check-phase-readiness --strict`
-turns any open advisory item into a non-zero exit;
-`vigil assess check-phase-readiness --strict-deep` independently gates
+`phase: "consume-test"` value. Every phase previews `transition-phase <phase>`: the
+blockers and advisories that edge raises print under `transition_preview`, and the exit
+code is 1 when that transition would refuse or a read the command needs fails. On
+`--phase report` (and `complete`) report-readiness blockers, depth blockers included,
+exit 1. The per-scope-entry stage gate, the recon/collect stage audit and unresolved
+surfaces are advisory on every edge before `report`, so they exit 0 unless
+`vigil assess check-phase-readiness --strict` turns any open advisory item into a
+non-zero exit; `vigil assess check-phase-readiness --strict-deep` independently gates
 unsatisfied deep-required app units. Neither flag changes the terminal
 report/complete transition gate.
 
@@ -359,7 +373,14 @@ a local manifest; `vigil assess fixture resolve` reads a concrete
 `alterx`, `arjun`, `asnmap`, `bbot`, `browser`, `cero`, `dalfox`, `dnsx`, `exec`,
 `ffuf`, `gau`, `gf`, `httpx`, `katana`, `nikto`, `nmap-scan`, `nuclei`, `puredns`,
 `robots`, `sqlmap`, `subfinder`, `tlsx`, `tool-help`, `wafw00f`, `whatweb`, plus
-`sweep` and `sweep-orphans`.
+`sweep`, `sweep-orphans` and `stop`.
+
+A target-facing verb runs with `--timeout 300` unless you pass another wall-clock budget;
+keep a blocking call at 600 seconds or less. `vigil assess kali stop <run>` stops one
+running synchronous run, named by command-run id or run UUID, and its recorder finalizes
+the row as `killed`. A cut output view names how many bytes it left out, the file that keeps
+the whole output, and the read that returns any range
+(`vigil assess command-run get <id> --live --offset N --max-bytes M`).
 
 Long-running scans go through the `dtach` job supervisor so workers survive
 operator session exit:
@@ -367,6 +388,10 @@ operator session exit:
 ```bash
 vigil assess kali job start|status|tail|list|stop
 ```
+
+`kali job start --timeout <seconds>` is a hard deadline: the job is stopped and reads
+`failed` when it elapses. `kali job tail --offset N --max-bytes M` reads any byte range of
+the job's output.
 
 ---
 
@@ -378,7 +403,7 @@ by an operator:
 | Command | Purpose |
 |---|---|
 | `vigil oob mint` | Mint a unique OAST nonce callback URL and record a probe row. |
-| `vigil oob poll --client <name>` | Parse the interactsh log and correlate callbacks to recorded probes. |
+| `vigil oob poll --client <name>` | Parse the interactsh log and correlate callbacks to recorded probes; tags private/loopback/link-local callback sources as likely self-resolution (`source_class` in `--json`). |
 | `vigil auth quarantine --identity <name>` | Quarantine a specific stored identity. |
 | `vigil auth keepalive --anchor-cookie <name>` | Fire one read-only authed GET per identity per interval to defeat an enterprise **idle** timeout, teeing a LIVE/DEAD verdict to a log. Anchor cookie names are engagement-specific and required. |
 | `vigil email <mailbox>` | Read recent messages from a local Mail.app mailbox — primarily to retrieve a short-lived email-verification code during authenticated testing. |

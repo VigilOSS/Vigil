@@ -338,12 +338,14 @@ finding:
 
 ```bash
 vigil assess finding link <finding-slug> --intel <intel-id> \
+  --agent-id <runtime-agent-id> \
   --reason "IP <ip> recorded as intel_domains row; reputation supports adversarial classification"
 ```
 
-`--intel` may be repeated to attach multiple intel ids in one call.
-The verb reads the finding's current `details.related_intel_ids[]`,
-merges the new ids (dedupe + preserve order), and PATCHes the finding.
+`--intel` may be repeated to attach multiple intel ids in one call. Each
+id must name an intel row (the verb refuses one that names none), and the
+new ids merge into `details.related_intel_ids[]`. `--agent-id` records your
+dispatch as the editor.
 
 ### Step 7 — Closing sequence
 

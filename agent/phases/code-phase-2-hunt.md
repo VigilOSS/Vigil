@@ -14,7 +14,8 @@ critical/high files, **2C (Adversarial Depth)** independently rereads the highes
 Every Phase 2 dispatch, including 2B-2D and every reduce pass, carries the bound tuple from
 "Operator duties" in `agent/operator-core-code.md`: current Code Source Identity, its matching
 structural-index manifest, and the complete current threat-model envelope. If any member is missing
-or stale, return to its Phase 0/1 owner before dispatch; a clipped summary never fills the gap.
+or stale, return to its Phase 0/1 owner before dispatch (`agent start` refuses a hunter dispatch
+whose threat model is missing or stale); a clipped summary never fills the gap.
 
 Adaptive batching is part of the method:
 - The unit of reasoning is one logical module or 1-3 tightly related files; one `code-record
@@ -98,7 +99,8 @@ tuple, and:
 
 - **Lane and file paths** -- set `prompt_context.lane_file` to the `fetch` JSON (inventory check:
   `agent/operator-core-code.md` "Dispatch"); it also names each lease's `scratch_dir`. Paths
-  resolve beneath the Code Source Identity `snapshot_path`, never the mutable origin.
+  resolve beneath the Code Source Identity `snapshot_path`, never the mutable origin. Add the
+  keepalive command `fetch` printed for the claim, which the hunter starts before its first read.
 - **Batch theme and slot types** -- the module grouping and each file's Phase 1 slot types.
 - **Applicable vulnerability classes** -- do not type them. `prompt_context.queue_item_ids` (or
   `lane_file`) makes `agent start` render each item's `applicable_vuln_classes`,
@@ -147,9 +149,8 @@ tuple, and:
 
 **Context budget rule**: every field above stays sized to help the hunter navigate, not to outweigh
 the source; compress structural index, call graph, and threat-model content when it crowds out the
-code under review. Structural Coverage Debt has exactly one compression: past 25 files it moves to
-the generation-bound ledger in `agent/operator-core-code.md` ("Structural Coverage Debt"), which
-keeps every per-file line. Summarize the debt block no other way.
+code under review. Structural debt needs no block of your own: the queue manifest marks each
+affected file (`agent/operator-core-code.md` "Structural debt").
 
 **On return:** the hunter's closing sequence records its findings, a `code-record analysis` receipt
 per cluster, and `code-dispatch done` per leased item. `vigil assess contract code-dispatch done`
@@ -186,8 +187,8 @@ pass stopped by an explicit cap stays unresolved, and only evidence-backed `fron
 resolved it through filesystem access, note the process gap for future dispatches, supply the
 context, and `retry-needs-context`. If the gap is genuinely unresolvable (external library source,
 binary dependency, macro-generated code), the item closes with `code-dispatch needs-context ...`
-and the missing-dependency context, never `code-dispatch done needs_context`, so incomplete work
-carries explicit expansion metadata instead of looking complete.
+and the missing-dependency context, so incomplete work carries explicit expansion metadata instead
+of looking complete.
 
 **Cross-file triggers:** `code-dispatch requeue-triggers` queues each target not already queued or
 completed; a `list-triggers` row is valid input, with exactly one selector per target. Unprocessed
@@ -207,7 +208,9 @@ Phase 2C list; density suggests the hunter anchored on its first discoveries.
 
 Repeat the fetch-dispatch-done loop until the queue is drained. **Phase 2A ends** then: readiness
 blocks on any admitted file without a terminal row, any `needs-context` item, and any unprocessed
-trigger, so read `vigil assess code-coverage` rather than walking a list by hand.
+trigger, and each blocker names its items and the verb that clears it, so read
+`vigil assess code-coverage --require-transition-ready verify-variant` rather than walking a list by
+hand.
 
 #### Phase 2B -- CWE Coverage Review
 

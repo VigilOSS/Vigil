@@ -67,6 +67,12 @@ is held when it fails either grain:
 
 Deep-test the gap or record a `depth_deferral` decision (the transition refusal prints the exact
 command); `vigil assess check-phase-readiness --phase report` previews the hold from Phase 4 on.
+
+The same edge holds an open (discovered or partially covered) surface only when a reportable
+finding is linked to it: `finding record --surface-id <id>`, `finding link --target-kind surface`,
+or the finding's request variant (`vigil assess contract finding record` lists the links). A surface that merely shares a host with a finding is listed as the advisory
+`surfaces_on_finding_hosts`, never a block. So link each finding to the surface it concerns when it
+is recorded; that link is what keeps the surface's remaining work in front of the report gate.
 Dispatch a `deep_required` unit as a whole application: one lane across every applicable vuln class and auth context.
 `vigil assess app-unit list` shows the ledger, `app-unit score` re-runs discovery,
 `app-unit mark-deep` / `clear-deep` pin an override that beats the scorer

@@ -64,13 +64,14 @@ this skill's. If the investigation surfaces an obvious containment lever
 mid-pull, document it in the handoff and stop; do not silently rotate a
 session on a maintenance-window timer.
 
-**Four sign-in streams or it didn't happen.** Entra serves four
+**The timeline covers all four sign-in streams.** Entra serves four
 independent sign-in log categories (interactive user, non-interactive
-user, service principal, managed identity). Attackers prefer the
-non-interactive stream — that is where refresh-token replay shows up and
-where MFA does not gate the session. Pulling only the interactive stream
-misses 70-90% of post-compromise activity and produces a timeline that
-"looks clean" until the verifier catches the gap. Pull all four. Always.
+user, service principal, managed identity). Refresh-token replay shows up
+in the non-interactive stream, where MFA does not gate the session, so a
+timeline built from the interactive stream alone can look clean while
+missing most post-compromise activity. Done means each of the four streams
+was pulled for the window, or a `coverage_gaps` entry says why one could
+not be.
 
 **UTC throughout.** Sign-in logs and UAL emit UTC by default; do not
 convert mid-investigation. ISO-8601 with explicit `Z` is the only
@@ -141,9 +142,14 @@ return a `blocked` handoff naming the missing scope.
 
 ## Methodology
 
-Seven sequential steps. Each step lists Purpose / Action / Evidence /
-Common-FP. Do not skip a step because "the alert already shows X" — the
-alert is a starting point, not the answer.
+Seven steps, each with Purpose / Action / Evidence / Common-FP, listed
+in the order they usually run (identity hydration feeds every later
+filter). The alert is a starting point, not the answer, so the goal is a
+timeline and persistence picture the verifier can test. Done when the
+timeline covers the four sign-in streams (step 2), the UAL pull pages past
+the 5000-row cap (step 7), mailbox persistence is checked on all three
+surfaces (step 5), and every step has registered evidence or a
+`coverage_gaps` entry naming why it could not run.
 
 ### 1. Hydrate actor identity
 
@@ -434,7 +440,7 @@ adversarial sign-in actually fired, or whether the policy was in
 (config gating) reads this evidence directly.
 
 **Action.** Pull the catalog
-(`--tool pwsh --technique CONFIG-AUDIT --phase investigate
+(`--tool pwsh --technique AUDIT-PULL --phase investigate
 --scope-host <tenant>`):
 ```powershell
 Get-MgIdentityConditionalAccessPolicy -All |
@@ -713,9 +719,9 @@ Format: observation → why it is wrong → correct approach.
 
 **M1. Pulling only interactive sign-ins.** Attackers prefer non-
 interactive (refresh-token replay) because MFA does not gate it. A
-finding built off the interactive stream alone misses 70-90% of
-post-compromise activity. **Correct:** all four streams, every time
-(Step 2 is non-negotiable).
+finding built off the interactive stream alone misses the replayed
+session. **Correct:** all four streams in step 2, or a coverage gap naming
+the stream that could not be pulled.
 
 **M2. Trusting `signInActivity.lastSignInDateTime` as ground truth.**
 Entra's cached summary lags real-time and excludes some streams.
@@ -742,8 +748,8 @@ hunts; the canonical sign-in source for the timeline is Graph
 `Get-MgAuditLogSignIn`.
 
 **M7. UAL without `SessionId` + `ReturnLargeSet`.** A single call caps
-at 5000 results and silently truncates. **Correct:** the paginated loop
-in step 7 is mandatory for any active window.
+at 5000 results and truncates without saying so. **Correct:** the
+paginated loop in step 7 for any window that could exceed the cap.
 
 **M8. Impossible-travel calc on the interactive stream only.** The
 adversarial signal is a **non-interactive** sign-in from country B
@@ -753,7 +759,7 @@ step 3 merges all four streams; the pair-flag is the cross-stream pair.
 **M9. Mailbox forensics that stop at `Get-InboxRule`.** Inbox rules,
 mailbox-level forwarding, and folder/mailbox permissions are three
 independent persistence surfaces. **Correct:** all three sub-checks of
-step 5, every time.
+step 5.
 
 **M10. Impossible-travel without ASN check.** Two Cloudflare or
 corporate-VPN exits in different countries are CDN / network policy,
@@ -763,8 +769,8 @@ sufficient; ASN disambiguates.
 **M11. Skipping the tenant ref because "it's standard."** Standard
 tenants have report-only-staged CA policies, traveling execs,
 sanctioned third-party Mail-reader apps, and helpdesk-initiated rule
-patterns. **Correct:** rule 12 of `agent/rules/triage.md` — tenant ref
-first, always.
+patterns. **Correct:** read the tenant ref before the first pull
+(`agent/rules/triage.md` rule 12).
 
 **M12. Wrong `--target-host` on host-exec.** `--target-host` is the
 **investigation target**, not the IR principal. Conflating them

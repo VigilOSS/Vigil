@@ -51,7 +51,7 @@ Before any tenant-facing pull:
 - [ ] The dispatch names at most one platform skill (`phishing-triage` and `ioc-enrichment` do not count). Two or more platform skills in one dispatch is a dispatch-mode violation; halt and return a `blocked` handoff naming the conflict.
 - [ ] Every injected tenant ref in Load First exists; customer slug matches the dispatch
 - [ ] You ran `vigil assess resume-brief --finding <slug>` and reviewed prior dispatches against this actor / target / IOC. Resume-brief surfaces parallel investigations the L1 dispatch may not have known about.
-- [ ] You read the L1 handoff via `vigil assess agent render-handoff <l1-agent-id>` — NOT by re-reading the L1 dispatch's response text. The handoff row is canonical.
+- [ ] You read the L1 handoff via `vigil assess agent render-handoff <l1-agent-id>`, not by re-reading the L1 dispatch's response text. The handoff row is canonical.
 - [ ] You confirmed `host-exec` is available. If not, return a blocked handoff and name the missing audit path in `runtime_issues`; do not run tenant-facing commands outside `host-exec`.
 
 If any item is unchecked, resolve it before the first tenant-facing pull — for a missing
@@ -84,7 +84,7 @@ promoted finding's narrative fields) — not a precondition of this checkpoint.
 | Intel rows | `vigil assess intel record <type>` for each new IOC; `<type>` ∈ `{domain, email, dns-record, cve, breach-record, note}` |
 | Finding↔intel links | `vigil assess finding link <slug> --intel <intel-id>` (repeatable) after each `intel record`; `cve` rows can instead carry `linked_finding_slug` in the record payload |
 | Artifacts | Every raw pull registered under `ir/reports/`; every derived analysis under `ir/evidence/`; PII-bearing exports indexed verbatim |
-| Handoff JSON | Top-level: `agent_id`, `agent_role: investigator` (an L2 platform dispatch hands off under this role, never under a name derived from its platform skill), `phase`, `summary`, `confidence`, `finding_slugs[]`, `handoff_status`, `recommended_next_agent`, and `coverage_gaps[]` / `next_steps[]` in their object shapes. Under `extras`: `disposition=null` (L2 NEVER sets disposition), `evidence_refs[]` (artifact IDs), `mitre_techniques[]`, `tenant_ref_paths_consulted[]`, `cross_platform_correlation_notes` when `platforms.length > 1`. `agent handoff` refuses any other top-level key — see `agent/shared-constraints-blue.md` "Dispatch Handoff Conventions" |
+| Handoff JSON | Top-level: `agent_id`, `agent_role: investigator` (an L2 platform dispatch hands off under this role, never under a name derived from its platform skill), `phase`, `summary`, `confidence`, `finding_slugs[]`, `handoff_status`, `recommended_next_agent`, and `coverage_gaps[]` / `next_steps[]` in their object shapes. Under `extras`: `disposition=null` (L2 never sets disposition), `evidence_refs[]` (artifact IDs), `mitre_techniques[]`, `tenant_ref_paths_consulted[]`, `cross_platform_correlation_notes` when `platforms.length > 1`. `agent handoff` refuses any other top-level key — see `agent/shared-constraints-blue.md` "Dispatch Handoff Conventions" |
 
 ## Telemetry Pull Discipline
 
@@ -137,7 +137,7 @@ skill's pull menu):
 | 4 | What did the actor do after the sign-in? | Action audit feed (mailbox rules, OAuth grants, Drive sharing, IAM mutations) | `command_run_id=<id>` per pull |
 | 5 | Is the post-sign-in action documented in the tenant ref's known-benign register? | Tenant ref | `artifact_id=<id>` for the `ir_evidence/tenant_ref_cite_<slug>.md` if the action matches a register entry |
 
-The ladder MUST cite the tenant ref's known-benign register at the rung where
+The ladder cites the tenant ref's known-benign register at the rung where
 a legitimate-actor hypothesis could close the finding — symmetric-evidence
 bar (`agent/rules/triage.md` §4). Skipping that rung forces the verifier to
 re-do the comparison and earns a `coverage_gaps` entry.
@@ -172,7 +172,7 @@ inline for small dispatches; hand off in parallel to `osint-analyst` when:
   enrichment" section)
 - Dispatch budget is tight and parallelism saves wall-clock time
 
-`intel record` does NOT link — attach each recorded row explicitly with
+`intel record` does not link — attach each recorded row explicitly with
 `vigil assess finding link <slug> --intel <intel-id>` (repeatable), and verify with
 `vigil assess finding get <slug>` (`details.related_intel_ids`).
 
@@ -184,7 +184,7 @@ inline for small dispatches; hand off in parallel to `osint-analyst` when:
   criteria (`high`/`medium`/`low`) are canonical in `agent/rules/triage.md` §9 (in your
   Load First)
 - Severity follows the MITRE technique and proved impact, not the alert's `severity_hint`. A `high` finding must satisfy the `high` row of `agent/rules/triage.md` §2
-- Cross-tenant artifacts NEVER enter the engagement evidence tree. Cross-tenant indicators surface as scope-boundary `intel-note` claims without copying the out-of-scope raw row
+- Cross-tenant artifacts never enter the engagement evidence tree. Cross-tenant indicators surface as scope-boundary `intel-note` claims without copying the out-of-scope raw row
 - Stay read-only. WRITE-class actions (containment, account state mutations, mailbox-rule deletions) belong to L4 via `vigil blue propose-contain` and operator-approved execution. An L2 dispatch that runs a WRITE has destroyed evidence
 - Leave `verification_status=unreviewed`. If you want to change it, you have crossed into L3's lane — record the evidence ladder and stop
 
@@ -243,15 +243,14 @@ correlation on the handoff. Use the response to explain the path walked, the
 hypotheses ruled in or out, and where evidence is thin enough that L3 may
 escalate.
 
-## Phrases That Undermine Investigation Quality
+## Write Cited Observations
 
-The following turn an L2 finding into a guess the verifier cannot evaluate:
-
-- "Likely / probably / appears to be" — without a cited rung this is a guess; with the rung cite the actual evidence
-- "Suspicious activity" — name the activity (token grant, mailbox-rule add, IAM principal creation) and the corroborating signal
-- "Recommend further investigation" — that's a `coverage_gaps[]` entry, not a finding sentence
-- "Pending verifier review" — every L2 dispatch is by definition pending verifier review
-- "We were unable to determine" — replace with the specific coverage gap: "EDR retention for $host expired at T-7d; sign-in evidence is uncorroborated from EDR"
+The verifier evaluates an L2 finding by its cited rungs. Done means every claim
+names the activity, the rung that shows it and the corroborating signal, and
+every open question is a `coverage_gaps[]` entry rather than a finding
+sentence. For example, "we were unable to determine whether the sign-in was
+malicious" leaves L3 nothing to test; "EDR retention for $host expired at T-7d,
+so the sign-in is uncorroborated from EDR" names the gap.
 
 ## Handoffs
 

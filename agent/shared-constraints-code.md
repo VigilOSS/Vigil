@@ -26,12 +26,13 @@ rule.
 
 ### Runtime Identity authority fields
 
-A Runtime Identity field is an authority grant, not context you can look up. When
-`authorized_phase` reads `MISSING (malformed dispatch)` or is absent, stop before reading source
-and return a blocked handoff naming the field. Do not derive it from the engagement phase, your
-role, or which fields are present, and do not run whichever branch needs the fewest fields: on a
-phase-selected role that branch records no receipts, so the dispatch looks normal while its files
-stay unreviewed.
+A Runtime Identity field is an authority grant, not context you can look up. `agent start` refuses
+a code-track dispatch whose `authorized_phase` it cannot establish, so a code packet names a real
+phase. If yours reads `MISSING (malformed dispatch)` or lacks the field, the packet's Authority
+block tells you to stop: do no phase-gated work and return a blocked handoff naming the field. Do
+not derive it from the engagement phase, your role, or which fields are present, and do not run
+whichever branch needs the fewest fields: on a phase-selected role that branch records no receipts,
+so the dispatch looks normal while its files stay unreviewed.
 
 ### Code Source Identity
 
@@ -49,7 +50,10 @@ reingest/reindex instead of mixing generations.
 
 Phase 2–4 dispatches also need the complete threat-model envelope with `current: true` and the same
 `repo_generation`/`source_manifest_digest`; a clipped summary orients but replaces neither the
-envelope nor the structural manifest.
+envelope nor the structural manifest. While the repository's active generation has no threat
+model, `agent start` refuses dispatches that need one: every code role but code-architect, plus
+exploit-developer and source-analyzer in code mode. An envelope that is still missing or stale (the generation moved
+after dispatch, or the read failed) ends in a blocked handoff naming what needs a rebind.
 
 ---
 
@@ -63,31 +67,24 @@ yourself with ctags and `rg` inside `snapshot_path` rather than asking the opera
 
 ### Structural-index resolution
 
-Open `structural_index_manifest_path` from the Code Source Identity block, confirm its `schema`,
-`repo_id`, `repo_generation` and `source_manifest_digest` match the block, then resolve the
-repo-relative path through `path_to_index` and read that JSON; never guess hashed filenames or
-match on basename.
+Read a file's structural artifact with `vigil assess code-index show <path>` (`--field <array>`
+prints one record array whole; `--json` prints the artifact). It verifies the published manifest
+against Code Source Identity and the file's binding before printing, then shows the file's status
+first, so you never resolve hashed paths by hand. A refusal names the repair; return it as a
+blocked handoff instead of reading another generation's artifact.
 
-Each `path_to_index` value is relative to the `structural-index/` root, six levels above the
-manifest
-(`structural-index/<repo_id>/<generation>/<path_version>/<source_manifest_digest>/<indexer_digest>/<structural_input_digest>/manifest.json`),
-so joining it to the manifest's directory reads nothing. Every value ends in
-`files/<hashed-basename>`, so `<manifest-dir>/files/<basename of the value>` is the same artifact. A
-"no such file" on a path present in `path_to_index` is this join, never a missing index.
-
-The artifact is compact JSON, one top-level key or array record per line, with `call_sites` last.
 A `call_sites` record names `caller`, `callee`, and `line`. A PHP call site adds `receiver` when it
 has one; other languages keep it in `callee`. Any call site adds `passes_caller_params: true` only
 when an argument forwards a caller parameter.
 
-Inspect each file artifact's `analysis_status`, `artifact_truncated`, and unavailable/truncated
-dimensions before using its maps. For `degraded`/`unsupported` or truncated artifacts, read the
-entire sealed source directly and treat streaming signals only as navigation — an omitted/capped
-array is not evidence that a function, call, or vulnerability is absent. Record the resulting
-specialist review through the normal analysis-result/queue lifecycle; that durable receipt clears
-the non-overrideable debt before Verify + Variant. A full direct review closes `clean`, `finding`,
-or `suspicious`, never `skipped`: skip means semantic review did not happen and cannot satisfy
-structural-review debt, even when the architect classified the file as `skip`.
+A file whose status is not `complete`, or whose artifact is truncated, needs a direct read of its
+whole sealed source: its arrays are navigation only, and an omitted or capped array is not evidence
+that a function, call, or vulnerability is absent. The packet's queue or lane manifest marks each
+such file with its structural debt. Record the resulting review through the normal
+analysis-result/queue lifecycle; that durable receipt clears the non-overrideable debt before
+Verify + Variant. A full direct review closes `clean`, `finding`, or `suspicious`, never `skipped`:
+skip means semantic review did not happen and cannot satisfy structural-review debt, even when the
+architect classified the file as `skip`.
 
 ---
 
@@ -111,22 +108,19 @@ fuzzers, debuggers, sanitizer reproducers, and every repository-built binary exe
 the audited `vigil assess kali ...` surface. A host-side `which clang`, build, seed check, or
 "quick local" fuzzer run violates this boundary even when it sends no network traffic.
 
-Before the first build, harness launch, or repository-built binary execution, load the runtime
-path-mapping and containment contract in `agent/skills/code-fuzz-campaign/SKILL.md` ("Tools and
-execution boundary"); an input that cannot be mapped beneath the engagement mount ends in a blocked
-handoff, never a host-side fallback.
+Fuzz builds, seed checks, campaigns, minimization and crash reproduction run through
+`vigil assess fuzz` (`vigil assess contract fuzz`): it stages Vigil's runtime driver, checks the
+config's source identity and the sealed snapshot, and runs as an audited kali command, so
+containment and identity are enforced in code. `agent/skills/code-fuzz-campaign/SKILL.md` holds
+the campaign procedure and the path mapping for any other repository-built binary you run through
+`vigil assess kali exec`; an input that cannot be mapped beneath the engagement mount ends in a
+blocked handoff, never a host-side fallback.
 
-**When code analysis does reach for `vigil assess kali ...`** (a fuzz campaign or binary-triage
-pass that runs a tool through the runtime), the same coverage-map discipline from
-`agent/shared-constraints.md` §2b applies unchanged: search `command-run list --q <keyword>
---show-matches` before probing, and fetch a candidate's preview with `command-run get <id>` before
-citing it — `success=true` only means `return_code=0`, not that the run answered your question.
-Pass your dispatch's `authorized_phase` as `--phase`; kali records the matching code audit tag.
-The code-specific reading of "new coverage": the only campaign to skip is
-the identical binary + corpus + flags combination already run to completion — a new sanitizer,
-dictionary, seed corpus, or harness change is new coverage even against the same target. Full
-decision table:
-`agent/references/runtime-guides/command-history-auditing.md`.
+Runtime commands follow the coverage-map rule in `agent/shared-constraints.md` §2b. Pass your
+dispatch's `authorized_phase` as `--phase`; kali records the matching code audit tag. For a
+campaign, only the identical binary + corpus + flags combination already run to completion adds
+no coverage; a new sanitizer, dictionary, seed corpus, or harness change is new coverage against
+the same target.
 
 Git provenance and churn are ingest-time metadata on the backend repository record. The sealed
 snapshot deliberately contains no `.git`, and specialists do not run ambient Git against the

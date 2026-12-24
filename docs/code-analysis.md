@@ -44,21 +44,25 @@ vigil assess --help    # first run bootstraps the parser toolchain
 
 Static source review runs on the host. Builds, repository binaries, sanitizers,
 and fuzz campaigns run through the audited Kali runtime. With Docker running, the first audited
-command starts Kali when needed. Let the operator check the toolchain for the selected campaign:
+command starts Kali when needed.
+
+Fuzzing goes through `vigil assess fuzz`. Each action stages Vigil's shipped runtime driver
+under the engagement by content digest (`tools/fuzz-state/driver/`) and runs it in the runtime
+as an audited Kali command. The verb refuses a campaign config whose source identity is stale,
+builds only from the sealed snapshot, and runs only a binary that a passing build of the current
+source generation produced. Check the toolchain for the selected campaign first:
 
 ```bash
-vigil assess kali exec --technique FUZZ --intent "verify fuzz compiler and engine toolchain" \
-  --probe-kind baseline --phase code-hunt --timeout 60 -- \
-  sh -c 'command -v clang && clang --version'
+vigil assess fuzz check-toolchain --config tools/fuzz-state/campaigns/<campaign_id>.json
 ```
 
-Check AFL++ and its compiler wrapper through the same audited surface only when
-the selected campaign uses that engine. A libFuzzer-only target does not need
-AFL++. `vigil doctor` covers the core operator prerequisites; the code operator
-and fuzz engineer check campaign-specific tools, source mounts, and build inputs.
-If an input cannot be reached inside the engagement mount, repair that boundary
-before execution. The [fuzz workflow](../agent/phases/code-phase-4-fuzz.md) owns
-the campaign procedure.
+Without `--config` it reports the compilers, fuzz engines and build tools on the runtime path;
+with one it also fails when a tool that config's engine or build steps need is missing, so a
+libFuzzer-only target does not need AFL++. A campaign whose budget exceeds the blocking
+`--timeout` runs as `fuzz campaign --job`, an audited `kali job`. `vigil doctor` covers the
+core operator prerequisites. If an input cannot be reached inside the engagement mount, repair
+that boundary before execution. `vigil assess contract fuzz` lists every action and config
+field, and the [fuzz workflow](../agent/phases/code-phase-4-fuzz.md) owns the campaign procedure.
 
 ## Starting the operator
 
@@ -133,17 +137,23 @@ vigil assess code-coverage --cwe-matrix
 vigil assess code-coverage --require-gate-pass   # optional strict quality-remediation exit signal
 ```
 
-Source-identity, current-structural-metadata, and unreviewed-structural-debt
-integrity blockers cannot be forced. Ordinary phase-completion blockers may be
+Each blocker names a sample of the files, findings or queue items it counts, how many it left
+out, and the read that lists them all. Source-identity, current-structural-metadata, and
+unreviewed-structural-debt blockers cannot be forced. Ordinary phase-completion blockers may be
 crossed only with:
 
 ```bash
 vigil assess transition-phase <target> --force --reason "<why>"
 ```
 
-which records a durable override decision. A weak quality score should trigger
-more focused review; `--require-transition-ready` remains the read-only authority
-for the target phase's actual blocker set.
+which records a `forced_transition_override` decision naming each blocker. A completed code
+track asserts zero durable debt, so `complete` cannot be forced past coverage or readiness
+debt; there `--force` opens only the deliverable QC blockers (blind triage, submission QC and
+report QC). `--require-transition-ready` marks each blocker that cannot be forced. A weak
+quality score should trigger more focused review; `--require-transition-ready` remains the
+read-only authority for the target phase's actual blocker set. A successful transition prints
+a `Next:` block: the phase tracker, the phase doc to run, the counts, and how to preview the
+following edge.
 
 ## Re-classifying a reviewed file
 

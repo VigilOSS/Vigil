@@ -80,8 +80,12 @@ Use `--no-target-traffic` instead of `--rate-budget` for a genuinely offline lan
 The emitter reads the engagement's `customer`, `platforms`, and
 `tenant_reference_paths` from `scope.json`, validates every tenant reference, and
 captures the canonical packet atomically with registration. Send only the receipt's short
-`launch_message` to a fresh native child; the message points to its packet path and digest.
-The optional prompt-context JSON shape is documented in
+`launch_message` to a fresh native child. It names the `dispatch_id` and tells the child to run
+`vigil assess agent packet <agent-id>` first, which verifies the captured packet against its
+recorded digest and refuses on a mismatch. For the shared `osint-analyst` and `report-writer`
+roles the packet names `agent/shared-constraints-blue.md` as the one constraints bundle. The
+receipt reports what the dispatch left to a default, what it did not record, and in-progress
+dispatches against the client concurrency budget (advisory). The optional prompt-context JSON shape is documented in
 [`dispatch-template.md`](../agent/references/runtime-guides/dispatch-template.md).
 
 Blue roles are `alert-triage-specialist`, `investigator`, `incident-verifier`, and
@@ -142,6 +146,10 @@ neither the `report` nor the `complete` gate inspects proposal rows. Record that
 operator `vigil assess log` entry; for a confirmed high or critical finding whose containment is
 not executed, the `report` gate requires
 `vigil assess log operator "<title>" no_containment_required <slug> --actor-kind operator`.
+The row clears only the findings it names; a row that names none counts only while exactly one
+confirmed high or critical finding is open, so its subject is unambiguous. The same edge prints
+an advisory, never a block, naming open findings that still have no review verdict, so the report
+can state each disposition (`vigil blue verify`).
 
 Other recording verbs: `vigil blue tier` (current tier on a finding),
 `vigil blue verify` (blue verification vocabulary mapped onto CLI storage),

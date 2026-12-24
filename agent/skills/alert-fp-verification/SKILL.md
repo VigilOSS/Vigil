@@ -1,6 +1,6 @@
 ---
 name: alert-fp-verification
-description: L3 five-check verification protocol for blue alerts — symmetric evidence bar, structured counter-checks, multi-perspective voting, and the shared seven-value verification status
+description: L3 five-check verification protocol for blue alerts — symmetric evidence bar, structured counter-checks, evidence adjudication of escalated checks, and the shared seven-value verification status
 origin: Vigil
 ---
 
@@ -32,7 +32,7 @@ investigator's annotations are inputs, never trusted on their own.
 ## Always-active references
 
 - `agent/rules/triage.md` — disposition vocabulary (rule 3), symmetric
-  evidence bar (rule 4), devil's advocate mandate (rule 15), severity ↔
+  evidence bar (rule 4), legitimate-actor hypotheses (rule 15), severity ↔
   technique alignment (rule 16).
 - `agent/shared-constraints-blue.md` — tenant scope, read-only by default,
   artifact chain of custody, UTC, dispatch handoff conventions,
@@ -69,34 +69,35 @@ investigator's annotations are inputs, never trusted on their own.
   pulled `login` audit but did not pull `token` audit, and Check 4
   reproduction needs the token feed). Every cross-source pull lands in
   the audit pipeline with the same envelope as the investigator's pulls:
-  `--technique`, `--intent`, `--phase verify`, `--scope-host <tenant>`.
-- `vigil assess finding verify <slug> --status <status>` — record the shared
-  verification status. Terminal decisions cite proof receipts from one completed
-  independent verifier run; `false_positive` additionally supplies a completed
-  structured counter-check.
+  `--technique` (a MITRE ATT&CK id, or an IR tag such as `CORRELATION` or
+  `AUDIT-PULL`; host-exec refuses anything else in a blue engagement),
+  `--intent`, `--phase verify`, `--scope-host <tenant>`.
+- `vigil assess finding verify <slug> --status <status> --agent-id <your-dispatch-agent-id>`
+  — record the shared verification status, attributed to this dispatch.
+  Terminal decisions cite proof receipts from one completed independent verifier
+  run; `false_positive` additionally supplies a completed structured
+  counter-check.
 - `vigil assess log` — one closing activity entry per dispatch (see
   Closing Sequence). Per-check outcomes live in the verification
   payload's `details.checks[]`, and every pull is already a host-exec
   row in `vigil assess command-run list`.
 - `vigil assess artifact register` — register devil's-advocate research
-  notes, voting-request artifacts, and any new evidence the verifier
-  pulled with `kind=ir_evidence`.
+  notes and any new evidence the verifier pulled with `kind=ir_evidence`.
 - `vigil assess agent handoff --agent-id <agent-id> --from-json <path>` — close the verifier
-  dispatch with top-level `coverage_gaps` and, under `extras`, `disposition`,
-  `evidence_refs`, and the voting outcome (if any).
+  dispatch with top-level `coverage_gaps` and, under `extras`, `disposition`
+  and `evidence_refs`.
 
 ## Methodology — Five-Check Protocol
 
 ### Preamble
 
-The four-outcome vocabulary (PASS, KILL, DOWNGRADE, ESCALATE), the evidence-symmetry
-bar behind it, and the Multi-Perspective Voting escalation are owned by
-`agent/skills/code-finding-verification/SKILL.md`'s "Methodology — Five-Check
-Protocol" section — read it once for the rigor bar, then apply the same discipline
-here against telemetry instead of source code. PASS closes toward `confirmed`, KILL
-closes toward `false_positive`, DOWNGRADE narrows severity, and an unresolved ESCALATE
-routes to voting below. "Symmetric Evidence Rule" states how the five checks resolve
-to one of the shared verification statuses.
+The four-outcome vocabulary (PASS, KILL, DOWNGRADE, ESCALATE) and the evidence-symmetry
+bar behind it are owned by `agent/skills/code-finding-verification/SKILL.md`'s
+"Methodology — Five-Check Protocol" section — read it once for the rigor bar, then apply
+the same discipline here against telemetry instead of source code. PASS closes toward
+`confirmed`, KILL closes toward `false_positive`, DOWNGRADE narrows severity, and an
+ESCALATE goes to "Evidence Adjudication" below. "Symmetric Evidence Rule" states how
+the five checks resolve to one of the shared verification statuses.
 
 Each check below keeps the code-mode check's name and evidence discipline; only the
 evidence source and platform vocabulary change — telemetry and tenant-ref citations
@@ -159,7 +160,7 @@ target at the alleged time?
   ambiguous (commercial VPN exit serving both legitimate and abusive
   traffic), the session continuity question cannot be answered from
   the registered artifacts alone. Record the specific ambiguity in
-  the check's `details.checks[]` entry and route to voting.
+  the check's `details.checks[]` entry (see Evidence Adjudication).
 
 **Recorded as** a `details.checks[]` entry, e.g. `{"check": 1, "result": "PASS",
 "evidence_ref": <artifact-id>, "rationale": "matched actor <email> sign-in at <UTC>;
@@ -216,7 +217,7 @@ target / time window? Silence here is informative but not determinative.
   than the original alert claimed.
 - **ESCALATE:** the corroborating control's coverage is contested
   (was the EDR truly healthy for that window? was the proxy in
-  monitor-only mode for that user?). Route to voting.
+  monitor-only mode for that user?).
 
 **Silence-is-evidence rule:** silence in a control is only KILL
 evidence when the verifier can cite the control's coverage of the
@@ -283,7 +284,7 @@ devices).
 - **ESCALATE:** the config's coverage of the alleged technique is
   contested (vendor docs disagree with tenant config, the policy was
   changed mid-window, the actor was moved between groups during the
-  alleged session). Route to voting.
+  alleged session).
 
 ### Check 4: Exploitation feasibility — Reproduce-or-Constraint
 
@@ -360,15 +361,18 @@ two bypass routes:
 - **ESCALATE:** reproduction attempted but the cross-source pull
   returned ambiguous data (e.g., the `token` feed has a 4-minute
   delay against `login`, and the alleged action straddles the
-  edge). Route to voting.
+  edge).
 
 ### Check 5: Devil's advocate (Trail of Bits FP-check methodology, mandatory)
 
-**ASSUME THE FINDING IS WRONG.** Enumerate at least one legitimate
-explanation per the `triage.md` rule 15 list, then attempt to
-support it with same-bar evidence.
+Assume the finding is wrong. Test the legitimate-actor explanations the
+evidence makes plausible for this alert, and try to support each with
+same-bar evidence. The list is a search guide, not a quota: an MDM-job
+hypothesis on an AWS access-key alert is noise. Check 5 is done when every
+hypothesis the evidence leaves open has a `devils_advocate[]` entry with
+its counter-evidence and outcome.
 
-**Standard legitimate-actor hypotheses (from triage.md rule 15):**
+**Common legitimate-actor hypotheses and where to look (`triage.md` rule 15):**
 
 - **Delegated mailbox owner** — the alleged actor is the mailbox
   delegate, reading a shared inbox from their own device. Search:
@@ -409,14 +413,13 @@ activity" — is not sufficient to false-positive.
 
 **Outcome:**
 
-- **PASS (survives):** cite what you tried to disprove across the
-  legitimate-actor hypotheses, the evidence you inspected for each,
-  and why each hypothesis fails. Silence across the hypotheses is
-  not survival — silence is undischarged. The verifier states
-  explicitly "considered delegated-mailbox: ruled out per Gmail
-  delegate list artifact <id>; considered MDM-scheduled: ruled out
-  per Intune policy artifact <id>; considered red-team: ruled out
-  per change-ticket artifact <id>" etc.
+- **PASS (survives):** cite each hypothesis you tested, the evidence
+  you inspected for it, and why it fails. Silence across the
+  hypotheses is not survival — an untested plausible hypothesis is
+  undischarged. Good: "considered delegated-mailbox: ruled out per
+  Gmail delegate list artifact <id>; considered red-team: ruled out
+  per change-ticket artifact <id>". Bad: "no benign explanation
+  found".
 - **KILL (DA succeeds with same-bar evidence):** record the
   hypothesis, the cited evidence (artifact IDs + tenant-ref sections
   + change-ticket numbers), and the explanation of why this
@@ -428,7 +431,7 @@ activity" — is not sufficient to false-positive.
   Severity drops; finding remains live.
 - **ESCALATE:** counter-argument is plausible but rests on
   assumptions — the user has not yet confirmed travel, the change
-  ticket exists but for a different scope. Route to voting.
+  ticket exists but for a different scope.
 
 ## Symmetric Evidence Rule (callout)
 
@@ -451,7 +454,8 @@ either direction.
 
 ## Verification Status — shared seven-value contract
 
-Verbatim from `agent/rules/triage.md:53-70`:
+The vocabulary is `agent/rules/triage.md` rule 3; `vigil assess contract "finding verify"`
+is the authority for the live enum. What each status needs here:
 
 | Status | Meaning | Evidence required |
 |-------------|---------|-------------------|
@@ -459,7 +463,7 @@ Verbatim from `agent/rules/triage.md:53-70`:
 | `confirmed` | Adversarial activity reproduced or cross-source corroborated | Check 1-4 PASS (or PASS-with-DOWNGRADE); Check 5 survives with cited disproof attempts; healthy independent proof receipts |
 | `false_positive` | Benign explanation cited at finding's rigor bar | At least one check KILL with same-bar counter-evidence; no contradicting evidence in other checks; completed structured counter-check and healthy proof receipts |
 | `downgraded` | Adversarial primitive confirmed but narrower impact than rule's claim | At least one check DOWNGRADE; remaining checks PASS or DOWNGRADE; severity reduced; `details.severity_rationale` updated |
-| `disputed` | Evidence ambiguous; routes to multi-perspective voting OR external escalation (vendor, on-call, legal) | At least one check ESCALATE that voting did not resolve; FOR / AGAINST summary in handoff |
+| `disputed` | Evidence ambiguous; held for the operator to re-dispatch or escalate externally (vendor, on-call, legal) | At least one check ESCALATE that adjudication could not resolve; the evidence on each side and the settling proof recorded (see Evidence Adjudication) |
 | `pending_runtime_proof` | Material runtime uncertainty remains | Name the exact proof required in `--next-test-file` (confirming and falsifying observations; `vigil assess contract finding verify`); do not claim a terminal decision |
 | `blocked` | Required check could not run | Record the missing precondition in `details.block_reason` |
 
@@ -474,6 +478,7 @@ seven-value list. There is one stored field and no blue-specific shadow vocabula
 ```bash
 vigil assess finding verify <slug> \
   --status confirmed \
+  --agent-id <your-dispatch-agent-id> \
   --reason "Five-check complete: Checks 1-4 PASS, Check 5 survives" \
   --proof-receipt-id <proof-receipt-id-1> \
   --proof-receipt-id <proof-receipt-id-2> \
@@ -487,6 +492,7 @@ vigil assess finding verify <slug> \
       {"check": 5, "result": "PASS", "evidence_ref": <id-3>}
     ],
     "evidence_refs": [<id-1>, <id-2>, <id-3>],
+    "mitre_techniques": ["T1078.004", "T1114.003"],
     "confidence": "high",
     "severity_rationale": "Three independent telemetry streams corroborate; legitimate-actor hypotheses ruled out per artifact <id-3>"
   }'
@@ -496,6 +502,7 @@ vigil assess finding verify <slug> \
 
 ```bash
 vigil assess finding verify <slug> --status false_positive \
+  --agent-id <your-dispatch-agent-id> \
   --reason "DA hypothesis confirmed: delegated mailbox owner" \
   --counter-check-file counter-check.json \
   --details-inline '{
@@ -528,12 +535,14 @@ and `proof_receipt_ids` cited by that decision. Record the actual observation.
 ```bash
 vigil assess finding verify <slug> \
   --status downgraded \
+  --agent-id <your-dispatch-agent-id> \
   --new-severity medium \
   --reason "Check 4 DOWNGRADE: reproduction confirms sign-in anomaly but not exfil action" \
   --proof-receipt-id <proof-receipt-id-1> \
   --confirm-check-file confirm-check.json \
   --details-inline '{
     "severity_rationale": "Sign-in from unfamiliar IP confirmed (Check 1 PASS) but no subsequent OAuth grant or mailbox-rule activity in session (Check 4 DOWNGRADE)",
+    "mitre_techniques": ["T1078.004"],
     "checks": [
       {"check": 1, "result": "PASS", "evidence_ref": <id-1>},
       {"check": 4, "result": "DOWNGRADE", "evidence_ref": <id-2>, "rationale": "no OAuth grant or mailbox rule in the session window"}
@@ -542,79 +551,45 @@ vigil assess finding verify <slug> \
 ```
 
 `--new-severity medium` is what records the new band, and the transition record keeps the band it
-came from, so neither belongs in `details`.
+came from, so neither belongs in `details`. `mitre_techniques` and `severity_rationale` ride the
+same write so severity and technique stay aligned (`triage.md` rule 16) without a later edit.
 
 `disputed`:
 
 ```bash
 vigil assess finding verify <slug> \
   --status disputed \
+  --agent-id <your-dispatch-agent-id> \
   --reason "Check 5 ESCALATE: travel-approval ticket exists but covers different window" \
   --details-inline '{
-    "respond_review": {
-      "FOR": "Sign-in IP outside ASN baseline; post-signin mailbox-rule unexplained",
-      "AGAINST": "Travel-approval ticket #4521 covers 2026-05-15 to 2026-05-22; sign-in IP geo-resolves to listed destination city",
-      "BLOCKER": "Travel-approval window ends 2026-05-22T17:00Z; alert sign-in at 2026-05-22T22:14Z — 5h after ticket end. Need user confirmation of late return.",
-      "next_action": "Out-of-band user confirmation of travel return time"
-    }
+    "checks": [
+      {"check": 5, "result": "ESCALATE", "evidence_ref": <id-ticket>, "rationale": "Travel-approval window ends 2026-05-22T17:00Z; alert sign-in at 2026-05-22T22:14Z, 5h after ticket end"}
+    ],
+    "devils_advocate": [
+      {"hypothesis": "traveling_user", "counter_evidence_ref": <id-ticket>, "outcome": "unresolved",
+       "for": "Sign-in IP outside ASN baseline; post-signin mailbox rule unexplained (artifact <id-rule>)",
+       "against": "Ticket #4521 covers 2026-05-15 to 2026-05-22; sign-in IP geo-resolves to the listed destination city"}
+    ],
+    "required_followup": ["Out-of-band confirmation of the user's return time on 2026-05-22"]
   }'
 ```
 
-## Multi-Perspective Voting Protocol
+## Evidence Adjudication
 
-Entered when any of Checks 1-5 returns ESCALATE: a second verifier
-dispatch with explicit disagreement scope, then operator decision.
+An ESCALATE means the registered evidence fits neither PASS nor KILL. Argue both sides from it:
+FOR (the investigator's evidence and the checks that passed) and AGAINST (the hypothesis or
+contradicting observation, and the assumption it rests on). Group observations that share a
+premise, feed or assumption into one evidence group, so two rules reading the same audit feed count
+once. Decide from the strongest complete proof, never from how many reviewers lean one way. When a
+targeted cross-source pull can close the gap, run it and decide again.
 
-**When to invoke voting:**
-
-- Reachability evidence is incomplete (the L2 investigator did not pull
-  a sibling feed, and the cross-source pull the verifier ran returned
-  ambiguous data).
-- A detection control's coverage of the relevant surface is contested.
-- A tenant config gate's effective state during the alleged window
-  cannot be re-derived from the artifacts.
-- A reproduction attempt landed partial cross-source evidence.
-- A devil's-advocate hypothesis is plausible but rests on assumptions
-  (e.g., user travel not yet confirmed out-of-band).
-- The legitimate-actor explanation requires implicit invariants the
-  tenant ref does not document.
-- Two reasonable IR analysts could disagree on the disposition.
-
-**Voting procedure:**
-
-1. **Document FOR the finding:**
-   - Investigator's evidence_refs and timeline
-   - Verifier's Check 1-4 PASS outcomes (or PASS-with-DOWNGRADE)
-   - Why the devil's advocate counter-argument is incomplete
-2. **Document AGAINST the finding:**
-   - DA hypothesis from Check 5
-   - Specific artifact IDs supporting the counter-argument
-   - The assumption(s) the counter-argument depends on
-3. **Present both perspectives to the operator** with the verifier's
-   recommendation and confidence level.
-4. **Operator may dispatch a second verifier** with both perspectives
-   and the named ESCALATE'd check. The second verifier reads the same
-   artifacts independently and produces its own PASS/KILL/DOWNGRADE
-   on the contested check.
-5. **Majority of two-of-three decides** (original verifier + second
-   verifier + operator). Record the vote in the activity log and the
-   handoff.
-
-**Voting request format:**
-
-```
-VOTING REQUEST: <finding-slug>
-ESCALATED CHECK: <1-5>
-FOR:    <one-paragraph: evidence supporting verified>
-AGAINST: <one-paragraph: evidence supporting false_positive>
-RECOMMENDATION: <verifier's lean — confirmed | downgraded | false_positive — with confidence label>
-BLOCKER: <what specific evidence would resolve the ambiguity>
-RECOMMENDED NEXT PULL: <the cross-source query that would close the gap>
-```
-
-The voting request lands as a registered artifact (`kind=ir_evidence`,
-`finding=<slug>`) so the operator and the second verifier can read it
-without re-deriving the framing.
+When no side closes the check, record `disputed` (template above). The operator reads that record and
+decides whether to re-dispatch a verifier, obtain an out-of-band confirmation, or escalate externally.
+The record is done when it names the contested check, the strongest evidence on each side by
+artifact id, the assumption each side rests on, and the pull or confirmation that would settle it
+(`details.required_followup`). "Evidence ambiguous" alone settles nothing; "ticket #4521 ends
+2026-05-22T17:00Z, sign-in at 22:14Z; needs the user's confirmed return time" tells the operator
+exactly what to get.
 
 ## Activity Log Convention
 
@@ -623,33 +598,32 @@ Per-check outcomes are recorded once, in the verification payload's
 checks that PASS quickly; the report-writer renders the per-finding
 verification narrative from there. Every pull is already a host-exec row in
 `vigil assess command-run list`. The dispatch writes one closing activity entry
-(Closing Sequence step 5), whose metadata the role's closing verbs in
+(Closing Sequence step 4), whose metadata the role's closing verbs in
 `agent/agents/incident-verifier.md` define. Activity full-text search covers
 title, action, result and body, not metadata, so put the finding slug and
 disposition in the title.
 
 ## Closing Sequence
 
-The verifier's dispatch closes with the following steps in order. Skipping
-any step breaks resume-brief, the artifact chain of custody, or the
-handoff schema.
+Before the dispatch ends, the decision, its evidence and the handoff are all recorded; resume-brief,
+the artifact chain of custody and the report read each of them.
 
-1. **Record the decision** via `finding verify --status <verification-status>`.
-   Supply independent proof receipts for terminal decisions and a completed
-   structured counter-check for `false_positive`.
-2. **Register devil's-advocate research notes** if Check 5 produced
+1. **Align severity and MITRE in the decision itself** (`triage.md` rule 16). If the verified
+   impact no longer matches `details.mitre_techniques` (for example downgraded from `critical` to
+   `medium` while the list still reads `T1486` ransomware), put the corrected `mitre_techniques` and
+   `severity_rationale` in the verify write's `--details-inline` and re-band with `--new-severity`.
+   Editing after the verdict costs more: a `finding update` that changes a `details` key on a
+   confirmed or downgraded finding raises claim review (report readiness
+   `finding_claim_review_pending`), which only a verifier dispatch that neither authored nor edited
+   the finding can clear, and `finding update --severity` resets the verdict to `unreviewed`.
+2. **Record the decision** via `finding verify --status <verification-status> --agent-id
+   <your-dispatch-agent-id>`. Supply independent proof receipts for terminal decisions and a
+   completed structured counter-check for `false_positive`.
+3. **Register devil's-advocate research notes** if Check 5 produced
    substantive notes (delegate-list dump, change-ticket export,
    on-call-calendar slice). Register as
    `kind=ir_evidence`, `--finding <slug>`.
-3. **Register the voting-request artifact** if a check ESCALATEd. The
-   artifact is the durable record of the FOR/AGAINST framing.
-4. **Run severity ↔ MITRE alignment** per `triage.md` rule 16. If
-   `severity` no longer aligns with `details.mitre_techniques` (e.g.,
-   downgraded from `critical` to `medium` but the technique list still
-   reads `T1486` ransomware), update the finding via
-   `finding update <slug> --details-inline '{"mitre_techniques": [...],
-   "severity_rationale": "..."}'`.
-5. **Record the closing activity entry** (metadata per the role's closing verbs):
+4. **Record the closing activity entry** (metadata per the role's closing verbs):
 
    ```bash
    vigil assess log <agent-id> \
@@ -659,7 +633,7 @@ handoff schema.
      --actor-kind agent --metadata-inline '{"tier":"L3","finding_slug":"<slug>","disposition":"<status>","confidence":"<low|medium|high>"}'
    ```
 
-6. **Emit the handoff JSON** with top-level `coverage_gaps` (open items
+5. **Emit the handoff JSON** with top-level `coverage_gaps` (open items
    the verifier could not close, as `{area, reason, recommended_followup}`
    objects) and, under `extras`, `disposition`, `evidence_refs` (artifact
    IDs, NEVER local paths), `mitre_techniques`,
@@ -683,10 +657,10 @@ handoff schema.
 - **Disposing by elimination.** "Couldn't find evidence" is not KILL.
   "Couldn't find a benign explanation" is not PASS. Both are ESCALATE
   pending the missing pull.
-- **Skipping voting on a real ESCALATE.** The verifier does not have
-  unilateral authority to disposition an ambiguous finding; the
-  voting protocol is the discipline that keeps disposition decisions
-  honest under pressure.
+- **Deciding a real ESCALATE by lean.** An ambiguous check does not
+  become PASS or KILL on the verifier's judgment alone; it is
+  `disputed`, with the evidence on each side and the settling proof
+  named, so the operator can act on it.
 
 ## Reference Block
 
@@ -694,7 +668,7 @@ handoff schema.
   Five-Check Protocol" section this skill's five checks translate to
   blue evidence sources and disposition vocabulary.
 - `agent/rules/triage.md` — disposition vocabulary (rule 3), symmetric
-  evidence bar (rule 4), devil's advocate mandate (rule 15), severity
+  evidence bar (rule 4), legitimate-actor hypotheses (rule 15), severity
   ↔ technique alignment (rule 16).
 - `agent/shared-constraints-blue.md` — dispatch handoff conventions,
   resume hydration, artifact chain of custody, audit pipeline.

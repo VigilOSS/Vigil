@@ -6,14 +6,15 @@ languages: C/C++
 
 # Fuzz Harness Patterns
 
-Harness, sanitizer, and engine reference for `code-fuzz-engineer` (Phase 4). The commands below are
-the argument shapes the audited runtime driver runs inside Kali (`agent/skills/code-fuzz-campaign/SKILL.md`
-"Audited runtime driver"); none of them runs on the host. Harness rules and the six triage gates are
-owned by that skill.
+Harness, sanitizer, and engine reference for `code-fuzz-engineer` (Phase 4). The flags and engine
+invocations below explain what `vigil assess fuzz` builds and runs inside the runtime
+(`agent/skills/code-fuzz-campaign/SKILL.md` "Tools and execution boundary"); you express them as
+campaign config fields and build steps, never as a host command or a `kali exec` of your own.
+Harness rules and the six triage gates are owned by that skill.
 
 ## Sanitizers
 
-- **ASan:** `-fsanitize=address -g -O1 -fno-omit-frame-pointer`, runtime
+- **ASan:** `-fsanitize=address -g -O1 -fno-omit-frame-pointer`, runtime (the config's `run_env`)
   `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1:symbolize=1:abort_on_error=1`. `-O1` is
   for speed with usable stacks; leak detection is noisy for fuzzing; `allocator_may_return_null=1`
   keeps huge allocations from aborting. ASan and MSan cannot share a binary.
@@ -26,9 +27,11 @@ owned by that skill.
 Combined libFuzzer build: compile project objects with
 `-fsanitize=fuzzer-no-link,address,undefined` and link only the fuzz target with
 `-fsanitize=fuzzer,address,undefined`, so libFuzzer's `main()` does not land in every object (this
-matters when the same objects also build normal executables or tests). AFL++ build:
-`CC=afl-clang-lto` (or `afl-clang-fast`/`afl-cc`) with `AFL_USE_ASAN=1 AFL_USE_UBSAN=1`, no
-`-fsanitize=fuzzer`; the CmpLog binary is a separate build with `AFL_LLVM_CMPLOG=1`.
+matters when the same objects also build normal executables or tests). The `address-undefined` and
+`memory` build profiles export these compile flags in `CFLAGS`/`CXXFLAGS`; the link step names its
+own. AFL++ build: the `afl` profile exports `CC=afl-clang-fast` with `AFL_USE_ASAN=1
+AFL_USE_UBSAN=1` and no `-fsanitize=fuzzer`; the CmpLog binary is a separate `afl-cmplog` build
+(`AFL_LLVM_CMPLOG=1`) into `cmplog_binary_path`.
 
 ## Harness Shapes
 
@@ -64,20 +67,20 @@ Sources in order: project fixtures (`test/`, `t/`, `tests/`, `testdata/`, `fixtu
 alternatives, e.g. `find "$root" -path '*/test*' -type f \( -name '*.bin' -o -name '*.dat' \)`),
 a generated smallest valid input (the most valuable seed), small public samples for public formats,
 and mechanical edge cases: empty, single bytes 0x00/0xFF/0x41, header only, header plus one byte,
-maximum header field values, all-zero payload after a valid header. Check that seeds run clean and
-measure their coverage with `-runs=0 -print_coverage=1` before mutating.
+maximum header field values, all-zero payload after a valid header. `vigil assess fuzz seed-check`
+confirms every seed runs clean before mutating.
 
-## AFL++ Quick Reference
+## Engine options
 
-`afl-fuzz -i seeds/ -o out/ -- ./target @@`; add `-c ./target_cmplog` for CmpLog, `-x dict.txt`
-for a dictionary, `-M main` / `-S sec1` for parallel instances; `afl-whatsup out/` for status;
-`afl-tmin -i crash -o crash.min -- ./target @@` to minimize. CmpLog: `-l 1`/`2`/`3` set intensity
-(higher is slower); suffix `A` adds arithmetic solving and `T` transformational solving (`-l 2AT`
-for checksums and length fields), `X` extreme transforms, `R` random colorization.
+The driver derives the options that name paths or budgets from the config: seeds, corpus, and
+crash directories, `-dict`/`-x` from `dictionary_path`, `-c` from `cmplog_binary_path`,
+`-max_total_time`/`-V` and `-max_len`/`-G` from `run_budget`, and minimization (`-minimize_crash`,
+`afl-tmin`) from `fuzz minimize`. `engine_flags` carries the rest; `vigil assess contract fuzz
+--notes` lists what it refuses.
 
-## libFuzzer Quick Reference
+AFL++ (`engine_flags.aflpp`): CmpLog `-l 1`/`2`/`3` set intensity (higher is slower); suffix `A`
+adds arithmetic solving and `T` transformational solving (`-l 2AT` for checksums and length fields),
+`X` extreme transforms, `R` random colorization; `-p <schedule>` picks the power schedule.
 
-`./fuzz_target corpus/ seeds/ -max_total_time=3600 -artifact_prefix=crashes/`;
-`-minimize_crash=1 -exact_artifact_path=crash.min crash`; `-merge=1 merged/ corpus1/ corpus2/` to
-dedupe; `-runs=0 -print_coverage=1` for coverage; useful flags `-max_len=65536`, `-detect_leaks=0`,
-`-print_final_stats=1`, `-use_value_profile=1` (helps with magic comparisons), `-dict=dict.txt`.
+libFuzzer (`engine_flags.libfuzzer`): `-detect_leaks=0`, `-use_value_profile=1` (helps with magic
+comparisons), `-only_ascii=1` for text formats.

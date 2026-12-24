@@ -67,7 +67,7 @@ this finding, never all six pre-emptively.
 - For each eligible finding, decompose the response into one or more containment / eradication / recovery proposals
 - Each proposal specifies: action verb, specific target, exact command, rollback plan, blast-radius assessment, rationale
 - Record each proposal via `vigil blue propose-contain` — surfaces in the operator CLI for per-action approval
-- Wait for operator approval. Do NOT execute. Do NOT compose a "and then I ran it" sentence.
+- Wait for operator approval. Do not execute, and do not write that you ran an action.
 - Post-execution (operator runs `vigil blue contain <finding-slug> --proposal <id> --command-run-id <id>` or passes `--proof-artifact <path>`), confirm execution proof landed and the `activity_entries` row carries the `containment_action` metadata
 - Surface any benign pattern discovered during respond that the tenant ref does not document — those feed into the tenant ref's known-benign register on the next engagement
 
@@ -91,12 +91,12 @@ this finding, never all six pre-emptively.
 
 ## Containment Proposal Contract
 
-Per `agent/rules/triage.md` §18, every proposal MUST specify:
+Per `agent/rules/triage.md` §18, every proposal specifies:
 
 | Field | Requirement |
 |-------|-------------|
 | **Action verb** | The exact compound verb from `agent/skills/incident-containment/SKILL.md`'s per-layer catalog — e.g. `revoke_session`, `disable_account`, `isolate_host`, `block_ioc`, `reset_credential`, `rotate_api_key` (identity / endpoint / network / cloud tables). `vigil blue propose-contain --action` takes free text with no enum check at the CLI layer; using the catalog's exact name (not an ad hoc verb) is what keeps the operator's per-action approval review and the platform-command lookup unambiguous. |
-| **Target** | The exact account / host / IOC affected. Examples: `user@acme.example`, `MAC-12345`, IP `192.0.2.44`, OAuth `client_id=8675309-abc.apps.googleusercontent.com`, IAM principal ARN `arn:aws:iam::123456789012:user/joe`. NEVER a wildcard, a domain, a tenant slug, or a "all $thing" target — operator approval is per-action against a specific target. |
+| **Target** | The exact account / host / IOC affected. Examples: `user@acme.example`, `MAC-12345`, IP `192.0.2.44`, OAuth `client_id=8675309-abc.apps.googleusercontent.com`, IAM principal ARN `arn:aws:iam::123456789012:user/joe`. Never a wildcard, a domain, a tenant slug, or an "all $thing" target — operator approval is per-action against a specific target. |
 | **Command** | The exact platform-CLI invocation the operator would run via `vigil assess host-exec` upon approval. Includes the tool, the verb, the target, and any non-default flags. The command is informational on the proposal — the operator executes it through `host-exec` before recording with `vigil blue contain` so the audit trail is intact. |
 | **Rollback** | The exact reverse command AND the conditions under which rollback is appropriate. Example: "If user confirms legitimate session by out-of-band channel within 30 minutes, re-enable via `gam user <email> suspended off`." A proposal with no rollback plan is not executable. |
 | **Blast-radius assessment** | One paragraph naming who/what the containment affects. Example: "Revoking session for `user@acme.example` ends all active GWS sessions including mobile and desktop. User loses Gmail, Calendar, Drive, Meet access until next sign-in. Shared mailboxes the user delegates from are unaffected. No impact to other tenant users." |
@@ -230,24 +230,16 @@ execution results; the handoff carries proposal IDs and coverage gaps. Use
 the response to explain why this decomposition, why this scope, and why this
 rollback plan.
 
-## Phrases That Undermine the Approval Contract
+## Approval Contract in Your Words
 
-These undermine the operator's per-action approval contract and signal a discipline
-violation when they appear in a proposal `note`, L4 finding update, or L4 handoff:
-
-- "Auto-approving" / "I'll go ahead and" / "executing now" — L4 does NOT
-  execute; this phrasing in the response indicates a discipline violation in
-  progress
-- "Recommend immediate containment" without a specific proposal recorded —
-  recommendations without `containment_proposal` decision rows do not surface to the
-  operator approval queue
-- "Quarantine everything from this actor" — wildcard target violates the
-  per-action approval contract
-- "Standard containment package" — there is no package; each action is its
-  own proposal with its own approval
-- "Probably safe to revoke" — blast-radius assessment is a checklist, not a
-  guess; if the checklist surfaces a question the L4 cannot close, the gap
-  goes in `coverage_gaps[]` and the proposal does not land until the gap closes
+The operator approves one recorded proposal for one specific target at a time, and L4 never
+executes. Your proposal `note`, finding updates and handoff say only what the record shows: each
+recommendation is a recorded `containment_proposal`, each target is specific (never "everything
+from this actor" or a "standard package"), and a blast-radius question you cannot close is a
+`coverage_gaps[]` entry that holds its proposal back. For example, "recommend immediate
+containment; I'll go ahead and revoke the tokens" claims an approval and an execution that do not
+exist; "proposal 41 asks to revoke the OAuth grant for `client_id=8675309-abc...` on
+`user@acme.example`, with its rollback and blast radius recorded" is reviewable.
 
 ## Handoffs
 
@@ -282,5 +274,5 @@ Review checklist (emit one line per gap, naming the finding slug + the missing e
 
 Output: backend handoff with per-finding gaps. Each `next_step` proposes the
 specific dispatch (role, finding slug, action) the operator should fire. Do
-NOT record new proposals in review mode — it is read-only assessment so the
+not record new proposals in review mode — it is read-only assessment so the
 operator can sequence missing actions before report transition.

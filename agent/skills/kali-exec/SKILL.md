@@ -8,8 +8,8 @@ origin: Vigil
 
 > **Use when:** every target-facing call, because all of them go through `vigil assess kali ...`.
 > Pair it with `agent/shared-constraints.md` §2, which owns the execution rules: synchronous calls
-> only for specialists, the `--timeout` ceiling, signalling only your own run, and no host-side
-> probes. This skill covers what the per-verb mechanical layers don't tell you.
+> only for specialists, the `--timeout` default and ceiling, signalling only your own run, and no
+> host-side probes. This skill covers what the per-verb mechanical layers don't tell you.
 
 `vigil assess kali` runs Kali tools inside the runtime container. It writes a queued audit row
 before exec, streams stdout/stderr to `${ENGAGEMENT_DIR}/scans/kali/<run-id>.{out,err}` from line
@@ -19,7 +19,7 @@ one, and finalizes the row on exit.
 
 - `vigil assess list-commands --kali-only [--phase <tag>] [--grep <tool>]` is the catalog of every
   verb (typed wrappers, the `exec`/`job` fallbacks, the `sweep` fan-out, and the
-  `sweep-orphans`/`tool-help` maintenance verbs), each with a one-line use.
+  `stop`/`sweep-orphans`/`tool-help`/`gf` maintenance verbs), each with a one-line use.
 - `vigil assess kali <verb> --help` gives live flag spellings and defaults.
 - `vigil assess contract kali <verb>` gives the schema, helper defaults, common mistakes and an
   example. It is generated from the same source as argparse, so it is always current.
@@ -44,6 +44,11 @@ The exit code carries the run's verdict:
 | `7` | The target response is in the JSON, but the terminal audit row never became durable. Reconcile with `kali sweep-orphans` instead of re-probing the target. |
 | `141` | The reader of stdout went away, so the JSON never arrived. It overrides every status above, but a refusal that reached stderr still stands. |
 
+A stdout/stderr preview longer than its cap keeps its head and tail around one marker:
+`[truncated <N> of <TOTAL> bytes from the middle; full output: <path>; read any range: vigil assess
+command-run get <run_id> --live --offset <byte> --max-bytes <n>]`. The run's file keeps the whole
+output, so read the missing range before concluding something is absent.
+
 The fan-out verbs (`kali sweep`, `arjun-sweep`) exit non-zero only when every arm failed (with the
 shared status's code, or `3` for a mixed set). A few dead arms still exit `0`, with
 `failed`/`failed_by_status`/`failed_methods` in the JSON and a stderr line. Those arms are holes,
@@ -66,18 +71,25 @@ Quoting gotcha: argparse claims an `--extra-args` value that starts with a typed
 
 | Mode | Who | When |
 |------|-----|------|
-| Synchronous | every dispatched specialist | all target-facing work, light or heavy. The call blocks and finalizes its audit row on exit. On `--timeout` the CLI sends SIGTERM, then SIGKILL after 5 s, and records `timed_out=true`. |
-| `kali job start` | operator only | one authorized sweep that must outlive a dispatch, never a per-step loop or a parallel fan-out. It returns a job id, runs under `dtach` in the container, and is managed with `kali job status` / `tail` / `stop <id>`. |
+| Synchronous | every dispatched specialist | all target-facing work, light or heavy. The call blocks and finalizes its audit row on exit. On `--timeout` (default 300 s) the CLI sends SIGTERM, then SIGKILL after 5 s, and records `timed_out=true`. `vigil assess kali stop <run_id\|run_uuid>` stops one of your own running calls from another shell. |
+| `kali job start` | operator only | one authorized sweep that must outlive a dispatch, never a per-step loop or a parallel fan-out. It returns a job id, runs under `dtach` in the container, and is managed with `kali job status` / `tail` / `stop <id>`. Its `--timeout` is a hard deadline (default 24 hours). |
 
 If a probe has to outlive your dispatch, say so in the handoff's `next_steps` and the operator
 will run it as a job.
 
 ## Audit-flag mapping
 
-`--technique`, `--intent`, `--probe-kind`, `--phase` and `--timeout` are required on every typed
-verb and `kali exec`. The CLI fails closed without them, because an env-var fallback could
-mislabel the row. `--destructive` marks writes and deletes. `--force` only silences the
-dedup-window warning for an intentional retry. The enums are in `vigil assess contract kali <verb>`.
+`--technique`, `--intent`, `--probe-kind` and `--phase` are required on every typed verb and
+`kali exec`. The CLI fails closed without them, because an env-var fallback could mislabel the row.
+`--timeout` defaults to 300 s; keep it at 600 or less so the run ends inside your harness's call
+limit. `--destructive` marks writes and deletes. `--force` only silences the dedup-window warning
+and the prior-identical-run note for an intentional retry. The enums are in
+`vigil assess contract kali <verb>`.
+
+`--probe-kind` decides coverage credit: `baseline` (the unmodified control request), `payload`
+(a crafted input that tests the class), `exploit` and `replay` record a probe row that can credit
+the `--technique`'s vuln class; `fingerprint` and `cleanup` never do, and a fingerprint run under
+a vuln-class technique says so on stderr.
 
 Attribution resolves from `--agent-id`, then `$AGENT_NAME`, `$VIGIL_AGENT_NAME`, then
 `operator`. A dispatched specialist passes `--agent-id <your dispatch agent_id>`, so the run
@@ -209,7 +221,9 @@ vigil assess kali sweep \
 
 ## Before and after probing
 
-- Search prior runs on the surface first: `vigil assess command-run list --q <keyword>
+- Kali prints a stderr note when this exact command already ran against the same host, with the
+  earlier run's id; read that run before relying on a repeat. To see what else ran on a surface
+  (variants, identities, payload families), search `vigil assess command-run list --q <keyword>
   --show-matches` (`agent/shared-constraints.md` §2b; decision table in
   `agent/references/runtime-guides/command-history-auditing.md`).
 - A 406 or other content-negotiation verdict often comes from an unquoted header that split

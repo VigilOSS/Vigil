@@ -23,7 +23,7 @@ route parameter, then operates on the body ID.
 ## Mechanics
 
 - `--technique IDOR`; `--probe-kind payload` for divergence, `replay` for read-backs, `exploit`
-  for a demonstrated cross-user write. `kali exec` also needs `--intent`, `--phase`, `--timeout`.
+  for a demonstrated cross-user write. `kali exec` also needs `--intent` and `--phase`.
 - Two named identities are required (identity rules and the `--identity-env` two-identity
   carrier: idor-testing "Vigil mechanics"). All target traffic goes through
   `vigil assess kali exec --identity <name> -- curl …`, never a hand-pasted cookie.

@@ -9,7 +9,7 @@ origin: Vigil
 L2 email-content forensics — the playbook the investigator loads when
 `alert-triage` dispatches a phishing-class alert. Primary platform is
 Microsoft 365 / Exchange Online; the Google Workspace analog lives in
-`agent/skills/google-workspaces/SKILL.md` §Gmail content. Same evidence
+`agent/skills/google-workspaces/SKILL.md` §3 (Gmail content). Same evidence
 shape, MITRE mapping, and disposition vocabulary; only the platform CLIs
 differ.
 
@@ -74,7 +74,7 @@ Load before the first command runs. Do not restate linked content.
 | Existing URL scans | `curl -q` GET `https://urlscan.io/api/v1/search/?q=...` and `https://urlscan.io/api/v1/result/{uuid}/` via host-exec | Reads scans urlscan already holds: response chain, DOM, verdicts. **Submitting a scan (`POST /api/v1/scan/`) is refused** — it makes urlscan fetch the attacker URL; see `ioc-enrichment/SKILL.md` "Gate rules". |
 | File / URL / domain reputation | `curl -q` GET against VirusTotal v3 (`/files/{sha256}`, `/urls/{id}`, `/domains/{d}`) via host-exec | Existing reports only; URL submission and rescans are refused. Auth via `-H @"$VT_HEADER_FILE"`. URL IDs are base64url of the URL (see `ioc-enrichment/SKILL.md` §3). |
 | M365 Defender Advanced Hunting (delivery, click-through, post-delivery rules) | `Start-MgSecurityHuntingQuery -Query <kql>` (Microsoft.Graph.Security) via host-exec `--tool pwsh` | Tables: `EmailEvents`, `EmailUrlInfo`, `EmailAttachmentInfo`, `EmailPostDeliveryEvents`, `UrlClickEvents`. Auth via Azure AD app with `ThreatHunting.Read.All`. |
-| GWS Gmail mailflow pivot | `gam`, `gcloud` Reports API (`gmail`, `rules`) | Cross-link `agent/skills/google-workspaces/SKILL.md` §3 (content search) and §Gmail content for full message access via DWD. |
+| GWS Gmail mailflow pivot | `gam`, `gcloud` Reports API (`gmail`, `rules`) | Cross-link `agent/skills/google-workspaces/SKILL.md` §3 (Gmail content search and full message access via DWD). |
 | Offline JSON / header analysis | `jq`, `python3 -c '...'` | Read-only, no host-exec needed; manipulate already-pulled artifacts. |
 | Intel record + linkage | `vigil assess intel record`, `vigil assess finding link --intel <id>` | Records each IOC (sender domain, sender IP, lookalike domain, URL, attachment hash) and links it to the finding. |
 
@@ -93,10 +93,13 @@ Load before the first command runs. Do not restate linked content.
 
 ## Methodology
 
-Six numbered steps: Purpose / Action / Evidence collected / Common
-FPs. Run in order; the verifier's symmetric-evidence bar
-(`triage.md` rule 4) needs every step to land — do not skip even
-when the disposition feels obvious early.
+Six steps, each with Purpose / Action / Evidence collected / Common FPs,
+listed in the order they usually run (later steps read earlier steps'
+artifacts). The goal is a recommendation the verifier can test against
+the symmetric evidence bar (`triage.md` rule 4), and that bar reads all
+six. Done when every step has registered evidence or a `coverage_gaps`
+entry naming why it could not run, including when the disposition looked
+obvious early.
 
 ### Step 1 — Preserve the message
 
@@ -118,14 +121,14 @@ USER_ID=<recipient-upn-or-objectid>
 MSG_ID=<message-graph-id-from-alert>
 TOKEN=$(vigil assess host-exec --tool az \
   --intent "Graph token for phish triage on <finding-slug>" \
-  --technique IR-EVIDENCE --phase investigate --scope-host "$TENANT" \
+  --technique AUDIT-PULL --phase investigate --scope-host "$TENANT" \
   -- az account get-access-token --resource-type ms-graph \
      --query accessToken -o tsv)
 
 vigil assess host-exec \
   --tool curl \
   --intent "preserve raw RFC 822 for phish triage on <finding-slug>" \
-  --technique IR-EVIDENCE \
+  --technique AUDIT-PULL \
   --phase investigate \
   --scope-host "$TENANT" \
   --target-host graph.microsoft.com \
@@ -141,7 +144,7 @@ GMAIL_ID=<gmail-internal-id-from-alert>   # 16-char hex, e.g. 19e1c40646b0e836
 vigil assess host-exec \
   --tool gam \
   --intent "preserve raw RFC 822 for phish triage on <finding-slug>" \
-  --technique IR-EVIDENCE \
+  --technique AUDIT-PULL \
   --phase investigate \
   --scope-host "$TENANT" \
   --target-host gmail.googleapis.com \
@@ -192,8 +195,7 @@ Load-bearing fields for Steps 3–5: `Received` chain,
 `Return-Path`, `Reply-To`, `From`, `X-Originating-IP`.
 
 **Action.** Run `eml-parser` via host-exec
-(`--tool python3 --technique IR-EVIDENCE --phase investigate
---target-host -`), invoking
+(`--tool python3 --technique AUDIT-PULL --phase investigate`), invoking
 `python3 -c "import eml_parser, json, pathlib; ep = eml_parser.EmlParser(
 include_raw_body=False, include_attachment_data=False);
 print(json.dumps(ep.decode_email_bytes(pathlib.Path('<eml-path>').
@@ -264,19 +266,19 @@ DKIM_SELECTOR=selector1  # from Authentication-Results header.s=
 
 vigil assess host-exec --tool dig \
   --intent "live SPF lookup for <finding-slug>" \
-  --technique IR-EVIDENCE --phase investigate \
+  --technique IOC-ENRICH --phase investigate \
   --scope-host "$TENANT" --target-host "$SENDER_DOMAIN" \
   -- dig +short TXT "$SENDER_DOMAIN"
 
 vigil assess host-exec --tool dig \
   --intent "live DKIM lookup for <finding-slug>" \
-  --technique IR-EVIDENCE --phase investigate \
+  --technique IOC-ENRICH --phase investigate \
   --scope-host "$TENANT" --target-host "$SENDER_DOMAIN" \
   -- dig +short TXT "$DKIM_SELECTOR._domainkey.$SENDER_DOMAIN"
 
 vigil assess host-exec --tool dig \
   --intent "live DMARC lookup for <finding-slug>" \
-  --technique IR-EVIDENCE --phase investigate \
+  --technique IOC-ENRICH --phase investigate \
   --scope-host "$TENANT" --target-host "$SENDER_DOMAIN" \
   -- dig +short TXT "_dmarc.$SENDER_DOMAIN"
 ```
@@ -351,7 +353,7 @@ reputation lookups below.
 
 For each Office attachment, run `python3 -m oletools.oleid <f>` and
 `python3 -m oletools.olevba --decode <f>` under host-exec
-(`--technique IR-EVIDENCE --phase investigate`). For each PDF, run
+(`--technique AUDIT-PULL --phase investigate`). For each PDF, run
 `pdfid.py <f>` under the same envelope. Then for each hash, query
 VirusTotal:
 
@@ -360,7 +362,7 @@ HASH=<sha256-of-the-registered-attachment>
 vigil assess host-exec --tool curl \
   --intent "VT file reputation for <finding-slug>" \
   --technique IOC-ENRICH --phase investigate \
-  --scope-host "$TENANT" --target-host virustotal.com \
+  --scope-host "$TENANT" --target-host www.virustotal.com \
   -- curl -q -s -H @"$VT_HEADER_FILE" \
        "https://www.virustotal.com/api/v3/files/$HASH" \
   > "$ENGAGEMENT_DIR/ir/evidence/vt-file-$HASH.json"
@@ -491,7 +493,7 @@ export KQL='EmailEvents
 
 vigil assess host-exec --tool pwsh \
   --intent "Defender EmailEvents pivot for <finding-slug>" \
-  --technique IR-EVIDENCE --phase investigate \
+  --technique AUDIT-PULL --phase investigate \
   --scope-host "$TENANT" --target-host <recipient-upn> \
   -- pwsh -NoProfile -Command \
      'Connect-MgGraph -NoWelcome; Start-MgSecurityHuntingQuery -Query $env:KQL | ConvertTo-Json -Depth 10' \
@@ -655,7 +657,7 @@ NOT execute purge or block actions.
 
 ## Closing Sequence
 
-Run these four steps in order before returning the handoff JSON:
+Before returning the handoff JSON:
 
 1. **Register every durable artifact** via
    `vigil assess artifact register <path> --kind <ir_evidence|ioc_dump>
@@ -689,6 +691,7 @@ Run these four steps in order before returning the handoff JSON:
 
    ```bash
    vigil assess finding link <finding-slug> --intel <intel-id> \
+     --agent-id <runtime-agent-id> \
      --reason "URL <url> recorded as adversarial via urlscan + VT"
    ```
 
@@ -752,7 +755,7 @@ Run these four steps in order before returning the handoff JSON:
   hash from Steps 4–5 routes here.
 - `agent/skills/incident-containment/SKILL.md` — L4 next stop (only
   via L3); consumes `containment_hints`.
-- `agent/skills/google-workspaces/SKILL.md` §Gmail content — GWS-side
+- `agent/skills/google-workspaces/SKILL.md` §3 (Gmail content) — GWS-side
   sister investigation.
 - `agent/skills/m365-signin-investigation/SKILL.md` — M365 sign-in
   side of an AiTM compromise.

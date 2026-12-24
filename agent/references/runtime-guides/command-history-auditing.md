@@ -2,13 +2,21 @@
 description: How to read vigil assess command-run list as a coverage map — use it to pick variants that haven't been probed, not to gate-keep reruns; includes field-interpretation guide for retention/suppression
 ---
 
-# Command History — Coverage Check Before Probing
+# Command History as a Coverage Map
 
 Every `vigil assess kali` call (and `vigil assess host-exec`) lands in the backend's
-`assessment_command_runs` table. `agent/shared-constraints.md` §2b owns the rule: search it before
-probing and read it as a coverage map, not a reuse gate, so that any variant is new coverage. This
-file covers the query shapes, the duplicate decision, and how to read a row's fields. The search
-modes, filters and paging are in `vigil assess contract command-run list`.
+`assessment_command_runs` table. `agent/shared-constraints.md` §2b owns the rule: read it as a
+coverage map, not a reuse gate, so that any variant is new coverage. This file covers the query
+shapes, the duplicate decision, and how to read a row's fields. The search modes, filters and
+paging are in `vigil assess contract command-run list`.
+
+You do not need to search before every probe for exact repeats: before a kali run starts, it
+prints one stderr note when this exact command already finished against the same host earlier in
+the engagement (`note: this exact command already ran against <host> as command run <id> (…)`,
+from `prior_identical_run` on the pre-exec row). The run still proceeds, because a verifier may
+re-run a command for its own receipt; `--force` silences the note. Search the history when you are
+choosing what to probe next on a surface: which variants, identities and payload families already
+ran.
 
 When a prior run genuinely answers your current question, cite its id ("reused command-run
 #142"). Open it with `vigil assess command-run get <id>` first: `success=true` means only
@@ -24,6 +32,7 @@ vigil assess command-run list --target-host app.example.com         # parsed tar
 vigil assess command-run list --timed-out                           # coverage likely incomplete
 vigil assess command-run list --output-attention --json --limit 1000  # output that must not count as trustworthy evidence
 vigil assess command-run get 142                                    # previews and artifact refs
+vigil assess command-run get 142 --live --offset 65536 --max-bytes 65536  # any byte range of the on-disk output
 ```
 
 `--tool-name` is the route-derived label (`nmap`, `command`). The table shows
@@ -50,8 +59,11 @@ row-id sample left rows out. Page through with `--offset 1000, 2000, …` until 
 `command-run list` returns lightweight rows by default, at about 1 KiB per JSON row. They carry
 metadata, hashes, retention status, suppression reasons, artifact refs and
 `stdout_preview_chars` / `stderr_preview_chars`, but not the preview text. Use `command-run get
-<id>` for the full preview (up to 64 KiB, roughly 16k tokens). `--include-output` forces previews
-into a listing; use it only when you need bulk preview text, such as diffing two scans.
+<id>` for the full preview (up to 64 KiB, roughly 16k tokens). A longer output keeps its head and
+tail around a `[truncated <N> of <TOTAL> bytes from the middle; …]` marker naming the file and the
+range reader: `command-run get <id> --live --offset <byte> --max-bytes <n>` reads any part of the
+on-disk output. `--include-output` forces previews into a listing; use it only when you need bulk
+preview text, such as diffing two scans.
 
 ## Interpreting Key Fields
 

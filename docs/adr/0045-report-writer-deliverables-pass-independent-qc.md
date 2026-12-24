@@ -2,6 +2,7 @@
 
 - Status: Accepted — implemented in the decision recorder, final submission export, the
   `complete` phase transition, the submissions desk and the `agent decision` contract
+- Status: amended by [ADR 0050](0050-blind-triage-currency-follows-the-rubric-version.md)
 - Date: 2026-11-13
 - Amends: [ADR 0025](0025-final-external-communications-are-versioned-and-immutable.md), whose
   final export now also binds an independent QC review to the exported package.

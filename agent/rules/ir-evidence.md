@@ -142,7 +142,7 @@ draft. Before classifying outbound email as "attacker-composed," verify:
 Until body/content verification is complete, classify as "attacker-dispatched from
 stolen session" rather than "attacker-composed fraud email."
 
-## 9. Confidence labels are mandatory on attribution claims
+## 9. Attribution claims carry a confidence label
 
 Every attribution claim in evidence files and reports carries a confidence tag from the
 one blue scale, `high | medium | low`, defined against the three gates in §1 by

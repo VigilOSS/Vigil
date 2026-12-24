@@ -29,8 +29,9 @@ with two owners, a mirror that must be pinned, a registration that is easy to mi
 - `agent/scripts/assess/commands/operator_checkpoint.py` — `vigil assess operator-checkpoint`, the operator's own durable state: references plus one intent note, each existence-checked in the write transaction.
 - `agent/scripts/assess/commands/resume_brief.py` — a read that names the reconciling verb for abandoned runs, jobs and host children; only `vigil assess kali sweep-orphans` writes.
 - `agent/scripts/hooks/` — shared host hooks for activity logging, compaction, post-compaction
-  operator rehydration, and session end. Command filtering is deliberately absent (ADR 0019).
-  `goose-hook-adapter.sh` adapts Goose tool names.
+  mode verification and recovery context, and session end. Command filtering is deliberately absent (ADR 0019).
+  `post-tool-log.sh` spools rows it cannot confirm to `.vigil-activity-unrecorded.jsonl`; `assess/commands/log_entry.py`
+  owns the spool's reading and replay. `goose-hook-adapter.sh` maps Goose tools onto the shared logged-tool set.
 - `agent/scripts/assess/lib/audit_enums.py` owns Kali technique and probe-kind enums. Host-side only;
   never copied into the runtime image.
 - `agent/scripts/assess/lib/prompt_census.py` owns the advisory prompt measurements, including
@@ -65,7 +66,7 @@ with two owners, a mirror that must be pinned, a registration that is easy to mi
 - `src/vigil_cli/oob_relay.py` owns the install's OOB relay-slot identity; `oob.py`, `install.py`, `up.py` and `status.py` consume it.
 - `src/vigil_cli/term.py` owns terminal-only Rich rendering and fuzzy selection; callers keep plain/JSON output contracts.
 - `src/vigil_cli/host_tools.py` owns optional host recon install planning for `vigil doctor`; selected-client launch checks stay in `preflight.py`.
-- `src/vigil_cli/client_checks.py` owns client prerequisites, bound-workspace/assets and exact-context hook inspection.
+- `src/vigil_cli/client_checks.py` owns client prerequisites, bound-workspace/assets, exact-context hook inspection and the activity-spool count.
   Historical `OBSERVED` events do not attest current builds or backend hydration.
 - `src/vigil_cli/opencode_launch.py` owns the supported OpenCode range, the operator flags, model/variant
   mapping and generated-launcher exec for every OpenCode start; callers own their workspaces.
@@ -122,7 +123,8 @@ with two owners, a mirror that must be pinned, a registration that is easy to mi
   `_ELIGIBLE_ATTACHMENT_SQL` owns what the attachment picker offers (never internal submission-workspace files);
   `publication_readiness` and `attachment_page` back the read-only readiness and attachment routes in `api/submissions.py`.
   `_packet_review_issue` gates export on a current blind-triage Accept and a current independent report-writer QC pass
-  (`submission_qc_verdict`); `_submission_qc_state` projects selection-specific QC. `state_manager/dispatches.py:record_decision`
+  (`submission_qc_verdict`); blind-triage currency compares the packet's recorded `rubric_version` with the installed
+  rubric's, and a packet without one keeps the byte comparison (ADR 0050). `_submission_qc_state` projects selection-specific QC. `state_manager/dispatches.py:record_decision`
   validates reviewer, writer and editor independence for both QC kinds, including `report_qc_verdict` on the registered `report.md`.
   Body, guidance, and platform fields bind review identity; `app/db.py:_migrate_submission_platform` expands the GHSA constraint after backup.
 - `orchestrator/backend/app/services/activity_feed.py` owns the merged Activity feed (`GET /activity`, `api/activity.py`):

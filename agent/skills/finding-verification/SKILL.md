@@ -45,7 +45,7 @@ This skill operationalizes gates that live elsewhere; read them rather than re-d
   `agent/agents/vulnerability-analyst.md`. These are your reviewer toolkit; they are part of
   your role prompt already.
 - **C1–C7 FP & severity-downgrade gate** — `agent/references/finding-fp-and-severity-gate.md`.
-  Run every confirmed debate-skipped runtime-proven finding through it (data-exposure, write, auth-bypass, race, business-logic): it catches the real-world-impact
+  Run every runtime-proven finding through it before `confirmed`/`downgraded` (data-exposure, write, auth-bypass, race, business-logic): it catches the real-world-impact
   gaps a CVSS-band check misses (no-PII "reads", orphan writes, insider-only enumerability,
   inflated `S:C`/`I:H`).
 - **Severity ↔ CVSS consistency** — `vigil assess contract finding record` owns the matching vector version, score and severity contract.
@@ -78,7 +78,7 @@ For each finding under review:
    BLOCKS report-readiness until an exploit-developer runtime pass completes the extraction and
    re-verifies it `confirmed`/`downgraded`. This is the disposition that keeps blind injections — the class most
    dependent on slow extraction — from being silently dropped at the gate.
-4. **Run the C1–C7 FP & severity gate** (above) on any debate-skipped runtime-proven finding.
+4. **Run the C1–C7 FP & severity gate** (above) on every runtime-proven finding.
 5. **Recompute the CVSS vector** from the reproduced impact; correct `cvss_vector` / `cvss_score`
    if the band drifted.
 
@@ -90,7 +90,8 @@ Write exactly one per reviewed finding (the operator-facing verbs from
 - **Confirmed** — reproduced, severity accurate → `vigil assess finding verify <slug> --status confirmed --reason "..." --proof-receipt-id <id> --confirm-check-file <confirm-check.json>`
 - **Upgraded** — real, severity understated → `vigil assess finding verify <slug> --status confirmed --new-severity <higher> --reason "..." --proof-receipt-id <id> --confirm-check-file <confirm-check.json>`. `--new-severity` applies to any terminal status, so the re-band and the fresh attestation land in one write; `finding update --severity` first would invalidate the verdict being recorded.
 - **Downgraded** — real, severity overstated → `vigil assess finding verify <slug> --status downgraded --reason "..." --new-severity <lower> --proof-receipt-id <id> --confirm-check-file <confirm-check.json>`
-- **Killed** — a completed counter-check falsifies the claim → `vigil assess finding verify <slug> --status false_positive --reason "..." --counter-check-file <counter-check.json> --details-inline '{"kill_reason": "...", "kill_check": <1-5>}'`. Record the rationale in `details.kill_reason` and, optionally, the Methodology check (1-5) that produced the kill in `details.kill_check`. The vulnerability-analyst 8-Question Gate maps onto those checks: `KILL Q1` → 1 (not reproducible), `KILL Q5` → 2 (needs privilege the attacker lacks), `KILL Q7` → 3 (no attacker outcome), and `KILL Q2`/`Q3`/`Q6`/`Q8` → 4 (the C1–C7 gate and its fast kill triggers); a Q4 duplicate is merged, not killed. Without a kill_reason the backend stores your `--reason`. `false_positive` needs a completed counter-check backed by receipts from completed runs, so an experiment that could not run is `blocked` (`--details-inline '{"block_reason": "..."}'`). A kill that still owes a settling test names it in `details.required_followup`; readiness tracks it as `killed_finding_settling_test_outstanding`. When you cannot meet the counter-check bar at all, `--status disputed` is the cheap withdrawal — only `--reason` is required and it still survives a later sweep, so the claim does not come back as `unreviewed`.
+- **Killed** — a completed counter-check falsifies the claim → `vigil assess finding verify <slug> --status false_positive --reason "..." --counter-check-file <counter-check.json> --details-inline '{"kill_reason": "...", "kill_check": <1-5>}'`. Record the rationale in `details.kill_reason` and, optionally, the Methodology check (1-5) that produced the kill in `details.kill_check`. The vulnerability-analyst 8-Question Gate maps onto those checks: `KILL Q1` → 1 (not reproducible), `KILL Q5` → 2 (needs privilege the attacker lacks), `KILL Q7` → 3 (no attacker outcome), and `KILL Q3`/`Q6`/`Q8` → 4 (the C1–C7 gate and its fast kill triggers); a Q4 duplicate is merged, not killed, and a Q2 lead is a draft (below), not a kill. Without a kill_reason the backend stores your `--reason`. `false_positive` needs a completed counter-check backed by receipts from completed runs, so an experiment that could not run is `blocked` (`--details-inline '{"block_reason": "..."}'`). A kill that still owes a settling test names it in `details.required_followup`; readiness tracks it as `killed_finding_settling_test_outstanding`. When you cannot meet the counter-check bar at all, `--status disputed` is the cheap withdrawal — only `--reason` is required and it still survives a later sweep, so the claim does not come back as `unreviewed`.
+- **Draft** (`DRAFT` in the 8-Question Gate) — the behaviour is real but its impact is not meaningful in this engagement (Q2: cosmetic, informational, or a known always-rejected class) → `vigil assess finding update <slug> --status draft --agent-id <your-agent_id>` with the reason in `details`, or an intel note when it is target knowledge rather than a bug. It is not `false_positive`, because the behaviour exists; a draft row stays visible to chaining and later review and never reaches the report as an active info finding.
 - **Runtime proof owed** — evidence holds but the decisive test belongs to another route or assignment (a local build or harness, or a target this review does not hold) → `vigil assess finding verify <slug> --status pending_runtime_proof --reason "..." --next-test-file <next-test.json>`. The next test is the operator's preparation plan: hypothesis, confirming observation, falsifying observation, and a `local`/`live`/`unknown` route hint. Missing access is `blocked` and a rules-of-engagement wall is `details.roe_blocked` instead (`agent/rules/hunting.md`).
 
 For confirmed/downgraded, the completed `confirm_check` records the attempted
@@ -98,10 +99,13 @@ falsification and observed result against the decision's proof receipts; read
 `vigil assess contract finding verify` for its fields.
 
 **Dedup:** merge findings with overlapping `canonical_location` + similar `defect_family` across
-agent prefixes — `vigil assess finding merge <source-slug> <target-slug> "<reason>"`.
+agent prefixes — `vigil assess finding merge <source-slug> <target-slug> "<reason>" --agent-id
+<your-agent_id>`. The `--agent-id` records your dispatch on both findings' transitions, so the
+merging lane is excluded from reviewing the claim it edited; `finding link`, `finding relocate` and
+`finding retract-claim` take it for the same reason.
 
 **Chain-only primitives** stay in the normal finding table: when a finding is real only as part
-of a proved/expected escalation path, `vigil assess finding update <slug>` to populate
+of a proved/expected escalation path, `vigil assess finding update <slug> --agent-id <your-agent_id>` to populate
 `details.chain_required`, `details.chain_rationale`, `details.required_followup`. Do not invent a
 chain-specific status.
 

@@ -27,9 +27,10 @@ Container paths are `/engagements/$ENGAGEMENT_KEY/...`; host-side shell (grep, l
 (`agent/references/tools/recon/wafw00f.md` "WAF-tier rate adjustment table"). A cautious-tier pass routinely surfaces what `-T4` misses — SAN expansion, rDNS vendor
 identification, per-host WAF tiers, dense API clusters — because of the rate, not extra scripts.
 
-The default scan type is `-sT` (connect). Never switch to `-sS`: raw SYN probes are dropped by
-Docker's userland NAT and return 0-open. `--scan-type sV` would replace `-sT` with nmap's root
-default (SYN), so enable versions with `--service-detection` instead.
+The default scan type is `-sT` (connect); `--scan-type sV` runs `-sT -sV`, the same as
+`--service-detection`. `nmap-scan` refuses `--scan-type sS` on Docker Desktop and rootless Docker,
+whose userland NAT drops raw SYN probes (0 open ports on live hosts); `-sS` works only on a
+bridged-network Linux runtime with NET_RAW/NET_ADMIN.
 
 ## 2. Canonical runs
 

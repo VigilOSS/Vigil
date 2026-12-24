@@ -38,14 +38,13 @@ vuln_class: source-disclosure, secrets-exposure
 Go beyond inventory. Convert routes, config fragments, and client logic into hypotheses
 about backend behavior, trust boundaries, auth assumptions, and reachable follow-on attack paths.
 
-### 1. Identify Source Files
-List `<script src>`, `<link stylesheet href>`, inline `<script>` blocks, source map refs.
+### 1. Inventory
 
-### 2. HTML Analysis
-Extract: href/src/action values, hidden fields, data-url/data-api attributes,
-HTML comments, meta tags (canonical, CSRF, API base), inline config (`window.__CONFIG__`).
+Inventory every script, stylesheet, inline script, and source-map reference, and read the HTML and
+CSS for what directory fuzzing cannot see: hidden fields, `data-*` API attributes, comments, inline
+config (`window.__CONFIG__`), and `url()`/`@import` paths.
 
-### 3. JavaScript Analysis
+### 2. JavaScript Analysis
 
 Write the grep pattern to a temp file to avoid shell-quoting issues, then run via `vigil assess kali exec`:
 
@@ -77,7 +76,7 @@ capture, route extraction, URL resolution, secret scanning, and ingestion withou
 depending on optional runtime scripts. Fall back to manual grep for edge cases
 they miss (inline scripts, dynamically loaded chunks, non-standard patterns).
 When scanning saved artifacts for secrets, invoke `trufflehog filesystem` via
-`vigil assess kali exec --technique INFO-DISCLOSURE --intent "secret scan on saved JS/source-map artifacts" --probe-kind fingerprint --phase recon --timeout 600 -- trufflehog filesystem <path> --json --no-update --no-verification`
+`vigil assess kali exec --technique SECRETS-EXPOSURE --intent "secret scan on saved JS/source-map artifacts" --probe-kind fingerprint --phase recon --timeout 600 -- trufflehog filesystem <path> --json --no-update --no-verification`
 against `/engagements/$ENGAGEMENT_KEY/...` paths so the runtime-owned install is used consistently
 and the run lands in the audit pipeline (verification sends each secret to third parties:
 `agent/references/tools/recon/trufflehog.md`).
@@ -103,15 +102,11 @@ load `agent/skills/browser-semantic-analysis/SKILL.md`. Runtime observation shou
 capture the generated request URLs and the baseline-vs-browser delta instead of
 guessing paths from minified code.
 
-### 4. CSS Analysis
-Extract `url()` refs, `@import` paths, source map refs.
+### 3. API Schema Discovery
 
-### 5. API Schema Discovery
-Probe: /swagger.json, /openapi.json, /api-docs, /graphql (introspection), /application.wadl
-
-If an OpenAPI / Swagger spec is accessible, ingest it into the canonical backend assessment state —
-the backend derives the work-buffer row from the same POST, in one transaction (ADR 0013), so
-there is no separate local queue to populate:
+When an OpenAPI / Swagger spec is reachable (the bundle often names its path), ingest it into the
+canonical backend assessment state; the backend derives the work-buffer row from the same POST, in
+one transaction (ADR 0013), so there is no separate local queue to populate:
 
 ```bash
 vigil assess kali exec --technique DISCOVERY \
@@ -126,10 +121,10 @@ vigil assess work-buffer stats
 This creates durable request/service coverage candidates and `api-spec` work items that
 should be routed to `vulnerability-analyst`.
 
-### 6. Source Map Analysis
+### 4. Source Map Analysis
 Fetch .map → extract `sources` array → reconstruct original source for analysis.
 
-### 6a. APP_VERSION / BUILD_HASH / Sentry-release Extraction
+### 4a. APP_VERSION / BUILD_HASH / Sentry-release Extraction
 
 When a vendor product has been fingerprinted from the recon pass, source-maps and minified
 bundles routinely inline build-time constants that pin the deployed version to a specific
@@ -162,7 +157,7 @@ triangulation) can cross-reference package-registry sister-version dates and con
 exact patch level. Per-vendor mapping examples live in
 `agent/references/payloads/version-fingerprint-probes.md`.
 
-### 6b. Vendor-product CSP / CORS re-baseline + deep-enum handoff
+### 4b. Vendor-product CSP / CORS re-baseline + deep-enum handoff
 
 When the source-map fingerprint or the `sources[]` paths inside the .map files (or the
 package-name strings in `chunk-vendors.<hash>.js`) match a vendor product — e.g.,
@@ -179,7 +174,7 @@ expected to harden them; a placeholder surviving into production confirms the op
 did not run the vendor's hardening checklist.
 
 ```bash
-vigil assess kali exec --technique INFO-DISCLOSURE \
+vigil assess kali exec --technique RECON \
   --intent "vendor-product CSP/CORS re-baseline header capture" \
   --probe-kind fingerprint --phase recon --timeout 30 -- \
   curl -sSI -o /engagements/$ENGAGEMENT_KEY/scans/headers_TARGET.txt 'https://TARGET/'
@@ -211,7 +206,7 @@ enumeration, tenant-singleton reads, chain-walks, and IDOR boundedness tests; st
 the first leak misses the full anonymous-readable namespace that the vendor template
 exposed.
 
-### 7. Hypothesis Promotion
+### 5. Hypothesis Promotion
 
 - Hidden admin or support routes: verify whether they sit behind a weaker trust boundary than the main app.
 - Role checks in frontend only: test for direct API access before assuming server-side enforcement exists.

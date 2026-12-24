@@ -1,5 +1,5 @@
 ---
-description: "vigil assess kali troubleshooting and runtime maintenance: install drift (missing verb/flag/skill), backend unreachable, macOS host timeouts and BSD grep, discovery failures, image-drift and .local-host restarts, sizing, dispatch-time guardrails (no broad pkill, docker-exec parallelism), common errors (audit POST 422 phase required, dedup window, dtach missing), and the canonical smoke test"
+description: "vigil assess kali troubleshooting and runtime maintenance: install drift (missing verb/flag/skill), backend unreachable, macOS host timeouts and BSD grep, discovery failures, image-drift and .local-host restarts, sizing, dispatch-time guardrails (stopping one run, docker-exec parallelism), common errors (audit POST 422 phase required, dedup window, dtach missing), and the canonical smoke test"
 skill: kali-exec
 ---
 
@@ -8,7 +8,7 @@ skill: kali-exec
 Use this when `vigil assess kali --help` errors, a verb fails unexpectedly, an audit POST returns
 an unexpected status, a verb, flag or skill a prompt names is missing, the backend is unreachable,
 or a host-side command times out oddly. The execution rules (synchronous calls, the `--timeout`
-ceiling, signalling only your own run, no host-side target traffic) are in
+default and ceiling, signalling only your own run, no host-side target traffic) are in
 `agent/shared-constraints.md` §2.
 
 ## Install drift: a documented verb, flag, or skill is missing
@@ -84,8 +84,8 @@ is installed. BSD grep has no `-P`, so use `grep -E` or `rg`.
   and each one is its own `docker exec`, which stalls at high parallelism
   ([moby#45595](https://github.com/moby/moby/issues/45595)). Keep concurrent synchronous calls
   across all live dispatches to about five.
-- **No broad `pkill`** (`agent/shared-constraints.md` §2). The recipes below are the safe
-  alternatives.
+- **Stop by run, never by binary name** (`agent/shared-constraints.md` §2): parallel lanes share
+  the runtime, so `pkill -f nmap` kills a sibling's scan. The verbs below select by PID.
 
 ## Process cleanup discipline
 
@@ -102,24 +102,30 @@ JOB_ID=$(vigil assess kali job start \
   -- nmap -p- -sV --max-rate 100 -oA /engagements/$ENGAGEMENT_KEY/scans/nmap_full \
      www.example.gov \
   | jq -r '.job_id')
+vigil assess kali job tail "$JOB_ID"   # last 64 KiB; the stderr line names the flags for other ranges
 vigil assess kali job stop "$JOB_ID"   # SIGTERMs only this job's in-container PID and updates its row
 ```
 
+`--timeout` is the job's hard deadline (24 hours when omitted, with a warning). At expiry the job
+gets SIGTERM, then SIGKILL, and reads `failed` with `deadline_exceeded: true`; its command run
+reads `timed_out`.
+
 ### Stopping one synchronous run
 
-Synchronous `kali exec` and every typed verb write the in-container PID to
-`/tmp/vigil-pid-<run_uuid>.pid` for the duration of the run. To stop one from another shell:
+`vigil assess kali stop <run_id|run_uuid>` stops one running synchronous run (`kali exec` or a
+typed verb) from another shell. It reads the run's in-container PID file and sends SIGTERM, then
+SIGKILL after 10 s, to that process tree only. It first leaves a stop marker beside the run's
+spill, so the run's own kali call records the row `killed`; if that call is gone,
+`kali sweep-orphans` finalizes it. It refuses a run that is not running, a host-exec run, and a
+`kali job` run (use `kali job stop`). It sends nothing to a target and takes no audit flags.
 
 ```bash
-vigil assess command-run list --q ffuf --json | jq -r '.[] | select(.status=="running") | .run_uuid'
-vigil assess kali exec --technique META --intent "stop ffuf cleanly" \
-  --probe-kind cleanup --phase recon --timeout 30 -- \
-  sh -c 'kill -TERM "$(cat /tmp/vigil-pid-<run_uuid>.pid)"'
+vigil assess command-run list --q ffuf --json | jq -r '.[] | select(.status=="running") | .id'
+vigil assess kali stop <run_id>
 ```
 
-A timed-out run needs no cleanup. The CLI cascades SIGTERM→SIGKILL into the in-container PID
-before the row finalizes, so a manual `pkill` afterwards could only hit a sibling's later run of
-the same binary.
+A timed-out run needs no cleanup: the CLI cascades SIGTERM then SIGKILL into the run's own
+in-container PID before the row finalizes.
 
 ## Common errors
 
@@ -130,8 +136,11 @@ the same binary.
 | `audit POST 404` after a kali verb | Backend not running | `vigil orchestrator start`, then `vigil status` |
 | `audit POST 422` / `phase required` | `--phase` missing or unknown | Pass your dispatch's `authorized_phase`, or a tag from `vigil assess contract kali <verb>` (source: `kali_audit.ALLOWED_PHASES`). |
 | `audit POST 422` / `technique not in enum` | Unknown `--technique` | Choose from `vigil assess kali <verb> --help`. Use `OTHER` only when no class fits. |
-| `--intent exceeds 400 characters` | Intent too long | Use one line. Context goes in the prompt or notes. |
+| `--intent exceeds 400 characters` | Intent too long (`host-exec` allows 200 and refuses, never cuts, a longer one) | Use one line. Context goes in the prompt or notes. |
 | `dedup window` warning | Same `(command, argv_json)` within `KALI_CLI_DEDUP_WINDOW_SECONDS` (default 30 s). The command still runs, and its row links to the one it supersedes. | Usually an accidental double dispatch, so check first. `--force` marks an intentional re-run: it skips both the warning and the supersede link. |
+| `note: this exact command already ran against <host> as command run <id>` | The same command finished against the same host earlier in the engagement. The run still proceeds. | An identical command against identical input adds no coverage, so read `vigil assess command-run get <id>` before relying on a re-run; a verifier re-running it for its own receipt is fine. `--force` silences the note. |
+| `[truncated <N> of <TOTAL> bytes from the middle; full output: <path>; …]` in a preview | Output longer than the preview cap keeps its head and tail | The file keeps the whole output. Read any range with `vigil assess command-run get <run_id> --live --offset <byte> --max-bytes <n>`. |
+| `tool-help` exits non-zero naming a binary | The binary is not on the runtime container's PATH | Look it up with `kali exec` (`command -v <bin>`), or rebuild the image. |
 | Container not running | Manual stop, OOM kill, host restart | `vigil runtime start`. If it keeps OOMing, check `vigil runtime resources` and raise the tier. |
 | `nikto` `-h` confusion | argparse reserves `-h` | Pass the target as `--host <h>`. The wrapper builds `nikto -h <host>`. |
 | Rows stuck at `status=running` | A finalize PATCH failed: backend restart, host crash, runtime OOM kill or a network blip | See `kali sweep-orphans` below. |
