@@ -595,3 +595,71 @@ class _FetchClient(StubClient):
     def get_engagement(self, endpoint: str):
         self.engagement_requests.append(endpoint)
         return {"id": 17}
+
+
+class _ActivityPages:
+    """`activity-entries` as the backend serves it: an exact total plus one window."""
+
+    def __init__(self, total: int) -> None:
+        self.total = total
+        self.calls: list[str] = []
+
+    def get_engagement(self, endpoint: str, query: str = ""):
+        self.calls.append(query)
+        params = dict(parse_qsl(query))
+        offset = int(params.get("offset", 0))
+        limit = int(params.get("limit", 100))
+        items = [{"id": index + 1} for index in range(offset, min(offset + limit, self.total))]
+        return {"total": self.total, "items": items}
+
+
+def test_fetch_activity_default_page_reports_truncation_against_the_exact_total(capsys) -> None:
+    result = fetch._fetch_engagement_endpoint(_ActivityPages(250), "activity-entries")
+
+    assert len(result["items"]) == 100
+    assert result["total"] == 250
+    err = capsys.readouterr().err
+    assert "TRUNCATED" in err
+    assert "rows 1-100 of 250" in err
+    assert "?limit=100&offset=100" in err
+    assert "holds every remaining match" not in err
+
+
+def test_fetch_activity_default_page_names_the_rows_it_holds_when_complete(capsys) -> None:
+    result = fetch._fetch_engagement_endpoint(_ActivityPages(3), "activity-entries")
+
+    assert [row["id"] for row in result["items"]] == [1, 2, 3]
+    err = capsys.readouterr().err
+    assert "holds every remaining match (3 row(s) from offset 0)" in err
+
+
+def test_fetch_activity_explicit_limit_says_when_more_rows_match(capsys) -> None:
+    client = _ActivityPages(12)
+
+    result = fetch._fetch_engagement_endpoint(client, "activity-entries?limit=5&offset=2")
+
+    assert [row["id"] for row in result["items"]] == [3, 4, 5, 6, 7]
+    assert client.calls == ["limit=5&offset=2"]
+    err = capsys.readouterr().err
+    assert "TRUNCATED" in err
+    assert "rows 3-7 of 12" in err
+    assert "?limit=5&offset=7" in err
+
+
+def test_fetch_activity_explicit_limit_is_silent_about_truncation_when_it_reached_the_end(capsys) -> None:
+    fetch._fetch_engagement_endpoint(_ActivityPages(7), "activity-entries?limit=5&offset=2")
+
+    assert "TRUNCATED" not in capsys.readouterr().err
+
+
+def test_fetch_engagement_list_explicit_limit_flags_a_full_page(capsys) -> None:
+    class _Client:
+        def get_engagement(self, endpoint: str, query: str = ""):
+            return [{"id": 1}, {"id": 2}]
+
+    rows = fetch._fetch_engagement_endpoint(_Client(), "intel/notes?limit=2")
+
+    assert rows == [{"id": 1}, {"id": 2}]
+    err = capsys.readouterr().err
+    assert "TRUNCATED at your own ?limit=2" in err
+    assert "?limit=2&offset=2" in err

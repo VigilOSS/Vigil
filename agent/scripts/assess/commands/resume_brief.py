@@ -11,6 +11,7 @@ from urllib.parse import quote, urlencode
 
 from assess.commands import kali_sweep_orphans
 from assess.commands.code_dispatch import _format_lease_age
+from assess.commands.log_entry import spool_summary
 from assess.commands.operator_checkpoint import (
     render_checkpoint_reference_lines,
     render_intent_lines,
@@ -260,23 +261,46 @@ def run(args) -> None:
         brief = client.get(endpoint)
     expression = getattr(args, "jq", None)
     as_json = args.as_json or expression is not None
-    # A fresh/empty engagement (or a backend that served the SPA index.html for an
-    # unknown route) makes client.get return a raw string instead of a dict. Render
-    # a clean "no prior state" notice rather than crashing on brief.get(...).
+    # The route always answers an object, even for an empty engagement, so any
+    # other JSON value is a contract violation rather than "no prior state".
     if not isinstance(brief, dict):
-        note = "No prior state for this engagement (backend returned no resume brief)."
-        if as_json:
-            print_json({"engagement": {}, "note": note}, expression=expression)
-        else:
-            print(f"# Resume Brief\n\n- {note}")
-        return
+        print(
+            f"resume-brief: the backend returned a JSON {type(brief).__name__}, not a "
+            "resume-brief object, so there is no brief to render. Check that the backend "
+            "and CLI versions match (`vigil orchestrator status`).",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    unrecorded = spool_summary(getattr(cfg, "engagement_dir", args.engagement_dir))
     if as_json:
+        if unrecorded:
+            print(f"WARN: {_unrecorded_activity_line(unrecorded)}", file=sys.stderr)
         print_json(brief, expression=expression)
         return
-    print(_render_markdown(brief))
+    if getattr(args, "all_cells", False):
+        per_input_limit: int | None = 0
+    else:
+        per_input_limit = getattr(args, "per_input_limit", None)
+    print(_render_markdown(brief, per_input_limit=per_input_limit, unrecorded_activity=unrecorded))
 
 
-def _render_markdown(brief: dict) -> str:
+def _unrecorded_activity_line(summary: dict) -> str:
+    """Counts and the spool path only: spooled payloads are target-derived (ADR 0018)."""
+    since = f" since {summary['since']}" if summary.get("since") else ""
+    return (
+        f"{summary['rows']} activity row(s) a logging hook could not confirm recorded{since} "
+        f"are unrecorded (spool: {summary['path']}); replay them with `vigil assess log --replay`"
+    )
+
+
+def _render_markdown(
+    brief: dict,
+    *,
+    per_input_limit: int | None = None,
+    unrecorded_activity: dict | None = None,
+) -> str:
+    """Render the brief. ``per_input_limit`` is the cell cap the caller asked for
+    (0 renders every returned cell; None the default render cap)."""
     engagement = brief.get("engagement") or {}
     query = brief.get("query") or {}
     lines = [
@@ -288,6 +312,8 @@ def _render_markdown(brief: dict) -> str:
         f"- scope_status: {engagement.get('scope_status', 'unknown')}",
         f"- hosts: {engagement.get('host_count', 0)}",
     ]
+    if unrecorded_activity:
+        lines.append(f"- WARN: {_unrecorded_activity_line(unrecorded_activity)}")
     _render_auth_store(lines, brief.get("auth_store") or {})
     if query.get("q") or query.get("finding") or query.get("agent_id") or query.get("since"):
         lines.append(contain_separators(
@@ -349,7 +375,9 @@ def _render_markdown(brief: dict) -> str:
     _render_credential_needs(lines, brief.get("credential_needs") or {})
     _render_contradiction_reviews(lines, brief.get("contradiction_reviews") or {})
     _render_proof_work(lines, brief.get("proof_work") or {})
-    _render_per_input_coverage(lines, brief.get("per_input_coverage") or {})
+    _render_per_input_coverage(
+        lines, brief.get("per_input_coverage") or {}, limit=per_input_limit
+    )
     _render_code_analysis(lines, brief.get("code_analysis") or {})
     _render_decisions(
         lines,
@@ -364,18 +392,27 @@ def _render_markdown(brief: dict) -> str:
             f"- closeout: {row.get('agent_id')} role={row.get('agent_role')} "
             f"handoff={row.get('handoff_status')} action=`vigil assess agent close {row.get('agent_id')}`"
         ))
-    _render_dispatch_more(lines, len(closable_rows), dispatches.get("closable_handoffs_count"), "closable handoffs")
+    _render_dispatch_more(
+        lines, len(closable_rows), dispatches.get("closable_handoffs_count"),
+        "closable handoffs", _IN_PROGRESS_HANDOFF_READ,
+    )
     # The lists are capped by the backend; the *_count fields carry the TRUE
     # totals so a stale row that sorts below the display window is still counted
     # (I-10). Surface a "showing N of M" hint whenever the list was truncated.
     stale_rows = dispatches.get("stale_in_progress_dispatches") or []
     for row in stale_rows:
         lines.append(contain_separators(f"- stale: {row.get('agent_id')} role={row.get('agent_role')} age_h={row.get('age_hours')} handoff={row.get('handoff_status')}"))
-    _render_dispatch_more(lines, len(stale_rows), dispatches.get("stale_in_progress_dispatches_count"), "stale in-progress dispatches")
+    _render_dispatch_more(
+        lines, len(stale_rows), dispatches.get("stale_in_progress_dispatches_count"),
+        "stale in-progress dispatches", _RECONCILE_STALE_READ,
+    )
     gap_rows = dispatches.get("handoff_gaps") or []
     for row in gap_rows:
         lines.append(contain_separators(f"- gap: {row.get('agent_id')} role={row.get('agent_role')} reason={row.get('reason')}"))
-    _render_dispatch_more(lines, len(gap_rows), dispatches.get("handoff_gaps_count"), "handoff gaps")
+    _render_dispatch_more(
+        lines, len(gap_rows), dispatches.get("handoff_gaps_count"),
+        "handoff gaps", _IN_PROGRESS_HANDOFF_READ,
+    )
     terminal_rows = dispatches.get("terminal_no_handoff") or []
     for row in terminal_rows:
         lines.append(contain_separators(
@@ -383,7 +420,10 @@ def _render_markdown(brief: dict) -> str:
             f"status={row.get('status')} completed_at={row.get('completed_at')} "
             "(silent state-loss — no handoff was ever written)"
         ))
-    _render_dispatch_more(lines, len(terminal_rows), dispatches.get("terminal_no_handoff_count"), "terminal handoff-less dispatches")
+    _render_dispatch_more(
+        lines, len(terminal_rows), dispatches.get("terminal_no_handoff_count"),
+        "terminal handoff-less dispatches", _RECONCILE_STALE_READ,
+    )
     if not (closable_rows or stale_rows or gap_rows or terminal_rows):
         lines.append(
             "- no stale in-progress dispatches, handoff gaps, or terminal "
@@ -461,13 +501,19 @@ def _render_markdown(brief: dict) -> str:
         ))
     if not brief.get("command_runs"):
         lines.append("- none")
-    _render_page_truth(lines, brief.get("command_runs_page"), "command runs")
+    _render_page_truth(
+        lines, brief.get("command_runs_page"), "command runs",
+        "`vigil assess command-run list --paginate`",
+    )
     lines.extend(["", "## Artifacts"])
     for row in brief.get("artifacts") or []:
         lines.append(contain_separators(f"- #{row.get('id')} {row.get('kind')} present={row.get('present')} {row.get('relative_path')}"))
     if not brief.get("artifacts"):
         lines.append("- none")
-    _render_page_truth(lines, brief.get("artifacts_page"), "artifacts")
+    _render_page_truth(
+        lines, brief.get("artifacts_page"), "artifacts",
+        "`vigil assess artifact search --paginate`",
+    )
     _render_knowledge_drift(lines, brief.get("knowledge_drift") or {})
     intel = brief.get("intel") or {}
     if intel:
@@ -607,7 +653,10 @@ def _render_decisions(lines: list, rows: list, total) -> None:
                 if resolution
                 else "-",
             )
-    _render_dispatch_more(lines, len(rows), total, "recent decisions")
+    _render_dispatch_more(
+        lines, len(rows), total, "recent decisions",
+        "`vigil assess fetch dispatch-decisions --paginate`",
+    )
 
 
 def _render_recent_dispatches(lines: list, rows: list, total) -> None:
@@ -650,7 +699,9 @@ def _render_recent_dispatches(lines: list, rows: list, total) -> None:
             f"client={client} findings={slugs} ::",
             str(row.get("task") or ""),
         )
-    _render_dispatch_more(lines, len(rows), total, "dispatches")
+    _render_dispatch_more(
+        lines, len(rows), total, "dispatches", "`vigil assess fetch dispatches --paginate`"
+    )
 
 
 def _render_latest_handoffs(lines: list, rows: list, total) -> None:
@@ -678,16 +729,18 @@ def _render_latest_handoffs(lines: list, rows: list, total) -> None:
                 f"    {details or 'specialist observations recorded'}; full handoff: "
                 f"vigil assess agent render-handoff {row.get('agent_id')} --max-lines 0"
             ))
-    _render_dispatch_more(lines, len(rows), total, "handoffs")
+    _render_dispatch_more(
+        lines, len(rows), total, "handoffs", "`vigil assess fetch dispatch-handoffs --paginate`"
+    )
 
 
-def _render_page_truth(lines: list[str], page: object, noun: str) -> None:
+def _render_page_truth(lines: list[str], page: object, noun: str, read: str) -> None:
     if not isinstance(page, dict) or not page.get("truncated"):
         return
     returned = int(page.get("returned_count") or 0)
     total = int(page.get("total_count") or returned)
     qualifier = "at least " if page.get("total_is_lower_bound") else ""
-    lines.append(f"- … showing {returned} of {qualifier}{total} {noun}")
+    lines.append(f"- … showing {returned} of {qualifier}{total} {noun}; complete list: {read}")
 
 
 def _render_knowledge_drift(lines: list, drift: dict) -> None:
@@ -719,7 +772,10 @@ def _render_knowledge_drift(lines: list, drift: dict) -> None:
             contain_separators(f"  - {prefix}{path}" + (f" :: {detail}" if detail else ""))
         )
     if drift.get("truncated") or len(rows) < total:
-        lines.append(f"  - … showing {len(rows)} of {total}")
+        lines.append(
+            f"  - … showing {len(rows)} of {total}; complete list: `vigil assess fetch "
+            "report-readiness --jq '.advisories[] | select(.kind == \"unlinked_markdown_note\")'`"
+        )
 
 
 def _command_output_truth(row: dict) -> str:
@@ -746,14 +802,24 @@ def _command_output_truth(row: dict) -> str:
     )
 
 
-def _render_dispatch_more(lines: list, shown: int, total, label: str) -> None:
-    """Emit a '… showing N of M' hint when the backend capped a dispatch worklist
-    (stale / gaps / terminal) but reported a larger true total via its ``*_count``
+# Where the complete dispatch worklists are read. `reconcile-stale --dry-run`
+# lists every stale in-progress dispatch and every terminal one with no handoff
+# without closing anything; closable handoffs and handoff gaps are in-progress
+# dispatches read beside their handoff rows.
+_RECONCILE_STALE_READ = "`vigil assess agent reconcile-stale --dry-run`"
+_IN_PROGRESS_HANDOFF_READ = (
+    "`vigil assess fetch 'dispatches?status=in-progress' --paginate` with "
+    "`vigil assess fetch dispatch-handoffs --paginate` (match on agent_id)"
+)
+
+
+def _render_dispatch_more(lines: list, shown: int, total, label: str, read: str) -> None:
+    """Emit a '… showing N of M' hint, naming the complete read, when the backend
+    capped a dispatch list but reported a larger true total via its ``*_count``
     field (I-10). A ``None`` total (older backend) or an un-truncated list emits
-    nothing. The reconcile-stale action for the full set is already surfaced under
-    ## Next Actions, so this only signals depth."""
+    nothing."""
     if isinstance(total, int) and total > shown:
-        lines.append(f"  - … showing {shown} of {total} {label}")
+        lines.append(f"  - … showing {shown} of {total} {label}; complete list: {read}")
 
 
 _SURFACE_ROLLUP_LIMIT = 12
@@ -776,7 +842,10 @@ def _render_surfaces(lines: list, surfaces: dict) -> None:
         for entry in rollup[:_SURFACE_ROLLUP_LIMIT]:
             lines.append(contain_separators(f"  - {entry.get('status')}/{entry.get('surface_type')}: {entry.get('count')}"))
         if len(rollup) > _SURFACE_ROLLUP_LIMIT:
-            lines.append(f"  - … showing {_SURFACE_ROLLUP_LIMIT} of {len(rollup)} combinations")
+            lines.append(
+                f"  - … showing {_SURFACE_ROLLUP_LIMIT} of {len(rollup)} combinations; all: "
+                "`vigil assess resume-brief --json --jq '.surfaces.by_status_type'`"
+            )
     top = surfaces.get("top_uncovered") or []
     lines.append(f"- top uncovered ({len(top)}):")
     if not top:
@@ -804,7 +873,10 @@ def _render_work_buffer(lines: list, work_buffer: dict) -> None:
     for name, count in items[:_WORK_BUFFER_BUCKET_LIMIT]:
         lines.append(contain_separators(f"  - {name}: {count}"))
     if len(items) > _WORK_BUFFER_BUCKET_LIMIT:
-        lines.append(f"  - … showing {_WORK_BUFFER_BUCKET_LIMIT} of {len(items)} buckets")
+        lines.append(
+            f"  - … showing {_WORK_BUFFER_BUCKET_LIMIT} of {len(items)} buckets; all: "
+            "`vigil assess resume-brief --json --jq '.work_buffer.by_bucket'`"
+        )
 
 
 _ATTEMPTS_RENDER_LIMIT = 8
@@ -907,7 +979,9 @@ def _render_attempts(lines: list, attempts: dict) -> None:
         if notes:
             line += f" — unblock: {notes}"
         lines.append(contain_separators(line))
-    _render_attempts_more(lines, len(shown_blocked), blocked_count)
+    _render_attempts_more(
+        lines, len(shown_blocked), blocked_count, "`vigil assess list-blocked-techniques`"
+    )
 
     roe_count = attempts.get("roe_blocked_findings_count", len(roe))
     lines.append(f"- roe-blocked findings ({roe_count}):")
@@ -916,22 +990,28 @@ def _render_attempts(lines: list, attempts: dict) -> None:
     shown_roe = roe[:_ATTEMPTS_RENDER_LIMIT]
     for row in shown_roe:
         lines.append("  - " + _finding_line(row))
-    _render_attempts_more(lines, len(shown_roe), roe_count)
+    _render_attempts_more(lines, len(shown_roe), roe_count, _ROE_BLOCKED_READ)
 
 
-def _render_attempts_more(lines: list, shown: int, total: int) -> None:
+_ROE_BLOCKED_READ = (
+    "`vigil assess fetch findings --paginate --jq "
+    "'.[] | select(.details.roe_blocked == true or .details.roe_blocked == 1) | .slug'`"
+)
+
+
+def _render_attempts_more(lines: list, shown: int, total: int, read: str) -> None:
     """Emit a truncation hint when the rendered (since-filtered, capped) list is
     shorter than the absolute count. The counts are deliberate absolute totals
     (like finding_counts), so shown < total is expected under --since or capping;
     the hint keeps the reconciliation unambiguous, mirroring the Findings section."""
     if shown < total:
-        lines.append(f"  - … showing {shown} of {total}")
+        lines.append(f"  - … showing {shown} of {total}; complete list: {read}")
 
 
 _PER_INPUT_RENDER_LIMIT = 20
 
 
-def _render_per_input_coverage(lines: list, per_input: dict) -> None:
+def _render_per_input_coverage(lines: list, per_input: dict, *, limit: int | None = None) -> None:
     """Render the ## Per-Input Coverage grid (WS2). No-op when the brief carries
     no grid (older backend) or no cells — a fresh engagement gets no section.
 
@@ -941,7 +1021,10 @@ def _render_per_input_coverage(lines: list, per_input: dict) -> None:
     verdict, and the wall code (e.g. a 403). Both covering (tested/signal) and
     non-covering probes appear — the verdict word distinguishes them — so this is
     a coverage view, not just a dead-ends ledger. It supersedes the old flat
-    non-covering probe list that used to live under ## Attempts."""
+    non-covering probe list that used to live under ## Attempts.
+
+    ``limit`` is the cap the caller asked for: None renders the default
+    ``_PER_INPUT_RENDER_LIMIT`` cells, 0 every cell the backend returned."""
     if not per_input:
         return
     cells = per_input.get("cells") or []
@@ -950,7 +1033,9 @@ def _render_per_input_coverage(lines: list, per_input: dict) -> None:
     total = per_input.get("cells_count", len(cells))
     lines.extend(["", "## Per-Input Coverage"])
 
-    shown = cells[:_PER_INPUT_RENDER_LIMIT]
+    if limit is None:
+        limit = _PER_INPUT_RENDER_LIMIT
+    shown = cells if limit <= 0 else cells[:limit]
     # Group by host+path, preserving the backend's recency order.
     groups: dict[str, list] = {}
     for cell in shown:
@@ -976,7 +1061,10 @@ def _render_per_input_coverage(lines: list, per_input: dict) -> None:
             lines.append(contain_separators(line))
 
     if len(shown) < total:
-        lines.append(f"- … showing {len(shown)} of {total} input-cells")
+        lines.append(
+            f"- … showing {len(shown)} of {total} input-cells; all: "
+            "`vigil assess resume-brief --all-cells`"
+        )
 
 
 def _render_code_analysis(lines: list, code_analysis: dict) -> None:
@@ -1038,13 +1126,13 @@ def _render_code_analysis(lines: list, code_analysis: dict) -> None:
     coverage_gate = code_analysis.get("coverage_gate") or {}
     if coverage_gate:
         state = "PASS" if coverage_gate.get("passed") is True else "NEEDS ATTENTION"
-        reasons = "; ".join(str(item) for item in coverage_gate.get("reasons", [])[:3])
+        reasons = "; ".join(str(item) for item in coverage_gate.get("reasons", []))
         # Effort below a tier's threshold reaches `advisories` and never
         # `reasons` on every tier, so the gate can read PASS while effort is
         # still short. Rendering both keeps the brief honest about the
         # difference instead of silently dropping the half that does not block.
         advisories = "; ".join(
-            str(item) for item in coverage_gate.get("advisories", [])[:3]
+            str(item) for item in coverage_gate.get("advisories", [])
         )
         lines.append(contain_separators(
             f"- coverage quality gate: {state}"
@@ -1059,7 +1147,10 @@ def _render_code_analysis(lines: list, code_analysis: dict) -> None:
         ))
     reference_total = code_analysis.get("reference_repos_count", len(references))
     if reference_total > len(references):
-        lines.append(f"- … showing {len(references)} of {reference_total} reference repos")
+        lines.append(
+            f"- … showing {len(references)} of {reference_total} reference repos; "
+            "complete list: `vigil assess fetch code/repos`"
+        )
     if not leases:
         return
     lines.append(f"- open analysis leases ({lease_total}):")
@@ -1075,7 +1166,10 @@ def _render_code_analysis(lines: list, code_analysis: dict) -> None:
             f"receipts={lease.get('current_result_count', 0)}"
         ))
     if isinstance(lease_total, int) and lease_total > len(leases):
-        lines.append(f"  - … showing {len(leases)} of {lease_total}")
+        lines.append(
+            f"  - … showing {len(leases)} of {lease_total}; complete list: "
+            "`vigil assess code-dispatch list --status processing`"
+        )
     lines.append(
         "  - inspect: `vigil assess code-dispatch progress <item-id>`; recover with "
         "`code-dispatch adopt-lease` (keeps receipts) or `code-dispatch reset-stale` "

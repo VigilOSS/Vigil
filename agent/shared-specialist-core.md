@@ -20,7 +20,7 @@ finding-recording contract. Role files point here instead of restating it.
    your dispatch loads before you act on that signal. When a mid-task signal (a lead, an
    unfamiliar input shape, a new lens) points at help the dispatch did not name, find it with a
    narrow query and load the match then:
-   - `vigil assess list-skills | grep -i <term>` — skill name plus its one-line "Use when:"
+   - `vigil assess list-skills --grep <term>` — skill name plus its full "Use when:" line
    - `vigil assess list-commands --grep <term>` — assess verbs by keyword; on web and code tracks,
      `--phase <phase>` lists the verbs for your phase
    - `vigil assess list-references --skill <name>` or `--grep <term>` — a skill's paired payloads,

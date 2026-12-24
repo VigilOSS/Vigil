@@ -248,3 +248,30 @@ def test_refresh_changed_linked_artifact_warns_without_corrupting_json(
     assert "content changed" in output.err
     assert "tools/a.md" in output.err
     assert "42" in output.err
+
+
+def test_bulk_mark_scratch_names_the_read_that_lists_every_path(
+    monkeypatch, capsys, engagement: Path
+) -> None:
+    paths = [f"tools/f{index}.md" for index in range(25)]
+    _install(
+        monkeypatch,
+        engagement,
+        {"matched": 25, "prefix": "tools/", "updated": paths},
+    )
+
+    artifact._run_scratch(
+        SimpleNamespace(
+            engagement_dir=str(engagement),
+            target=None,
+            under="tools/",
+            scratch=True,
+            as_json=False,
+        )
+    )
+
+    out = capsys.readouterr().out
+    assert "tools/f19.md" in out and "tools/f20.md" not in out
+    marker = out.strip().splitlines()[-1]
+    assert "5 more" in marker
+    assert "`vigil assess artifact mark-scratch --under tools/ --json`" in marker

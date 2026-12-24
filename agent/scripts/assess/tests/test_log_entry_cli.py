@@ -1,6 +1,7 @@
 """`vigil assess log` driven through the CLI entry point: engagement selection."""
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -148,3 +149,268 @@ def test_log_keeps_a_finish_time_with_any_utc_offset(monkeypatch, tmp_path: Path
 
     assert recorded == [("2026-11-16-acme-web", "activity-entries",
                          {**_row("Bash", "bash: id", "uid=1"), "occurred_at": "2026-11-16T15:30:00+05:30"})]
+
+
+def test_log_keeps_the_full_text_of_an_overlong_field_and_says_so(
+    monkeypatch, tmp_path: Path, recorded, capsys
+) -> None:
+    engagement = _engagement(tmp_path, "2026-11-16-acme-web")
+    monkeypatch.chdir(engagement)
+    action = "probed /orders/{id} as member " + "A" * 5000
+
+    cli.main(["--engagement-dir", str(engagement), "log", "--", "analyst", "IDOR sweep", action, "done"])
+
+    (_key, _endpoint, payload), = recorded
+    assert len(payload["action"]) < len(action)
+    assert action in payload["body_markdown"]
+    assert "title" not in payload["body_markdown"]
+    notice = capsys.readouterr().err
+    assert f"action is {len(action)} characters" in notice
+    assert "body_markdown" in notice
+    assert "vigil assess fetch activity/audit:1" in notice
+
+
+def test_log_short_fields_carry_no_body(monkeypatch, tmp_path: Path, recorded, capsys) -> None:
+    engagement = _engagement(tmp_path, "2026-11-16-acme-web")
+    monkeypatch.chdir(engagement)
+
+    cli.main(["--engagement-dir", str(engagement), "log", "--", "analyst", "t", "a", "r"])
+
+    (_key, _endpoint, payload), = recorded
+    assert "body_markdown" not in payload
+    assert "characters" not in capsys.readouterr().err
+
+
+_DIGEST = "a" * 64
+
+
+def test_log_stamps_the_identity_digest_into_metadata(monkeypatch, tmp_path: Path, recorded) -> None:
+    engagement = _engagement(tmp_path, "2026-11-16-acme-web")
+    monkeypatch.chdir(engagement)
+
+    cli.main([
+        "--engagement-dir", str(engagement), "log", "--actor-kind", "hook",
+        "--metadata-inline", '{"native_agent": {"client": "claude"}}',
+        f"--identity-digest={_DIGEST}", "--", "hook-agent", "Bash", "bash: id", "uid=1",
+    ])
+
+    (_key, _endpoint, payload), = recorded
+    assert payload["metadata"] == {"native_agent": {"client": "claude"}, "identity_digest": _DIGEST}
+
+
+def test_log_reads_the_identity_digest_from_the_replay_environment(
+    monkeypatch, tmp_path: Path, recorded
+) -> None:
+    engagement = _engagement(tmp_path, "2026-11-16-acme-web")
+    monkeypatch.chdir(engagement)
+    monkeypatch.setenv("VIGIL_ACTIVITY_IDENTITY_DIGEST", _DIGEST)
+
+    cli.main(["--engagement-dir", str(engagement), "log", "--", "hook-agent", "Bash", "bash: id", "uid=1"])
+
+    (_key, _endpoint, payload), = recorded
+    assert payload["metadata"] == {"identity_digest": _DIGEST}
+
+
+def test_log_refuses_a_malformed_identity_digest(monkeypatch, tmp_path: Path, recorded, capsys) -> None:
+    engagement = _engagement(tmp_path, "2026-11-16-acme-web")
+    monkeypatch.chdir(engagement)
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--engagement-dir", str(engagement), "log", "--identity-digest", "abc",
+                  "--", "hook-agent", "Bash", "bash: id", "uid=1"])
+
+    assert exc.value.code != 0
+    assert recorded == []
+    assert "--identity-digest" in capsys.readouterr().err
+
+
+def test_log_without_entry_positionals_names_the_usage(monkeypatch, tmp_path: Path, recorded, capsys) -> None:
+    engagement = _engagement(tmp_path, "2026-11-16-acme-web")
+    monkeypatch.chdir(engagement)
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--engagement-dir", str(engagement), "log", "analyst", "title"])
+
+    assert exc.value.code == 2
+    assert recorded == []
+    err = capsys.readouterr().err
+    assert "<agent> <title> <action> <result>" in err and "--replay" in err
+
+
+# --- replay of the unrecorded-activity spool -------------------------------------------
+
+_SPOOL = ".vigil-activity-unrecorded.jsonl"
+
+
+class _Backend:
+    """An activity backend that deduplicates on metadata.identity_digest."""
+
+    rows: list[dict] = []
+    fail_posts = False
+
+    def __init__(self, _base_url: str, _engagement_key: str) -> None:
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        return None
+
+    def get_engagement(self, endpoint: str, query: str = "") -> dict:
+        assert endpoint == "activity-entries"
+        digest = dict(item.split("=", 1) for item in query.split("&"))["identity_digest"]
+        hits = [row for row in self.rows if row.get("metadata", {}).get("identity_digest") == digest]
+        return {"total": len(hits), "items": hits[:1]}
+
+    def post_engagement(self, endpoint: str, payload: dict) -> dict:
+        if type(self).fail_posts:
+            raise log_entry.AssessError("backend unavailable")
+        digest = payload.get("metadata", {}).get("identity_digest")
+        for row in self.rows:
+            if digest and row.get("metadata", {}).get("identity_digest") == digest:
+                return row
+        row = {**payload, "id": len(self.rows) + 1}
+        self.rows.append(row)
+        return row
+
+    def post_event(self, _payload: dict) -> None:
+        return None
+
+
+@pytest.fixture
+def backend(monkeypatch):
+    monkeypatch.setattr(_Backend, "rows", [])
+    monkeypatch.setattr(_Backend, "fail_posts", False)
+    monkeypatch.setattr(log_entry, "AssessmentClient", _Backend)
+    monkeypatch.setattr(config, "_verify_backend", lambda _cfg: None)
+    monkeypatch.setenv("ORCHESTRATOR_BASE_URL", "http://127.0.0.1:9")
+    monkeypatch.delenv("VIGIL_SESSION_ENGAGEMENT_DIR", raising=False)
+    monkeypatch.delenv("ENGAGEMENT_DIR", raising=False)
+    return _Backend
+
+
+def _spool_row(payload: dict, digest: str | None) -> str:
+    row = {"recorded_at": "2026-11-16T10:00:00Z", "error": "backend unavailable", "payload": payload}
+    if digest is not None:
+        row["identity_digest"] = digest
+    return json.dumps(row)
+
+
+def _entry(title: str) -> dict:
+    return {"actor_kind": "hook", "actor_name": "hook-agent", "title": title, "action": "bash: id", "result": ""}
+
+
+def _replay(engagement: Path) -> dict:
+    cli.main(["--engagement-dir", str(engagement), "log", "--replay"])
+
+
+def test_replay_records_spooled_entries_once_and_empties_the_spool(
+    monkeypatch, tmp_path: Path, backend, capsys
+) -> None:
+    engagement = _engagement(tmp_path, "2026-11-16-acme-web")
+    monkeypatch.chdir(engagement)
+    spool = engagement / _SPOOL
+    spool.write_text("\n".join([
+        _spool_row(_entry("Bash"), "b" * 64),
+        _spool_row(_entry("Bash"), "b" * 64),
+        _spool_row(_entry("Write"), None),
+    ]) + "\n", encoding="utf-8")
+
+    _replay(engagement)
+
+    assert [row["title"] for row in backend.rows] == ["Bash", "Write"]
+    assert backend.rows[0]["metadata"]["identity_digest"] == "b" * 64
+    assert len(backend.rows[1]["metadata"]["identity_digest"]) == 64
+    assert not spool.exists() or spool.read_text(encoding="utf-8") == ""
+    summary = json.loads(capsys.readouterr().out)
+    assert summary == {"spool": str(spool), "rows": 3, "recorded": 2, "already_recorded": 1,
+                       "kept": 0, "unreadable": 0}
+
+    # Replaying the same rows again records nothing new.
+    spool.write_text(_spool_row(_entry("Bash"), "b" * 64) + "\n", encoding="utf-8")
+    _replay(engagement)
+    assert len(backend.rows) == 2
+
+
+def test_replay_keeps_rows_it_could_not_record_and_fails_loudly(
+    monkeypatch, tmp_path: Path, backend, capsys
+) -> None:
+    engagement = _engagement(tmp_path, "2026-11-16-acme-web")
+    monkeypatch.chdir(engagement)
+    spool = engagement / _SPOOL
+    secret_title = "target-derived text https://acme.example/admin"
+    spool.write_text(_spool_row(_entry(secret_title), "c" * 64) + "\n{not json\n", encoding="utf-8")
+    backend.fail_posts = True
+
+    with pytest.raises(SystemExit) as exc:
+        _replay(engagement)
+
+    assert exc.value.code == 1
+    kept = spool.read_text(encoding="utf-8").splitlines()
+    assert len(kept) == 2
+    assert json.loads(kept[0])["identity_digest"] == "c" * 64
+    assert kept[1] == "{not json"
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["kept"] == 2
+    assert str(spool) in captured.err
+    assert "vigil assess log --replay" in captured.err
+    # Spooled payloads are target-derived: the replay prints counts and paths only.
+    assert secret_title not in captured.out + captured.err
+    assert list(engagement.glob(_SPOOL + ".replay-*")) == []
+
+
+def test_replay_reruns_the_logging_hook_for_a_hook_payload(
+    monkeypatch, tmp_path: Path, backend, capsys
+) -> None:
+    engagement = _engagement(tmp_path, "2026-11-16-acme-web")
+    monkeypatch.chdir(engagement)
+    digest = "d" * 64
+    claim = engagement / f".hook_tool_use_{digest}"
+    claim.write_text("", encoding="utf-8")
+    hook_payload = {"tool_name": "Bash", "tool_use_id": "toolu_1", "session_id": "s1",
+                    "tool_input": {"command": "curl https://acme.example"}}
+    (engagement / _SPOOL).write_text(_spool_row(hook_payload, digest) + "\n", encoding="utf-8")
+    runs: list[tuple[dict, dict]] = []
+
+    def fake_hook(eng_dir, payload, identity_digest):
+        # The stale claim is cleared before the hook runs, or the hook would skip the call.
+        assert not claim.exists()
+        runs.append((payload, identity_digest))
+        backend.rows.append({"id": 1, "title": "Bash", "metadata": {"identity_digest": identity_digest}})
+
+    monkeypatch.setattr(log_entry, "_run_logging_hook", fake_hook)
+
+    _replay(engagement)
+
+    assert runs == [(hook_payload, digest)]
+    assert json.loads(capsys.readouterr().out)["recorded"] == 1
+
+
+def test_replay_with_no_spool_says_there_is_nothing_to_replay(
+    monkeypatch, tmp_path: Path, backend, capsys
+) -> None:
+    engagement = _engagement(tmp_path, "2026-11-16-acme-web")
+    monkeypatch.chdir(engagement)
+
+    _replay(engagement)
+
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["rows"] == 0
+    assert "nothing to replay" in captured.err
+
+
+def test_spool_summary_counts_distinct_identities_without_reading_payloads(tmp_path: Path) -> None:
+    spool = tmp_path / _SPOOL
+    spool.write_text("\n".join([
+        _spool_row(_entry("Bash"), "e" * 64),
+        _spool_row(_entry("Bash"), "e" * 64),
+        json.dumps({"recorded_at": "2026-11-15T09:00:00Z", "error": "x", "identity_digest": "f" * 64,
+                    "payload": {}}),
+        "{torn line",
+    ]) + "\n", encoding="utf-8")
+
+    summary = log_entry.spool_summary(tmp_path)
+
+    assert summary == {"path": str(spool), "rows": 3, "since": "2026-11-15T09:00:00Z"}
+    assert log_entry.spool_summary(tmp_path / "missing") is None

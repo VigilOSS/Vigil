@@ -150,6 +150,7 @@ def list_activity_entries(
     actor_kind: str = Query(default="", max_length=64),
     since: str = Query(default="", max_length=64),
     until: str = Query(default="", max_length=64),
+    identity_digest: str = Query(default="", max_length=64),
     limit: int = Query(default=100, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
 ) -> LosslessJSONResponse:
@@ -160,6 +161,7 @@ def list_activity_entries(
         actor_kind=actor_kind,
         since=since or None,
         until=until or None,
+        identity_digest=identity_digest,
         limit=limit,
         offset=offset,
     )
@@ -174,9 +176,11 @@ def list_activity_entries(
 async def create_activity_entry(
     engagement_key: str, request: ActivityEntryRecordRequest
 ) -> LosslessJSONResponse:
+    """Record one entry. An entry naming an already-recorded ``metadata.identity_digest``
+    returns that row with HTTP 200 instead of a duplicate."""
     engagement = await _offload(get_engagement_or_404, engagement_key)
-    record = await _offload(
-        activity_service.record_activity_entry,
+    record, created = await _offload(
+        activity_service.record_activity_entry_outcome,
         engagement.id,
         occurred_at=request.occurred_at,
         actor_kind=request.actor_kind,
@@ -188,8 +192,10 @@ async def create_activity_entry(
         body_markdown=request.body_markdown,
         metadata=request.metadata,
     )
-    await _broadcast(engagement.key, "activity_entry", record)
+    if created:
+        await _broadcast(engagement.key, "activity_entry", record)
     response = ActivityEntryRecord(**record)
     return LosslessJSONResponse(
-        response.model_dump(mode="json", by_alias=True), status_code=status.HTTP_201_CREATED
+        response.model_dump(mode="json", by_alias=True),
+        status_code=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
     )

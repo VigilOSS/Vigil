@@ -3494,19 +3494,19 @@ def test_list_report_findings_409_is_concise(monkeypatch, tmp_path: Path, capsys
     assert len(captured.err) < 1000
 
 
-@pytest.mark.parametrize("body", ["", "<!doctype html><html>SPA</html>"])
-def test_resume_brief_handles_non_dict_body(monkeypatch, tmp_path, capsys, body):
-    _run_resume_brief(monkeypatch, tmp_path, body, as_json=False)
-    out = capsys.readouterr().out
-    assert "No prior state" in out  # no AttributeError, clean notice
+@pytest.mark.parametrize("as_json", [False, True])
+@pytest.mark.parametrize("body", ["", "<!doctype html><html>SPA</html>", []])
+def test_resume_brief_refuses_a_non_object_body(monkeypatch, tmp_path, capsys, body, as_json):
+    """The route always answers an object, so any other JSON value is a contract
+    violation: refused with the version check, never rendered as an empty engagement."""
+    with pytest.raises(SystemExit) as exc:
+        _run_resume_brief(monkeypatch, tmp_path, body, as_json=as_json)
 
-
-def test_resume_brief_non_dict_body_json_emits_valid_object(monkeypatch, tmp_path, capsys):
-    _run_resume_brief(monkeypatch, tmp_path, "", as_json=True)
-    payload = json.loads(capsys.readouterr().out)  # valid JSON object, not a bare string
-    assert isinstance(payload, dict)
-    assert payload["engagement"] == {}
-    assert "note" in payload
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "not a resume-brief object" in captured.err
+    assert "vigil orchestrator status" in captured.err
 
 
 def test_resume_brief_dict_body_still_renders(monkeypatch, tmp_path, capsys):

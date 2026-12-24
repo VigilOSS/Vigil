@@ -732,7 +732,12 @@ def _run_scratch(args) -> None:
                 for path in (result.get("updated") or [])[:20]:
                     print(f"  - {path}")
                 if matched > 20:
-                    print(f"  - … and {matched - 20} more")
+                    # Re-applying the same state is idempotent, and --json
+                    # prints every path the prefix matched.
+                    print(
+                        f"  - … and {matched - 20} more; every path: `vigil assess artifact "
+                        f"{action_label} --under {shlex.quote(prefix_display)} --json`"
+                    )
             return
         if args.target is None:
             print(f"artifact {action_label}: artifact id or path is required (or pass --under <prefix>)", file=sys.stderr)

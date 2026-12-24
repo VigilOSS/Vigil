@@ -7,6 +7,10 @@ emits a compact table (default) or JSON (`--json`). The emitted skill name is
 always the directory under `agent/skills/` because that is what `--skills`
 resolves on disk.
 
+The table caps the DESCRIPTION column and says how many descriptions it cut.
+`--grep <term>` matches the name, the full description and the vuln_class list,
+and prints every matching row in full, so a term past the cap still routes.
+
 Adding a new skill is self-registering: drop a `SKILL.md` with proper YAML
 frontmatter (`description:`; `name:` is optional metadata) into a new directory
 under `agent/skills/` and `list-skills` picks it up on the next run. There is no
@@ -23,7 +27,7 @@ import json
 import sys
 from pathlib import Path
 
-from assess.lib import frontmatter
+from assess.lib import catalog_table, frontmatter
 
 
 # Skills directory is resolved relative to this file's location:
@@ -52,6 +56,15 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         help="Emit JSON instead of the default human-readable table",
     )
     p.add_argument(
+        "--grep",
+        dest="grep",
+        default=None,
+        help=(
+            "Show only skills whose name, full description or vuln_class contains this "
+            "substring (case-insensitive); matching rows print in full"
+        ),
+    )
+    p.add_argument(
         "--skills-dir",
         dest="skills_dir",
         default=None,
@@ -67,32 +80,42 @@ def run(args: argparse.Namespace) -> None:
         sys.exit(2)
 
     rows = _collect_skills(skills_dir)
+    term = (getattr(args, "grep", None) or "").strip()
+    if term:
+        needle = term.lower()
+        rows = [
+            r for r in rows
+            if needle in f"{r['name']} {r['description']} {r['vuln_class']}".lower()
+        ]
 
     if args.as_json:
         print(json.dumps(rows, ensure_ascii=False, indent=2))
         return
 
     if not rows:
-        print("(no skills found)")
+        print(f"(no skills match {term!r})" if term else "(no skills found)")
         return
 
+    full = bool(term)
+    descriptions = [r["description"] for r in rows]
     name_w = max(len("SKILL"), max(len(r["name"]) for r in rows))
-    desc_w = min(70, max(len("DESCRIPTION"), max(len(r["description"]) for r in rows)))
-    class_w = min(
-        _CLASS_COL_MAX, max(len("VULN_CLASS"), max(len(r["vuln_class"]) for r in rows))
-    )
+    desc_w = catalog_table.column_width(descriptions, "DESCRIPTION", full=full)
+    class_w = max(len("VULN_CLASS"), max(len(r["vuln_class"]) for r in rows))
+    if not full:
+        class_w = min(_CLASS_COL_MAX, class_w)
 
     header = f"{'SKILL':<{name_w}}  {'DESCRIPTION':<{desc_w}}  {'VULN_CLASS':<{class_w}}  PATH"
     print(header)
     print("-" * len(header))
     for row in rows:
-        desc = row["description"]
-        if len(desc) > desc_w:
-            desc = desc[: desc_w - 1] + "\u2026"
+        classes = row["vuln_class"] if full else _fit_classes(row["vuln_class"], class_w)
         print(
-            f"{row['name']:<{name_w}}  {desc:<{desc_w}}  "
-            f"{_fit_classes(row['vuln_class'], class_w):<{class_w}}  {row['path']}"
+            f"{row['name']:<{name_w}}  {catalog_table.fit(row['description'], desc_w):<{desc_w}}  "
+            f"{classes:<{class_w}}  {row['path']}"
         )
+    footer = catalog_table.cut_footer(descriptions, desc_w)
+    if footer:
+        print(footer)
 
 
 def _fit_classes(raw: str, width: int) -> str:

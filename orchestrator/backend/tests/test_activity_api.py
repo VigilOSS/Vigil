@@ -240,3 +240,52 @@ def test_activity_entries_list_unknown_engagement_returns_404(client, isolate_se
         json={"title": "x"},
     )
     assert post.status_code == 404
+
+
+_DIGEST = "0123456789abcdef" * 4
+
+
+def test_activity_entry_with_an_identity_digest_is_recorded_once(client, isolate_settings):
+    """A retried or replayed write names its call by digest; the second write returns the first row."""
+    _seed_engagement(client, isolate_settings)
+    payload = {
+        "actor_kind": "hook",
+        "actor_name": "operator",
+        "title": "Bash",
+        "action": "bash: curl https://acme.example",
+        "metadata": {"identity_digest": _DIGEST, "native_agent": {"client": "claude"}},
+    }
+
+    first = client.post(BASE, json=payload)
+    again = client.post(BASE, json=payload)
+
+    assert first.status_code == 201, first.text
+    assert again.status_code == 200, again.text
+    assert again.json()["id"] == first.json()["id"]
+    assert len(_items(client.get(BASE))) == 1
+
+    other = client.post(BASE, json={**payload, "metadata": {"identity_digest": "f" * 64}})
+    assert other.status_code == 201, other.text
+    assert len(_items(client.get(BASE))) == 2
+
+
+def test_activity_entries_filter_by_identity_digest(client, isolate_settings):
+    _seed_engagement(client, isolate_settings)
+    client.post(BASE, json={"title": "a", "metadata": {"identity_digest": _DIGEST}})
+    client.post(BASE, json={"title": "b"})
+
+    found = client.get(BASE, params={"identity_digest": _DIGEST})
+    missing = client.get(BASE, params={"identity_digest": "e" * 64})
+
+    assert [row["title"] for row in _items(found)] == ["a"]
+    assert found.json()["total"] == 1
+    assert missing.json()["total"] == 0
+
+
+def test_activity_entry_refuses_a_malformed_identity_digest(client, isolate_settings):
+    _seed_engagement(client, isolate_settings)
+
+    bad = client.post(BASE, json={"title": "a", "metadata": {"identity_digest": "ABC"}})
+
+    assert bad.status_code == 422, bad.text
+    assert "identity_digest" in bad.text

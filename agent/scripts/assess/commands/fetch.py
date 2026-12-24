@@ -166,7 +166,7 @@ _FETCH_ROUTES: tuple[tuple[str, str], ...] = (
     ("intel", "Intel summary (shorthand for intel/summary)."),
     ("intel/search?q=<text>", "Free-text search across every intel type."),
     ("intel/credentials", "Credential intel rows."),
-    ("activity-entries", "Engagement activity log."),
+    ("activity-entries", "Engagement activity log with its exact total; filters: q, actor_kind, since, until, identity_digest (the row recorded for one tool call)."),
     ("activity", "Merged newest-first activity feed: activity-log rows plus structured events."),
     ("activity/audit:<id>", "One activity-log row by the id `vigil assess log` prints (event:<id> for an event)."),
 )
@@ -820,6 +820,47 @@ def _zero_row_notice(endpoint: str, result: Any) -> str | None:
     return f"{head}; the read succeeded and the engagement holds none on this route."
 
 
+def _activity_items(page: Any) -> list[Any]:
+    if not isinstance(page, dict) or not isinstance(page.get("items"), list):
+        raise AssessError("fetch activity-entries expected an object with an items array")
+    return page["items"]
+
+
+def _activity_total(page: Any) -> int:
+    total = page.get("total") if isinstance(page, dict) else None
+    if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+        raise AssessError("fetch activity-entries expected a non-negative total")
+    return total
+
+
+def _warn_if_activity_window_truncated(
+    result: Any, *, query_items: list[tuple[str, str]]
+) -> None:
+    """Say so when an explicit ``?limit=``/``?offset=`` window left matching rows unread.
+
+    ``activity-entries`` carries the exact ``total`` for its filters, so the read
+    states precisely which rows it holds and where the rest continue.
+    """
+    items = _activity_items(result)
+    total = _activity_total(result)
+    start = _single_offset(query_items)
+    if start + len(items) >= total:
+        return
+    limit_values = [value for key, value in query_items if key == "limit"]
+    size = limit_values[0] if len(limit_values) == 1 else str(len(items) or _DEFAULT_PAGE_SIZE)
+    shown = (
+        f"rows {start + 1}-{start + len(items)} of {total}"
+        if items
+        else f"0 rows from offset {start} of {total}"
+    )
+    print(
+        f"fetch: activity-entries was TRUNCATED by your window: {shown} matching "
+        f"row(s) shown. Continue with ?limit={size}&offset={start + len(items)} and "
+        "the same filters, or re-run with --paginate to fetch every page.",
+        file=sys.stderr,
+    )
+
+
 def _fetch_engagement_endpoint(
     client: AssessmentClient,
     endpoint: str,
@@ -838,23 +879,42 @@ def _fetch_engagement_endpoint(
     has_limit = any(key == "limit" for key, _value in query_items)
     has_offset = any(key == "offset" for key, _value in query_items)
     if (has_limit or has_offset) and not paginate:
-        return client.get_engagement(normalized_path, query=urlencode(query_items))
+        result = client.get_engagement(normalized_path, query=urlencode(query_items))
+        if is_activity:
+            _warn_if_activity_window_truncated(result, query_items=query_items)
+        elif isinstance(result, list):
+            _warn_if_array_window_truncated(
+                normalized_path, result, query_items=query_items
+            )
+        return result
 
     if not paginate:
         bounded_query = urlencode(
             [*query_items, ("limit", _DEFAULT_PAGE_SIZE + 1), ("offset", 0)]
         )
         result = client.get_engagement(normalized_path, query=bounded_query)
-        more = isinstance(result, list) and len(result) > _DEFAULT_PAGE_SIZE
-        if isinstance(result, list):
+        total: int | None = None
+        if is_activity:
+            items = _activity_items(result)
+            total = _activity_total(result)
+            more = len(items) > _DEFAULT_PAGE_SIZE
+            items = items[:_DEFAULT_PAGE_SIZE]
+            result = {**result, "items": items}
+            shown = len(items)
+        else:
+            if not isinstance(result, list):
+                raise AssessError(f"fetch {normalized_path} expected a JSON array")
+            more = len(result) > _DEFAULT_PAGE_SIZE
             result = result[:_DEFAULT_PAGE_SIZE]
+            shown = len(result)
         print(
             _bounded_page_notice(
                 normalized_path,
-                shown=len(result) if isinstance(result, list) else 0,
+                shown=shown,
                 start=0,
                 size=_DEFAULT_PAGE_SIZE,
                 more=more,
+                total=total if more else None,
             ),
             file=sys.stderr,
         )
@@ -892,18 +952,10 @@ def _fetch_engagement_endpoint(
         )
         page = client.get_engagement(normalized_path, query=query)
         if is_activity:
-            if not isinstance(page, dict) or not isinstance(page.get("items"), list):
-                raise AssessError(
-                    "fetch activity-entries expected an object with an items array"
-                )
+            page_rows = _activity_items(page)
+            total = _activity_total(page)
             if first_activity is None:
                 first_activity = dict(page)
-            page_rows = page["items"]
-            total = page.get("total")
-            if not isinstance(total, int) or isinstance(total, bool) or total < 0:
-                raise AssessError(
-                    "fetch activity-entries expected a non-negative total"
-                )
         else:
             if not isinstance(page, list):
                 raise AssessError(f"fetch {normalized_path} expected a JSON array")

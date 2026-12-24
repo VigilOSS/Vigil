@@ -31,7 +31,7 @@ import json
 import sys
 from pathlib import Path
 
-from assess.lib import frontmatter
+from assess.lib import catalog_table, frontmatter
 
 
 # References directory is resolved relative to this file's location:
@@ -150,7 +150,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "--grep",
         dest="grep",
         default=None,
-        help="Show only references whose name or description contains this substring",
+        help=(
+            "Show only references whose name or full description contains this substring "
+            "(case-insensitive); matching rows print in full"
+        ),
     )
     p.add_argument(
         "--refs-dir",
@@ -187,7 +190,7 @@ def run(args: argparse.Namespace) -> None:
         print("(no references found)")
         return
 
-    _print_grouped(rows)
+    _print_grouped(rows, full=bool(args.grep))
 
 
 def _collect_references(refs_dir: Path) -> list[dict[str, str]]:
@@ -228,11 +231,12 @@ def _category_sort_key(label: str) -> tuple[int, str]:
         return (len(_CATEGORY_ORDER), label.lower())
 
 
-def _print_grouped(rows: list[dict[str, str]]) -> None:
+def _print_grouped(rows: list[dict[str, str]], *, full: bool = False) -> None:
     # Column widths computed across all displayed rows for consistent alignment.
+    descriptions = [r["description"] for r in rows]
     name_w = max(len("NAME"), max(len(r["name"]) for r in rows))
     skill_w = max(len("SKILL"), max(len(r["skill"]) for r in rows))
-    desc_w = min(70, max(len("DESCRIPTION"), max(len(r["description"]) for r in rows)))
+    desc_w = catalog_table.column_width(descriptions, "DESCRIPTION", full=full)
 
     categories = sorted({r["category"] for r in rows}, key=_category_sort_key)
     for idx, category in enumerate(categories):
@@ -247,7 +251,9 @@ def _print_grouped(rows: list[dict[str, str]]) -> None:
         print(header)
         print("-" * len(header))
         for row in sorted((r for r in rows if r["category"] == category), key=lambda r: r["name"]):
-            desc = row["description"]
-            if len(desc) > desc_w:
-                desc = desc[: desc_w - 1] + "…"
+            desc = catalog_table.fit(row["description"], desc_w)
             print(f"{row['name']:<{name_w}}  {desc:<{desc_w}}  {row['skill']:<{skill_w}}  {row['path']}")
+    footer = catalog_table.cut_footer(descriptions, desc_w)
+    if footer:
+        print()
+        print(footer)

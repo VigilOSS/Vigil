@@ -1712,3 +1712,183 @@ def test_unusable_auth_store_renders_its_notice_with_the_import_command():
         "auth_store": {"identity_count": 1, "usable_count": 1, "notice": ""},
     })
     assert "vigil auth import" not in usable
+
+
+def _cells(count: int) -> list[dict]:
+    return [
+        {
+            "target_host": f"h{i}.acme.example", "target_path": "/p", "attack_family": "idor",
+            "input_slot": "path:id", "auth_context": "member", "count": 1,
+            "covering": False, "latest_status": "attempted",
+            "observed_http_status": None, "lens": "",
+        }
+        for i in range(count)
+    ]
+
+
+def test_per_input_coverage_marker_names_the_full_read():
+    lines: list = []
+    resume_brief._render_per_input_coverage(lines, {"cells": _cells(25), "cells_count": 50})
+
+    out = "\n".join(lines)
+    assert f"… showing {resume_brief._PER_INPUT_RENDER_LIMIT} of 50 input-cells" in out
+    assert "`vigil assess resume-brief --all-cells`" in out
+
+
+def test_all_cells_renders_every_cell_the_backend_returned(hydration, monkeypatch, capsys):
+    cells = _cells(50)
+    hydration.patch_sweep(lambda _ns: None)
+
+    class FullGrid(StubClient):
+        def get(self, endpoint):
+            hydration.events.append(("get", endpoint))
+            return {"engagement": {"key": "eng"}, "per_input_coverage": {"cells": cells, "cells_count": 50}}
+
+    monkeypatch.setattr(resume_brief, "AssessmentClient", FullGrid)
+
+    hydration.run_brief(all_cells=True, as_json=False)
+
+    out = capsys.readouterr().out
+    assert ("get", "resume-brief?per_input_limit=0") in hydration.events
+    assert "h49.acme.example" in out
+    assert "showing" not in out.split("## Per-Input Coverage", 1)[1]
+
+
+def test_per_input_limit_caps_the_rendered_grid_at_the_requested_size():
+    rendered = resume_brief._render_markdown(
+        {"per_input_coverage": {"cells": _cells(30), "cells_count": 30}}, per_input_limit=25
+    )
+
+    assert "h24.acme.example" in rendered
+    assert "h25.acme.example" not in rendered
+    assert "… showing 25 of 30 input-cells" in rendered
+
+
+def _marker_lines(rendered: str) -> list[str]:
+    return [line for line in rendered.splitlines() if "… showing" in line or "… INCOMPLETE" in line]
+
+
+def test_every_truncation_marker_names_a_vigil_assess_read():
+    """Each "showing N of M" line says how to read the rest, not only that rows were cut."""
+    many = [{"agent_id": f"acme-{i}", "agent_role": "vulnerability-analyst"} for i in range(2)]
+    brief = {
+        "engagement": {"key": "eng"},
+        "surfaces": {
+            "total": 30, "open_count": 30, "by_status": {"discovered": 30},
+            "by_status_type": [
+                {"status": "discovered", "surface_type": f"type-{i}", "count": 1} for i in range(15)
+            ],
+        },
+        "work_buffer": {"pending_total": 15, "by_bucket": {f"gf:bucket-{i}": 1 for i in range(15)}},
+        "attempts": {
+            "blocked_techniques": [{"id": 1, "technique": "sqli"}],
+            "blocked_techniques_count": 9,
+            "roe_blocked_findings": [{"slug": "VA-001", "severity": "low"}],
+            "roe_blocked_findings_count": 9,
+        },
+        "per_input_coverage": {"cells": _cells(21), "cells_count": 40},
+        "code_analysis": {
+            "queue_count": 1,
+            "open_leases": [{"queue_item_id": 1, "file_path": "src/a.py"}],
+            "open_leases_count": 5,
+            "reference_repos": [{"repo_id": 1, "repo_key": "acme-lib"}],
+            "reference_repos_count": 3,
+            "coverage_gate": {
+                "passed": False,
+                "reasons": [f"reason {i}" for i in range(5)],
+                "advisories": [f"advisory {i}" for i in range(5)],
+            },
+        },
+        "recent_decisions": [{"id": 1, "kind": "note", "payload": {"a": 1}}],
+        "recent_decisions_count": 4,
+        "dispatches": {
+            "closable_handoffs": many[:1], "closable_handoffs_count": 3,
+            "stale_in_progress_dispatches": many[:1], "stale_in_progress_dispatches_count": 3,
+            "handoff_gaps": many[:1], "handoff_gaps_count": 3,
+            "terminal_no_handoff": many[:1], "terminal_no_handoff_count": 3,
+            "recent_dispatches": many[:1], "recent_dispatches_count": 3,
+            "latest_handoffs": many[:1], "latest_handoffs_count": 3,
+        },
+        "command_runs": [{"id": 1, "tool_name": "curl"}],
+        "command_runs_page": {"returned_count": 1, "total_count": 4, "truncated": True},
+        "artifacts": [{"id": 2, "kind": "note", "relative_path": "notes/a.md"}],
+        "artifacts_page": {"returned_count": 1, "total_count": 4, "truncated": True},
+        "knowledge_drift": {
+            "detector_status": "complete", "unlinked_markdown_note_count": 12, "truncated": True,
+            "unlinked_markdown_notes": [{"artifact_id": 7, "path": "notes/x.md"}],
+        },
+    }
+
+    rendered = resume_brief._render_markdown(brief)
+    markers = _marker_lines(rendered)
+
+    assert len(markers) >= 17, markers
+    unnamed = [line for line in markers if "`vigil assess " not in line]
+    assert unnamed == []
+    gate = next(line for line in rendered.splitlines() if "coverage quality gate" in line)
+    assert "reason 4" in gate and "advisory 4" in gate
+
+
+def test_a_brief_that_is_not_an_object_is_refused_not_reported_as_empty(hydration, monkeypatch, capsys):
+    hydration.patch_sweep(lambda _ns: None)
+
+    class ListBackend(StubClient):
+        def get(self, endpoint):
+            return ["not", "a", "brief"]
+
+    monkeypatch.setattr(resume_brief, "AssessmentClient", ListBackend)
+
+    with pytest.raises(SystemExit) as exc:
+        hydration.run_brief(as_json=False)
+
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert "No prior state" not in captured.out
+    assert "list" in captured.err and "vigil orchestrator status" in captured.err
+
+
+def _spool(engagement_dir, rows: int) -> str:
+    path = engagement_dir / ".vigil-activity-unrecorded.jsonl"
+    path.write_text("".join(
+        json.dumps({
+            "recorded_at": f"2026-11-16T10:0{i}:00Z", "error": "timeout",
+            "identity_digest": f"{i:064x}",
+            "payload": {"title": "target text https://acme.example/secret"},
+        }) + "\n"
+        for i in range(rows)
+    ), encoding="utf-8")
+    return str(path)
+
+
+def test_the_brief_warns_with_the_count_and_path_of_unrecorded_activity(hydration, tmp_path, capsys):
+    hydration.patch_sweep(lambda _ns: None)
+    path = _spool(tmp_path, 3)
+
+    hydration.run_brief(as_json=False)
+
+    out = capsys.readouterr().out
+    warn = next(line for line in out.splitlines() if "unrecorded" in line)
+    assert "3 activity row(s)" in warn
+    assert "2026-11-16T10:00:00Z" in warn
+    assert path in warn
+    assert "`vigil assess log --replay`" in warn
+    assert "acme.example/secret" not in out
+
+
+def test_the_json_brief_reports_unrecorded_activity_on_stderr(hydration, tmp_path, capsys):
+    hydration.patch_sweep(lambda _ns: None)
+    path = _spool(tmp_path, 1)
+
+    hydration.run_brief(as_json=True)
+
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"engagement": {"key": "eng"}}
+    assert "1 activity row(s)" in captured.err and path in captured.err
+
+
+def test_no_spool_no_unrecorded_activity_line(hydration, capsys):
+    hydration.patch_sweep(lambda _ns: None)
+
+    hydration.run_brief(as_json=False)
+
+    assert "unrecorded" not in capsys.readouterr().out
