@@ -5,6 +5,48 @@ versioning follows [Semantic Versioning][semver].
 
 Durable design decisions live in [`docs/adr/`](docs/adr/).
 
+## [2.16.0] - 2026-12-23
+
+### Added
+
+- `vigil assess host-verdict record` records a web host tested and found clean, citing the probe runs
+  that tested it; `host-verdict list` shows them. The backend refuses probe runs from another host and
+  blocked, errored or WAF-challenged runs, and a verdict stops counting if a cited run is later recorded
+  as blocked.
+- Blue engagements can make read-only https GET and HEAD calls to declared tenant API hosts.
+  `vigil blue engage` declares the hosts the shipped platform skills use, and
+  `vigil blue tenant-api add|list|remove` manages the list. Writes, request bodies, redirects, ports
+  other than 443, and proxy, resolver and Alt-Svc flags are refused.
+
+### Changed
+
+- A web host counts as having a verdict when it has a verified finding, a tested-clean host verdict,
+  or a completeness deferral. Unverified findings no longer clear a host, and the readiness blocker names
+  them, the rule that classified the host, and the command that clears it.
+- A WAF-challenged kali probe is recorded as `blocked` and earns no coverage. Only a run whose output
+  is one response is labelled a WAF challenge; multi-response runs report the signature without labelling
+  the run. A failed process keeps its own non-zero exit code, and the JSON result carries the WAF and
+  transport details.
+- `kali --phase` accepts code-track phase names and records the audit tag.
+- `start-swarm --workers` defaults to covering every item. `code-record fuzz-campaign` takes
+  `--agent-id`. Fuzz rationale and triage fields accept line breaks. The CLI sorts slug lists and refuses
+  duplicates. `resolve` accepts `-` and `_` spellings. `code-record modules` warns instead of refusing
+  except for placeholder names.
+- The dispatch packet shows the runtime tier.
+- Refusals name the cause and the next step: depth-class blockers list their coverage-item ids,
+  code-dispatch and closeout refusals name the release and reclassify commands, and scope refusals in blue
+  engagements name `vigil blue tenant-api add`.
+- Operator, role, rule, skill and reference prompts agree with each other and with the CLI: one blue
+  confidence scale and look-back anchor, transition checks described as the code runs them, Phase 5
+  verdict requirements for LOW and INFO findings, `$ENGAGEMENT_DIR` paths, returns that reason instead of
+  restating backend rows, and skills that use only tools the runtime image ships.
+
+### Fixed
+
+- `finding merge` no longer reports a concurrent write as a version conflict when no version was given.
+- The nuclei sweep runs the info-level technology and exposed-panel templates it names.
+- Recording a host verdict refreshes the engagement summary.
+
 ## [2.15.0] - 2026-12-23
 
 ### Added
