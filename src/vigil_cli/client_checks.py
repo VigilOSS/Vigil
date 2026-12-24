@@ -11,6 +11,7 @@ import json
 import os
 from contextlib import ExitStack
 import re
+import shlex
 import shutil
 import stat
 import sys
@@ -376,9 +377,11 @@ def _activity_spool_check(engagement: Path) -> Check:
     """Activity rows a hook could not confirm recorded, kept for replay.
 
     The hooks append them to the engagement's spool; earlier releases of the OpenCode
-    adapter kept them in its client workspace, so those are counted too. Rows are
-    target-derived text: the check reports counts and paths only (ADR 0018).
+    adapter kept them in its client workspace, so those are counted too, and the replay
+    command names such a spool. Rows are target-derived text: the check reports counts
+    and paths only (ADR 0018).
     """
+    replay = f"vigil assess --engagement-dir {shlex.quote(str(engagement))} log --replay"
     candidates = [engagement / ACTIVITY_SPOOL]
     contexts = engagement / "client-context"
     if contexts.is_dir() and not contexts.is_symlink():
@@ -397,8 +400,8 @@ def _activity_spool_check(engagement: Path) -> Check:
                             "inspect it before replaying")
             continue
         if rows:
-            findings.append(f"{rows} activity row(s) not confirmed recorded in {path}; "
-                            f"replay: vigil assess log --replay {path}")
+            command = replay if path == engagement / ACTIVITY_SPOOL else f"{replay} {shlex.quote(str(path))}"
+            findings.append(f"{rows} activity row(s) not confirmed recorded in {path}; replay: {command}")
     if not findings:
         return Check("activity-spool", "OK", "No unconfirmed activity rows are kept for replay.")
     return Check("activity-spool", "WARN", " ".join(f"{finding}." for finding in findings))

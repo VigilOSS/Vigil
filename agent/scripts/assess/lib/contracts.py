@@ -1434,7 +1434,7 @@ def _schema_required_names(schema_name: str) -> list[str]:
 _KALI_VERB_NOTES: dict[str, tuple[str, ...]] = {
     "nmap-scan": (
         "Default is top-1000 ports; use --ports full for `-p-`, or pass an explicit list (e.g. 22,80,443).",
-        "Defaults to `-sT` (TCP connect). Do NOT use `-sS` here — raw SYN probes are dropped by Docker's userland NAT (esp. Docker Desktop/macOS) and silently return 0-open on live hosts. Use `--scan-type sS` only on a bridged-network Linux runtime.",
+        "Defaults to `-sT` (TCP connect); `--scan-type sV` runs `-sT -sV` (same as `--service-detection`). `--scan-type sS` is refused on Docker Desktop and rootless Docker, whose userland NAT drops raw SYN probes (0 open ports on live hosts); it runs only on a bridged-network Linux runtime with NET_RAW/NET_ADMIN.",
         "--scripts default,vuln triggers heavy NSE: scope it to the open ports from a first pass so it fits one blocking call (--timeout 600 or less); a sweep that cannot fit is an operator-owned `kali job` a specialist names in next_steps.",
     ),
     "nuclei": (
@@ -1490,6 +1490,8 @@ _KALI_VERB_NOTES: dict[str, tuple[str, ...]] = {
         "flags the INSTALLED version supports instead of guessing into --extra-args.",
         "Maintenance, not a probe: takes NO --technique/--intent/--probe-kind/--phase/--timeout and "
         "writes no audit row. Usage: `vigil assess kali tool-help katana`.",
+        "A binary missing from the runtime container's PATH exits non-zero naming it, with a `kali exec` "
+        "lookup; docker's exec error is never printed as help.",
     ),
     "sqlmap": (
         "sqlmap's own `--technique` is exposed as `--sql-technique` so it doesn't collide with the audit `--technique` flag.",
@@ -1548,7 +1550,7 @@ _KALI_VERB_NOTES: dict[str, tuple[str, ...]] = {
     "dalfox": (
         "Parameter→XSS confirmation. Chain AFTER arjun: arjun isolates the injectable param, dalfox fires reflection-aware payloads and verifies execution (DOM/HTML/attribute context). Pass -u <url> for one target (dalfox `url` mode) or -i <file> for a list (`file` mode); -p <param> focuses dalfox on the arjun-isolated parameter.",
         "Reflective by DEFAULT — no blind/OOB payloads fire unless you pass --blind <callback>, which sends OOB payloads that may persist (stored XSS): pair --blind with --destructive so the audit row is truthful.",
-        "WAF-aware: --waf-evasion enables dalfox's evasion mode; --skip-bav drops the basic-another-vuln scan to keep the run focused on XSS. Politeness: --delay (ms), -w workers. Two timeouts, two meanings: --timeout (required) is the run's wall-clock audit budget, while --dalfox-timeout is dalfox's PER-REQUEST timeout and is passed through as dalfox's own --timeout inside the container. Setting one does not bound the other.",
+        "WAF-aware: --waf-evasion enables dalfox's evasion mode; --skip-bav drops the basic-another-vuln scan to keep the run focused on XSS. Politeness: --delay (ms), -w workers. Two timeouts, two meanings: --timeout (default 300 s) is the run's wall-clock audit budget, while --dalfox-timeout is dalfox's PER-REQUEST timeout and is passed through as dalfox's own --timeout inside the container. Setting one does not bound the other.",
         "dalfox is required-header INJECTABLE (curl-style -H), so a program marker rides every probe automatically; -H/--cookie pass auth so XSS gated behind a session is reachable.",
     ),
     "robots": (
@@ -1574,7 +1576,7 @@ _KALI_VERB_NOTES: dict[str, tuple[str, ...]] = {
         "(c) the `aws` binary is installed but Vigil injects NO credentials — no ~/.aws, no AWS_PROFILE, no AWS_ACCESS_KEY_ID — so every signed call returns NoCredentials. Unsigned calls (--no-sign-request, unauthenticated Cognito) belong here; a signed one runs on the host through `vigil assess host-exec`, which writes the same audit row with route='host_exec' and is therefore an audited route, not a bypass.",
         "A skill's tool list is not proof of installation: `vigil assess kali exec ... -- command -v <tool>` before planning a step around a tool you have not run in this engagement. If a target-facing tool is genuinely missing, rebuild the runtime image rather than falling back to a host or `docker exec` path — the image is the single source of truth for the tool surface.",
         "Reserve `echo` for FUNCTIONAL output only. Stdout is captured to the audit log and the FTS index, not shown to the user, so a commentary-echo bloats the preview and pollutes search without adding retrievable signal. Use --intent for the one-line purpose. `echo` is legitimate when its output IS the point: writing a file, piping into another tool, or generating a payload.",
-        "PROCESS CLEANUP TAKES A PID SELECTOR, NEVER A BINARY NAME. `pkill -f nmap` / `killall nuclei` in a shared runtime kills sibling specialists' parallel scans and loses hours of recon. Manual cleanup is rarely needed at all — --timeout expiry already cascades SIGTERM then SIGKILL into the in-container PID, and an operator job stops with `vigil assess kali job stop <id>`. When you must clean up mid-run, every audit row carries a run_uuid and the wrapper records that run's in-container PID to /tmp/vigil-pid-<run_uuid>.pid, so signalling that PID stops only your own run. The PID file lives inside the container, so send the signal through the runtime: `vigil assess kali exec --technique META --intent \"stop <tool> cleanly\" --probe-kind cleanup --phase <phase> --timeout 30 -- sh -c 'kill -TERM \"$(cat /tmp/vigil-pid-<run_uuid>.pid)\"'` (agent/references/runtime-guides/kali-cli.md, \"Stopping one synchronous run\").",
+        "Process cleanup takes a PID selector, never a binary name: `pkill -f nmap` / `killall nuclei` in the shared runtime kills sibling specialists' parallel scans. Cleanup is rarely needed: --timeout expiry already cascades SIGTERM then SIGKILL into the run's in-container PID. Stop one running synchronous run with `vigil assess kali stop <run_id|run_uuid>`, and an operator job with `vigil assess kali job stop <id>`.",
         "Keep a blocking call's --timeout at 600 seconds or less. Above the CLI's own --timeout sits an agent-harness ceiling you do not control; a call that outruns it is auto-backgrounded with the agent killed (exit 144 / SIGUSR1), orphaning the probe and writing no handoff, while a --timeout under it lets the CLI's SIGTERM/SIGKILL end the run cleanly. Size the sweep (host list, wordlist, rate) to fit; work that cannot fit is an operator-owned job (`vigil assess contract kali job`) a specialist names in next_steps.",
     ),
     "job": (
@@ -1590,6 +1592,11 @@ _KALI_VERB_NOTES: dict[str, tuple[str, ...]] = {
         "Clustering reuses the project's EXISTING reachability taxonomy (LIVE / BLACKHOLED / TLS-reset / UNKNOWN, plus the dns-fail vs connection-refused split). `filter-rejected` is derived PURELY from identical reachable responses repeated across distinct values — never from a rule that 'knows' a filter exists. An arm whose response was labelled a WAF challenge clusters as `waf-challenge`, not as reachable.",
         "Politeness: --max-values caps expansion (default 200) and --concurrency defaults to 1; >1 requires --allow-concurrent because of the per-host \"<=1 active target-facing probe\" rule.",
         "--timeout bounds each value's run, and the values run --concurrency at a time, so the whole sweep blocks for up to (values / concurrency) × --timeout. Keep that within the 600 s blocking-call ceiling: split a longer value list across calls.",
+    ),
+    "stop": (
+        "`vigil assess kali stop <run_id|run_uuid>` stops one running synchronous kali run: it reads the run's in-container PID file (`/tmp/vigil-pid-<run_uuid>.pid`) and sends SIGTERM, then SIGKILL after 10 s, to that PID and its descendants only. It never selects by binary name, because parallel lanes share the runtime.",
+        "It refuses a run that is not running, a host-exec run, and a run that belongs to a `kali job` (use `vigil assess kali job stop <job-id>`). When the PID file is not readable it signals nothing and says so.",
+        "Before signalling it writes `<run_uuid>.stop` beside the run's spill, so the run's own kali call finalizes the row `killed`; if that call is gone, `vigil assess kali sweep-orphans` finalizes it. It sends nothing to a target and takes no audit flags.",
     ),
     "sweep-orphans": (
         "Host-side reconciler for `assessment_command_runs` rows stuck in status=running and terminal host-exec rows committed with output cleanup/integrity pending past --max-age-seconds. Run after a backend restart, host crash, or any window where finalize PATCHes may have failed.",
@@ -1717,6 +1724,11 @@ _KALI_VERB_EXAMPLES: dict[str, tuple[dict[str, Any], ...]] = {
             "command": "vigil assess kali sweep-orphans --scope all --dry-run",
         },
     ),
+    "stop": (
+        {
+            "command": "vigil assess kali stop 4211",
+        },
+    ),
     "gf": (
         {
             "command": "vigil assess kali gf ssrf -i /engagements/$ENGAGEMENT_KEY/scans/gau_target.txt -o /engagements/$ENGAGEMENT_KEY/scans/gf_ssrf.txt",
@@ -1768,6 +1780,7 @@ _KALI_VERB_PHASES: dict[str, tuple[str, ...]] = {
     "sweep-orphans": (),
     "tool-help": (),
     "gf": (),
+    "stop": (),
 }
 
 
@@ -1910,6 +1923,28 @@ def _kali_verb_contract(verb: str) -> CommandContract | None:
             common_mistakes=(
                 ("--phase", "tool-help is host-side maintenance and does not take audit flags"),
                 ("--technique", "tool-help is host-side maintenance and does not take audit flags"),
+            ),
+            examples=examples,
+        )
+
+    if verb == "stop":
+        return CommandContract(
+            name="kali stop",
+            phase=_KALI_VERB_PHASES.get(verb, ()),
+            summary=(
+                "Stop one running synchronous kali run: SIGTERM, then SIGKILL, to "
+                "its own in-container process tree, read from the run's PID file."
+            ),
+            schema_name="argparse + CommandRunFinalize backend model (via the run's own finalizer or sweep-orphans)",
+            preferred_invocations=("vigil assess kali stop <run_id|run_uuid>",),
+            author_supplied_fields=(
+                "<run_id|run_uuid> (positional: the command-run id from `command-run list`, or its run_uuid)",
+                "--container-name <name> (optional; default the runtime container)",
+            ),
+            notes=_KALI_VERB_NOTES.get(verb, ()),
+            common_mistakes=(
+                ("`pkill -f <tool>` / `killall <tool>`", "a name selector reaches sibling lanes' runs; stop your own run by id with `kali stop`"),
+                ("stopping a `kali job` run", "use `vigil assess kali job stop <job-id>`"),
             ),
             examples=examples,
         )
@@ -2268,6 +2303,7 @@ def _work_buffer_contract() -> CommandContract:
             "vigil assess work-buffer fetch-by-priority <limit> auto",
             "vigil assess work-buffer fetch-by-unit [--unit-id ID] [--path PREFIX] [--class TYPE] [--limit N] [--agent auto|NAME]",
             "vigil assess work-buffer done <id1,id2,...>",
+            "vigil assess work-buffer release <id> [<id> ...] --agent NAME",
             "vigil assess work-buffer defer-cluster <cluster_key> --reason \"...\" [--reason-tag already-covered] [--dry-run]",
             "vigil assess work-buffer defer-items <id...> --reason \"...\" [--dry-run]",
             "vigil assess work-buffer set-rationale <id...> --rationale \"...\"",
@@ -2284,6 +2320,7 @@ def _work_buffer_contract() -> CommandContract:
             ContractVariant("fetch-by-priority", fields=("<limit> <agent-name|auto>",)),
             ContractVariant("fetch-by-unit", fields=("--unit-id / --path / --class / --limit / --agent",)),
             ContractVariant("done", fields=("<id1,id2,...>",)),
+            ContractVariant("release", fields=("<id> [<id> ...]", "--agent NAME: the agent name the claiming fetch used (the rows' assigned_agent; never auto)")),
             ContractVariant("defer-cluster", fields=("<cluster_key> --reason <text> [--reason-tag <tag>] [--dry-run]",)),
             ContractVariant("defer-items", fields=("<id...> --reason <text> [--dry-run]",)),
             ContractVariant("set-rationale", fields=("<id...> --rationale <text>",)),
@@ -2294,6 +2331,7 @@ def _work_buffer_contract() -> CommandContract:
             "Mark items done only after the specialist has written durable backend state "
             "(findings, surfaces, probe runs, or coverage) for the work.",
             "Use --dry-run on defer-items/defer-cluster to preview the exact pending rows before mutation. Use reason-tag=already-covered when retiring work against durable covering evidence rather than mislabelling it as noise.",
+            "release hands back your own claims: only ids still `processing` and claimed by --agent move to pending; every other named id is reported on stderr with its status and claimant, and none matching exits 1. reset-stale instead returns every stale processing row in the engagement, other lanes' claims included.",
             "stats --by host accepts --status so a pending-only queue census does not mix in terminal rows. set-rationale persists triage conclusions on selected work items.",
             "fetch-by-unit selects the highest-EV unsatisfied application unit when --unit-id is omitted. "
             "Omitting --limit derives a deterministic batch from depth tier and recent probe saturation; an explicit limit always wins and work-item priority scores are never rewritten.",
@@ -2921,6 +2959,7 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
                 "vigil assess agent decision --kind severity_variance --payload-json '{\"finding_slug\":\"<slug>\",\"reason\":\"<why the severity departs from its CVSS band>\"}'",
                 "vigil assess agent decision --kind repro_rehearsal --payload-json '{\"finding_slug\":\"<slug>\",\"verdict\":\"followed\",\"proof_mode\":\"live\",\"verifier_dispatch_agent_id\":\"<agent-id>\",\"observed_outcome\":\"<actual result>\",\"runs_checked\":[<authored-run-id>,<reviewer-run-id>]}'",
                 "vigil assess agent decision --kind coverage_deferral --supersedes <decision-id> --surfaced-to-user --payload-json '{\"hosts\": [\"<host>\"], \"deferred_objectives\": [\"directory_fuzz\"], \"reason\": \"<corrected reason>\"}'",
+                "vigil assess agent decision --kind coverage_deferral --surfaced-to-user --payload-json '{\"engagement_wide\": true, \"deferred_stages\": [\"historical_urls\"], \"reason\": \"<why the stage is skipped>\"}'",
             ),
             author_supplied_fields=(
                 "--kind (scope_decision|egress_decision|dispatch_blocked|human_reach_decision|depth_deferral|... — kinds are open text, except the gated kinds ("
@@ -2941,7 +2980,7 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
                 "Set --surfaced-to-user for operator-facing decisions (vendor-SaaS, egress reputation, blocked dispatch) so the human-visible audit log matches what the operator was shown.",
                 "A vuln_family_exclusion records a program or user ruling the operator surfaces to the user, so the operator records it: one recorded with --agent-id naming a dispatch is refused. A specialist that finds such a ruling reports it in its handoff for the operator.",
                 "--supersedes <decision-id> CORRECTS A ROW INSTEAD OF STACKING ONE: the new row records `supersedes_id`, the named row is stamped `superseded_by_id` in the same write, and every gate, readiness reader and approval flow reads only current rows. The superseded row stays readable (`vigil assess fetch dispatch-decisions/<id>`, or `dispatch-decisions?include_superseded=true` for the history) and can no longer be resolved. Refused: a row of another kind (record the correction under that kind), a row this engagement does not hold, a row already superseded (supersede its replacement), and severity_variance (it attaches to the current verification; correct it on a fresh `finding verify --severity-variance-file`).",
-                f"For coverage_deferral, deferred_objectives accepts exactly the per-host objectives `check-phase-readiness --by-host` evaluates: {', '.join(PER_HOST_OBJECTIVES)}. A deferred step that is none of them (authenticated recon, a skipped scan) is not a coverage_deferral; record it as an ungated kind such as `phase_step_deferral` with the hosts, step and reason, which no gate reads.",
+                f"For coverage_deferral, deferred_objectives accepts exactly the per-host objectives `check-phase-readiness --by-host` evaluates: {', '.join(PER_HOST_OBJECTIVES)}; name the host(s) with host or hosts[], or set engagement_wide=true (no host fields) for osint, waf_tier or directory_fuzz. deferred_stages names recon/collect pipeline stages skipped on purpose (subdomain_enum, http_liveness, crawl, historical_urls, secret_mining, vuln_scan); a stage is engagement-wide, so it requires engagement_wide=true and no host fields, and the stage audit then reads it deferred rather than a gap. A deferred step that is none of these (authenticated recon, a skipped scan) is not a coverage_deferral; record it as an ungated kind such as `phase_step_deferral` with the hosts, step and reason, which no gate reads.",
                 "--payload-json COMPOSES, THEN THE FLAGS WIN: the JSON object is loaded into the payload first and each supplied shorthand flag (--host / --vendor / --choice / --note / --reason / --phase) then overrides its own key, exactly as `agent start --from-json` and `host-exec --from-json` behave. Supply a value once: a flag repeating a JSON key wins, a flag naming a key the JSON omits adds it, and a flag you leave off changes nothing. The gate reads `payload.choice`, so `choice` must come from one of the two — inside the JSON object or as --choice — and must not be spelled differently in each.",
                 "For claim_equivalence, read finding GET's verification_audit.claim_transition_id and current_claim_sha256. A recorded vulnerability-analyst, code-vuln-verifier, incident-verifier, or exploit-developer dispatch, distinct from the original finding author and from any dispatch that edited the claim (the dispatch_agent_id a `finding update --agent-id` records on the edit), compares the changed finding with the verified claim and records verdict=equivalent or changed with those exact values. Equivalent clears claim_review_pending; changed requires a new canonical edit and terminal verification. Report readiness and final export block while review is pending.",
                 "SUBMISSION FLOW (per finding, every severity): the writer authors, renders --draft, runs the checklist without recording a verdict, builds `export triage-packet` with the exact outgoing attachments, and hands back. A separate report-writer dispatch reviews that packet (review only; fixes go back to the writer) and records submission_qc_verdict. A verifier then records repro_rehearsal from a cold start, then claim_equivalence when a claim review is pending. Medium-or-above findings then get blind_triage_verdict on the same packet. Final export runs next, and `finding update --status reported` follows only an exit-0 final export.",

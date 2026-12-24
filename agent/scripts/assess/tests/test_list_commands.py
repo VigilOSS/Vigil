@@ -402,3 +402,68 @@ def test_a_code_track_phase_from_a_dispatch_packet_lists_its_audit_tag_slice(pha
     rows = _run_json(capsys, ["list-commands", "--phase", phase, "--json"])
     assert rows
     assert all(code_audit_tag(phase) in row["phases"] for row in rows)
+
+
+_LONG_SUMMARY = (
+    "Record an Acme widget observation against the engagement, keeping the tail "
+    "that only a full read shows"
+)
+
+
+def _synthetic_rows(**_kwargs) -> list[dict]:
+    def row(name: str, summary: str, phases: list[str]) -> dict:
+        return {
+            "name": name,
+            "summary": summary,
+            "phases": phases,
+            "goals": [],
+            "kali": False,
+            "contract": f"vigil assess contract {name}",
+        }
+
+    # The long row sits in two phase tables: the footer counts it once.
+    return [
+        row("acme-long", _LONG_SUMMARY, ["recon", "exploit"]),
+        row("acme-short", "Short Acme summary.", ["recon"]),
+        row("acme-util", "Acme utility.", []),
+    ]
+
+
+def _run_text(capsys, argv: list[str]) -> str:
+    list_commands.run(_parser().parse_args(argv))
+    return capsys.readouterr().out
+
+
+def test_capped_summaries_are_counted_once_and_grep_prints_them_whole(capsys, monkeypatch):
+    monkeypatch.setattr(list_commands, "_collect_rows", _synthetic_rows)
+
+    table = _run_text(capsys, ["list-commands"])
+    assert "only a full read shows" not in table
+    footer = table.strip().splitlines()[-1]
+    assert "1 of 3 summaries" in footer
+    assert "--json" in footer and "--grep" in footer
+
+    filtered = _run_text(capsys, ["list-commands", "--grep", "full read"])
+    assert _LONG_SUMMARY in filtered
+    assert "acme-short" not in filtered
+
+
+def test_uncut_command_table_prints_no_footer(capsys, monkeypatch):
+    monkeypatch.setattr(
+        list_commands,
+        "_collect_rows",
+        lambda **kw: [r for r in _synthetic_rows() if r["name"] != "acme-long"],
+    )
+
+    assert "--grep" not in _run_text(capsys, ["list-commands"])
+
+
+def test_live_catalog_footer_counts_every_summary_past_the_cap(capsys):
+    rows = _run_json(capsys, ["list-commands", "--json"])
+    cut = sum(1 for r in rows if len(r["summary"]) > 70)
+
+    table = _run_text(capsys, ["list-commands"])
+    if cut:
+        assert f"{cut} of {len(rows)} summaries" in table.strip().splitlines()[-1]
+    else:
+        assert "--grep" not in table

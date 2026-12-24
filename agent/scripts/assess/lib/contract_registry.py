@@ -312,6 +312,11 @@ FINDING_CHANGE_EFFECTS: tuple[tuple[str, str], ...] = (
     ("details.kill_check", "keep"),
     ("details.block_reason", "keep"),
     ("details.unblock_requirements", "keep"),
+    ("details.containment_status", "keep"),
+    ("details.containment_action", "keep"),
+    ("details.containment_command_run_id", "keep"),
+    ("details.tier", "keep"),
+    ("details.tier_notes", "keep"),
     ("details.cwe_id", "invalidate"),
     ("details.*", "claim_review"),
     ("details.asan_report.removed", "invalidate"),
@@ -668,6 +673,7 @@ KALI_MAINT_VERBS: tuple[str, ...] = (
     "sweep-orphans",
     "tool-help",
     "gf",
+    "stop",
 )
 
 KALI_VERBS: tuple[str, ...] = KALI_TARGET_VERBS + KALI_MAINT_VERBS
@@ -677,13 +683,13 @@ KALI_VERBS: tuple[str, ...] = KALI_TARGET_VERBS + KALI_MAINT_VERBS
 # --force or --extra-args, its --timeout is optional, and it exits as soon as
 # the job is spawned (`kali job status` reports the run).
 _KALI_REQUIRED_FLAGS_NOTE = (
-    "Every target-facing kali verb requires --technique, --intent, --probe-kind, --phase, and --timeout. The CLI rejects a call missing any of these before it reaches the backend."
+    "Every target-facing kali verb requires --technique, --intent, --probe-kind and --phase; the CLI rejects a call missing any of these before it reaches the backend. --timeout is optional and defaults to 300 seconds."
 )
 _KALI_ATTRIBUTION_NOTE = (
     "The run's attribution (its agent_name) resolves from --agent-id, then $AGENT_NAME, then $VIGIL_AGENT_NAME, then `operator`. A dispatched specialist passes --agent-id <your dispatch agent_id> from its Runtime Identity block, so the run is attributed to the dispatch itself; a command run that backs verifier evidence (a `proof-receipt create` command receipt) must carry the verifier's dispatch id, because a role or operator label is not dispatch identity."
 )
 _KALI_FORCE_NOTE = (
-    "--force bypasses the dedup window. Use only when re-running an identical command is intentional."
+    "--force suppresses the dedup warning and the note that this exact command already ran against the same host; neither blocks the run. Use it when re-running an identical command is intentional."
 )
 _KALI_EXTRA_ARGS_NOTE = (
     "--extra-args \"<string>\" (optional, every typed verb): shlex-split and appended to the tool argv after the typed-flag args. Use sparingly for long-tail flags the verb does not model; the audit row records the full final argv. Set --destructive too if the extra args toggle a destructive mode."
@@ -698,10 +704,16 @@ _KALI_EXIT_CODE_NOTE = (
 )
 
 
+# A synchronous run's bounded preview; a job's output is read with `kali job tail`.
+_KALI_PREVIEW_MARKER_NOTE = (
+    "A stdout/stderr preview longer than its cap keeps its head and tail with one marker between them: `[truncated <N> of <TOTAL> bytes from the middle; full output: <path>; read any range: vigil assess command-run get <run_id> --live --offset <byte> --max-bytes <n>]`. The run's file keeps the whole output."
+)
+
+
 _KALI_COMMON_NOTES: tuple[str, ...] = (
     _KALI_REQUIRED_FLAGS_NOTE,
     "scope.json `hosts` declares the original authorization roots. The CLI never filters or refuses outbound execution by host, URL, IP, out_of_scope, or off_limits_paths; staying inside the declared roots is the operator's and specialist's responsibility. A crawler is the one thing Vigil shapes by scope: `kali katana` and `web-discovery` fence the links a crawl follows to the declared hosts (see `vigil assess contract kali katana`), because each followed link is a request nobody typed. Destination-independent controls remain: denied_tools, the declared-vs-actual tool check, audit, and target-facing classification. Program attribution headers are injected when supported (wafw00f through a headers file, a shell script file through an attributed copy); a run Vigil cannot attach them to is refused before it starts unless the caller states `--no-target-requests '<why>'`, which the audit row records and which a run whose argv names a target cannot claim.",
-    "Before each target-facing process starts, Vigil requests one all-history aggregate advisory reporting the observed count and latest timing of other lanes' recorded target-facing commands. This is coordination context, not a request count, reservation, rate gate, cooldown, or enforcement claim. The exact operator-authored budget passed in dispatch context governs the specialist; Vigil infers no numeric default. Historical scope.json `rate_limit_aggregate_rps` values remain ignored user-authored data; legacy lease rows are losslessly migrated to internal archival history, and no rate-lease API or execution mechanism remains.",
+    "Before each target-facing process starts, Vigil requests one all-history aggregate of other lanes' recorded target-facing commands and prints their count and latest timing only when there is at least one. This is coordination context, not a request count, reservation, rate gate, cooldown, or enforcement claim. The exact operator-authored budget passed in dispatch context governs the specialist; Vigil infers no numeric default. Historical scope.json `rate_limit_aggregate_rps` values remain ignored user-authored data; legacy lease rows are losslessly migrated to internal archival history, and no rate-lease API or execution mechanism remains.",
     "--technique must be one of TECHNIQUE_ENUM: use HEALTH for runtime/tool inventory, META for operator-side metadata, LOG-READ for artifact reads, OTHER only when no specific class fits.",
     _KALI_ATTRIBUTION_NOTE,
     "--phase is REQUIRED — pass the phase the dispatch was authorized for, NOT scope.json.current_phase. "
@@ -713,22 +725,26 @@ _KALI_COMMON_NOTES: tuple[str, ...] = (
     "--destructive marks a write/edit/delete on the target (POST/PUT/PATCH/DELETE, file upload, account creation). Leave off for read-only probes.",
     _KALI_FORCE_NOTE,
     _KALI_EXTRA_ARGS_NOTE,
-    "--identity-target <tool> (optional): names the tool whose header convention this argv follows, for a command head Vigil cannot classify (a wrapper binary, a renamed HTTP client) that --identity would otherwise be refused on. It is IGNORED — with a stderr line saying so — whenever Vigil could already inject, and for a `bash /path/script.sh` shape, where an appended flag would become the script's $1 and never reach its requests (inline them as `bash -c '<curl ...>'` instead).",
+    "--identity-target <tool> (optional): names the tool whose header convention this argv follows, for a command head Vigil cannot classify (a wrapper binary, a renamed HTTP client) that --identity would otherwise be refused on. It is IGNORED, with a stderr line saying so, whenever Vigil could already inject, and for a script-file argv on any interpreter (`bash poc.sh`, `python3 probe.py`), where an appended flag would become the script's own argument and never reach its requests. For a script file pass `--identity-env A=<identity>` and send `$VIGIL_HEADERS_A` (or `$VIGIL_COOKIE_A` / `$VIGIL_AUTH_A`) from the script; the run is recorded as that identity.",
+    "Before a run starts, kali prints one stderr note when this exact command already finished against the same host earlier in the engagement, naming that command run's id, status, exit code, time and agent (`vigil assess command-run get <id>` shows it). The run still proceeds: an identical command against identical input adds no coverage, but a verifier may re-run one for its own receipt.",
+    "--probe-kind baseline, payload, exploit and replay record a probe row that can credit the --technique's vuln-class coverage; fingerprint and cleanup never do. A fingerprint run under a vuln-class technique says so on stderr: use baseline for the unmodified control request and payload for a crafted input that tests the class.",
+    _KALI_PREVIEW_MARKER_NOTE,
     _KALI_EXIT_CODE_NOTE,
 )
 
 
 # What `kali job start` takes in their place.
 KALI_JOB_NOTES: tuple[str, ...] = (
-    "`kali job start` requires --technique, --intent, --probe-kind and --phase; --timeout is the job's wall-clock budget and defaults to 24 hours, with a stderr WARN, when omitted.",
+    "`kali job start` requires --technique, --intent, --probe-kind and --phase. --timeout is the job's hard wall-clock deadline (default 24 hours, with a stderr WARN, when omitted): when it elapses the job is sent SIGTERM, then SIGKILL after 5 s, and it reads `failed` with `deadline_exceeded: true` while its command-run reads `timed_out`.",
     Scoped("The call exits once the job is spawned and prints its record; `kali job status <job-id>` and `kali job tail <job-id>` report the run, and its command-run row carries the verdict.", "start", "status", "tail"),
+    Scoped("`kali job tail` prints the last --max-bytes (default 65536) of stdout, or --max-bytes from --offset; the bytes it left out are named on stderr with the flags that read them.", "tail"),
     Scoped("`job stop` records `killed` for a job that had not published its exit code when the stop was requested — the tool's own exit code is kept, so a SIGTERM-trapping tool that exits 0 reads `killed` with exit_code 0, never `completed`. A job that finished before the stop keeps `completed`/`failed`. The paired command-run, `job status`/`list` and `sweep-orphans` read the same outcome (the stop request is recorded beside the exit marker as `<uuid>.stop`).", "stop", "status", "list"),
     *(
         note
         for note in _KALI_COMMON_NOTES
         if note not in {
             _KALI_REQUIRED_FLAGS_NOTE, _KALI_FORCE_NOTE,
-            _KALI_EXTRA_ARGS_NOTE, _KALI_EXIT_CODE_NOTE,
+            _KALI_EXTRA_ARGS_NOTE, _KALI_EXIT_CODE_NOTE, _KALI_PREVIEW_MARKER_NOTE,
         }
     ),
 )
@@ -746,12 +762,14 @@ _KALI_COMMON_MISTAKES: tuple[tuple[str, str], ...] = (
 # the CLI's own SIGTERM/SIGKILL and audit finalization fire instead of the agent
 # dying with the probe orphaned. `kali job start` swaps in KALI_JOB_TIMEOUT_FIELD.
 KALI_BLOCKING_TIMEOUT_FIELD = (
-    "--timeout <seconds>: 600 or less, so the run ends before the agent-harness ceiling; "
-    "work that cannot fit is an operator-owned `kali job` a specialist names in next_steps"
+    "--timeout <seconds>: optional, default 300; keep it at 600 or less so the run ends before "
+    "the agent-harness ceiling; work that cannot fit is an operator-owned `kali job` a "
+    "specialist names in next_steps"
 )
 KALI_JOB_TIMEOUT_FIELD = (
-    "--timeout <seconds>: the detached job's wall-clock budget; the job outlives the call, "
-    "so the blocking-call ceiling does not apply"
+    "--timeout <seconds>: the detached job's hard deadline (SIGTERM then SIGKILL at expiry; the "
+    "job reads `failed` with `deadline_exceeded: true`, its command-run `timed_out`); the job "
+    "outlives the call, so the blocking-call ceiling does not apply"
 )
 
 KALI_AGENT_ID_FIELD = (
@@ -781,7 +799,7 @@ def _kali_invocation(verb: str) -> tuple[str, ...]:
             "vigil assess kali job start --technique <enum> --intent \"<one-liner>\" "
             "--probe-kind <kind> --phase <phase> --timeout 1800 -- <command...>",
             "vigil assess kali job status <job-id>",
-            "vigil assess kali job tail <job-id> [--follow]",
+            "vigil assess kali job tail <job-id> [--follow | --offset <byte> --max-bytes <n>]",
             "vigil assess kali job stop <job-id> | --all",
             "vigil assess kali job list [--status <status>] [--parent-run-id <id>]",
         )
@@ -1013,6 +1031,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "details.impact",
             "run_candidate {run_id, candidate_id, reason, proof_receipt_ids} when this write atomically promotes an exact run candidate",
             "evidence_ref (optional): ONE existing engagement path, a file or a capture directory; anything else only warns, mints no artifact, and is flagged at report readiness",
+            "--surface-id <id> (optional, repeatable): the attack surface this finding concerns, recorded as a `related` surface link (ids from `vigil assess fetch surfaces --paginate`); a surface id that is not in this engagement is refused",
         ),
         helper_defaults=(
             ("slug", "allocated from the engagement-local finding sequence when omitted"),
@@ -1062,6 +1081,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             _CVSS_SCORE_DERIVATION_NOTE,
             _FINDING_WORD_FOLDING_NOTE,
             _FINDING_UNKNOWN_FIELD_NOTE,
+            "Report readiness blocks on an open surface only when a reportable finding is structurally linked to it: a `--surface-id` (or `surface_id`) on the record, a `finding link --target-kind surface --target-id <id>`, the finding's request_variant_id linked to the surface, or a probe run recorded for the finding against such a variant. A surface that only shares a host with a finding is the `surfaces_on_finding_hosts` advisory, never a blocker.",
         ),
         common_mistakes=(
             ("status", "use workflow_status for lifecycle overrides, or omit it and keep the helper default"),
@@ -1199,6 +1219,8 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "root_cause mode: root_cause_slug, root_cause_effect, --reason",
             "generic mode: --link-kind, --target-kind, and --target-id or --target-ref",
             "generic update mode: --link-id plus fields to patch, --retire, or --reactivate",
+            "--agent-id <your dispatch agent_id> (optional; from your Runtime Identity block): stored as the link's provenance.agent_id (on --intel, on the finding transition), so a root-cause claim review the write raises excludes this lane from ruling on it; a contradicting provenance.agent_id in --provenance-inline is refused; it must name a dispatch in this engagement. Omit it when the operator makes the write.",
+            "--intel <id> (repeatable): intel row ids merged into details.related_intel_ids[]",
         ),
         helper_defaults=(
             ("source_name", "operator"),
@@ -1221,6 +1243,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "Blocked TECHNIQUE (from block-technique) unblock: a blocked technique has no slug and cannot be a link SUBJECT — record it on the FINDING side with `--link-kind unblocks --target-kind blocked_technique --target-ref <technique_key>` (the unblocking finding points at the technique key). target_kind is free text, so blocked_technique is accepted without a backend change.",
             "Each linked slug prints its verdict effect to stderr (`finding link: <slug> verdict effect <effect> (<axes>)`); the JSON result carries verification_effect, verification_invalidated and changed_axes.",
             *FINDING_CHANGE_EFFECT_NOTES,
+            "--intel resolves each id against the engagement's intel index first and refuses the whole write, naming each id with no intel row, before anything is linked; an id several intel types share is stored as the bare id with every row it could mean named on stderr. The merge PATCHes against the row version it read, so a concurrent finding write is a conflict instead of a silently dropped id.",
         ),
         common_mistakes=(
             ("root_cause_key", "do not repurpose root_cause_key as a display grouping field; use finding link for intentional groups"),
@@ -1320,6 +1343,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "An anonymous fallback is coverage only for a surface that actually has an anonymous lane. If the dispatch objective requires a named identity and no live material exists, do not relabel the anonymous attempt as coverage — write a blocked handoff naming the identity, the surface, and the exact refresh/provisioning need so the operator can record the `dispatch_blocked` decision.",
             "A literal identity name always wins. Otherwise a configured alias resolves only to the freshest non-expired live capability for its durable principal_id and requested scope.",
             "The active identity is marked with a trailing `*` in the text view.",
+            "A cut cookie/host column says `…(+N more; full list: --json)`. The default listing counts the probe-dead identities it hid and names `--include-dead` (table footer; stderr with `--json`). `auth status --probe` without `--probe-url`, or with no resolvable identity, exits 2 with nothing on stdout.",
         ),
         common_mistakes=(
             ("--include-dead to see stale sessions", "stale sessions are always listed; --include-dead only un-hides probe-proven-dead ones"),
@@ -1437,6 +1461,9 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "--require-audit additionally refuses a successful invocation when finalization, output integrity, or physical cleanup is failed, pending, warning, or deferred. Use it for state-changing blue-team actions; the pre-exec row is mandatory with or without the flag.",
             "Destructive-looking argv is refused unless --allow-destructive is explicit; that flag records the override but does not broaden engagement authorization.",
             "--finding accepts a finding slug or numeric id. Because the linkage was explicitly requested, lookup failure or backend rejection fails closed before command execution; Vigil never silently retries or records that invocation unlinked.",
+            "--intent is at most 200 characters and is recorded whole; a longer intent is refused (exit 2), not cut, because `vigil blue contain` reads proposal= and action= out of it.",
+            "In a blue engagement --technique must be a MITRE ATT&CK technique id (T1078 or T1078.004) or one of TRIAGE-FETCH, AUDIT-PULL, IOC-ENRICH, CORRELATION, REPRO, CONTAINMENT, HEALTH, META, LOG-READ, OTHER (case- and separator-insensitive, recorded in canonical spelling); anything else is refused with that list (exit 2). Other engagements record --technique as given.",
+            "A preview longer than 64 KiB keeps its head and tail with the shared marker: `[truncated <N> of <TOTAL> bytes from the middle; full output: <path>; read any range: vigil assess command-run get <run_id> --live --offset <byte> --max-bytes <n>]`.",
         ),
     ),
     "record-probe": _contract(
@@ -1580,6 +1607,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "Carries an Attempts do-today ledger (recorded blocked techniques and roe_blocked findings) — read it BEFORE re-dispatching a surface so a walled-off technique is not silently re-attempted.",
             "Carries a Per-Input Coverage grid grouping every probe by (host × path × attack_family × input_slot × auth_context) — covering AND non-covering, with the latest verdict and any wall code (e.g. 403). Read it to see which specific input was tested for which class as which identity before re-probing; it supersedes the old flat non-covering probe list.",
             "Carries a Code Analysis section on any engagement with an open analysis lease: each claimed queue item that never reached closeout, the agent and lease holding it, how long that lease has been silent, and how many receipts it already recorded. That is a dispatch which stopped mid-file — recover it with `code-dispatch adopt-lease` (keeps the receipts) rather than `code-dispatch reset-stale` (discards them).",
+            "Intel's bounded lists (open_high_cves at most 10, open_leads at most 10, read_first_notes at most 8) carry `<name>_count` with the true total; the rendered brief names the omitted count and the `intel list` command that shows the rest.",
         ),
         common_mistakes=(
             ("loading local notes first", "run resume-brief, then artifact search/get for linked files"),
@@ -2118,6 +2146,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             _FINDING_UNKNOWN_FIELD_NOTE,
             "A blocked verify without details.block_reason stores --reason as it (named on `derived`); a blocked verify with neither is refused.",
             "A confirmed verify whose --new-severity is BELOW the current band is recorded as `downgraded` (a verified_downgraded transition naming previous_severity; `derived` names verification_status).",
+            "A terminal verdict (confirmed, downgraded, false_positive) on a code finding whose write carries provenance.code_snapshot needs an attesting identity: --agent-id (provenance.agent_id) or provenance.command_run_id. Without one the binding would attest nothing and block the report (finding_code_snapshot_unattested), so the CLI refuses it; an open status is sent with a stderr WARN. --operator-authority verdicts are exempt.",
         ),
         common_mistakes=(
             ("rationale", "use reason_text"),
@@ -2319,6 +2348,8 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "--expected-row-version",
             "--source-name (optional; default operator)",
             "--provenance-inline (required with a current code_snapshot when moving into file:)",
+            "--agent-id <your dispatch agent_id> (optional; from your Runtime Identity block): recorded on the relocation transition; the finding's author (provenance.agent_id) is preserved; it must name a dispatch in this engagement. Omit it when the operator makes the write.",
+            "--code-repo-id <repo_id> (optional): the analysis repository in your Code Source Identity, to derive the code_snapshot binding from when moving into file:; needed only when several analysis repositories are active, and refused when it contradicts an authored provenance.code_snapshot",
         ),
         notes=(
             "Use this dedicated helper when the canonical defect location genuinely changes, including a file/non-file boundary crossing; generic finding update deliberately refuses that crossing.",
@@ -2328,6 +2359,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "Moving into file: requires provenance.code_snapshot bound to the current verified repository snapshot. Moving out preserves the old binding under superseded_code_snapshot rather than erasing reviewed-source history.",
             "The CLI prints the verdict effect to stderr (`finding relocate: <slug> verdict effect <effect> (<axes>)`); the JSON result carries verification_effect, verification_invalidated and changed_axes.",
             *FINDING_CHANGE_EFFECT_NOTES,
+            "Moving into file: when neither --provenance-inline nor the stored finding carries a code_snapshot binding, the CLI derives it from the analysis repository's current identity (from --code-repo-id, or the one active repository) and names it on stderr; an authored or stored binding is kept as given.",
         ),
         common_mistakes=(
             (
@@ -2492,7 +2524,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "Initial queue submission is transactionally idempotent per file and active repository generation. A retry inserts missing rows, updates only an unleased pending initial row, reports identical pending/processing work as already_active, and reports conflicts without mutating live leases or terminal evidence.",
             "The `queue`/`reanalyze` input file is a JSON ARRAY of items, or one object that wraps them. A bare id array (`[412, 413]`) is refused: every item is an OBJECT that names one file. Accepted leaf keys: `file_id`, `file_path` (alias `path`), `glob` (an fnmatch pattern resolved client-side against code/files, so `*` crosses `/`), and on `reanalyze` `queue_item_id` — the id the operator is actually holding, which the backend resolves to that row's file and predecessor. Accepted wrappers: `items`, `batches`, `files` (strings or objects), and `file_paths` (strings). `priority`, `batch_theme`, `slot_types`, `guidance_hypotheses` and `repo_id` set on a wrapper are INHERITED by every leaf under it and overridden per leaf, so a shared theme is written once. See the example payloads below.",
             "Use `reanalyze` only for deliberate added depth after a completed queue item. The backend derives the predecessor when `supersedes` is omitted; an explicit stale value produces a per-file conflict outcome while other items continue. Error and needs-context rows use their dedicated retry verbs instead.",
-            "Initial queue items require priority equal to current code_files.analysis_priority. Reanalysis derives that priority; an explicit value is checked for drift. The backend rejects a drifting batch before mutation. File, repository, queue-item, and trigger identifiers are strict positive JSON integers: booleans, floats, and numeric strings are rejected rather than coerced.",
+            "Initial queue items may omit priority: the backend fills it from the file's current code_files.analysis_priority, and a supplied value must equal it. Reanalysis derives that priority; an explicit value is checked for drift. The backend rejects a drifting batch before mutation. File, repository, queue-item, and trigger identifiers are strict positive JSON integers: booleans, floats, and numeric strings are rejected rather than coerced.",
             "`list` is read-only and claims nothing: it pages current-generation queue rows in the same order `fetch` claims them (priority DESC, id ASC), filtered by status, repo_id, classification, batch_theme, queue_mode, and path scope. Its JSON output is a page object containing `items`, `item_ids` and pagination metadata; `fetch` returns a claim array, and diagnostics go to stderr. Its `item_ids` array — under `--json`, or alone under `--ids-only` — is the ids-file contract `fetch --ids-file` consumes verbatim, so exact-ID batching never depends on scraping insertion output that truncates at 200 rows.",
             "Every `list` row carries item-level ownership truth: `status`, `agent_name`, `lease_token`, `lease_activity_at` (last heartbeat, else the claim), `heartbeat_age_seconds` on the database clock, `current_result_count` (receipts already recorded against the row), `repo_role`, and `adopted_leases`. `list` drops nothing: a row whose `repo_role` is `reference` is unclaimable but still listed, because this is where an operator recovers its exact id. `--stale-minutes N` narrows the page to processing rows that have not proved life inside that window — the same abandonment measure `reset-stale N` and `adopt-lease --stale-minutes N` apply, so it previews them; both of those additionally refuse a row that is not the sole canonical latest attempt, which `stats` reports as `invalid_active_history`. A high `current_result_count` on a stale row is the signal to adopt rather than reset. The default table omits `lease_token`; `--show-tokens` adds it as a LEASE column, which is how a lane that lost its own token — compaction, a client restart, a subagent that never persisted it — reads it back and resumes heartbeat/record/done on the SAME attempt instead of discarding the work. `progress <item-id>` prints it for one row, and `--json` carries it unconditionally. --show-tokens is RENDER-ONLY: it is refused beside `--json` or `--ids-only` (in either order — those already carry every row value), and it is stored under a key held outside the filter roster the query string is built from, so it can never reach the backend as a filter.",
             "`adopt-lease` moves one abandoned processing lease to a replacement agent and is the only recovery that KEEPS the attempt: status, priority, theme, guidance, triggers, notes, coverage and every recorded receipt survive, the adopted identity is retained so its receipts still satisfy closeout, and only the owner and heartbeat change. `reset-stale` makes the opposite trade — it returns the row to pending and supersedes its receipts — so reset an attempt that recorded nothing worth keeping and adopt one that did.",
@@ -2986,6 +3018,28 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             ("--repo-id against a current aggregate with no matching identity", "select the numeric backend repo ID recorded by code-index build"),
         ),
     ),
+    "code-index show": _contract(
+        goals=("code-analysis",),
+        phase=("code-classify", "code-hunt", "code-verify"),
+        summary="Print one file's structural artifact, status first, after verifying its binding to the current published index (read-only).",
+        schema_name="structural-index manifest + per-file artifact (verified against code/repos and code/files)",
+        preferred_invocations=(
+            "vigil assess code-index show <path>",
+            "vigil assess code-index show <path> --repo-id <repo-id> --field <array>",
+            "vigil assess code-index show <path> --json",
+        ),
+        author_supplied_fields=(
+            "<path> (positional): repository-relative, or an absolute path inside the sealed source",
+            "--repo-id <id> (optional; default the only active analysis repository)",
+            "--field <array> (optional): print only that record array, in full",
+            "--json (optional): the verified result as JSON on stdout; notices go to stderr",
+        ),
+        notes=(
+            "It resolves the analysis repository, verifies the published structural manifest against the backend's current record and the file's path_to_index binding and source hash, then prints identity, analysis status, mode, degradation reason, truncated and unavailable dimensions, and signal counts before the record arrays. Any mismatch refuses (exit 1) naming the repair command.",
+            "The status printed is the one code-index sync published, which governs coverage debt; when the artifact on disk says otherwise both are shown. A file that is not `complete`, or is truncated, is whole-file-read-required: its arrays are navigation only, an absent or capped array is not evidence of absence, and the notice names the sealed file to read.",
+            "The text view caps each array at 50 records and names what it omitted and the `--field <name>` command that prints it whole; `--json` prints the whole artifact.",
+        ),
+    ),
     "code-record classify": _contract(
         goals=("code-analysis",),
         phase=("code-classify",),
@@ -3002,7 +3056,8 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "role",
             "slot_types",
             "context_tags",
-            "analysis_priority",
+            "entry_point_hops (optional: 0, 1 or 2 hops from an entry point; omit when farther) and security_history (optional: cve_id or security_commit), the facts the backend scores analysis_priority from",
+            "analysis_priority (optional; omitted, the backend computes it)",
             "skip_reason when classification is `skip`, from the standard set: " + ", ".join(CODE_SKIP_REASONS),
         ),
         helper_defaults=(
@@ -3014,8 +3069,8 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             ("skip_reason", "unset; REQUIRED when classification is `skip` and REFUSED on any other classification, so it never travels with a file that is still owed a review"),
         ),
         notes=(
-            "analysis_priority is required and must be an integer in the classification's band: critical 80-100, high 50-79, medium 20-49, low 5-19, skip 0. Bulk classify and partial file PATCHes validate the resulting pair without coercion or clamping.",
-            "Initial and reanalysis queue submissions must copy the file's current analysis_priority exactly. Trigger requeue derives priority server-side and accepts an optional supplied value only when it is exactly equal.",
+            "analysis_priority is optional. Omitted, the backend computes it from the tier and the recorded facts: the tier's base, plus a git-churn bonus, an entry-point proximity bonus (entry_point_hops) and a security-history bonus (security_history, or the file's past-CVE-fix flag), capped at the band maximum, so the bonuses order files inside a tier and never cross tiers; skip scores 0. A supplied value must be an integer in the classification's band: critical 80-100, high 50-79, medium 20-49, low 5-19, skip 0. Bulk classify and partial file PATCHes validate the resulting pair without coercion or clamping. The command prints how many priorities the backend computed and how many were supplied.",
+            "Initial queue submissions may omit priority: the backend fills it from the file's stored analysis_priority, and a supplied value must equal it. Trigger requeue derives priority server-side and accepts an optional supplied value only when it is exactly equal.",
             "Valid slot types include EXEC-POLICY for configuration that controls command execution, plugin loading, crypto parameters, or access/session policy.",
             "`context_tags` is the structured record of what the file's job makes it owe beyond its slot types (crypto, authentication, value transfer, one-time secrets and the rest); each tag adds the families `applicable_vuln_classes` lists on the claim, at every tier. The tag table with each tag's meaning is Step 10 of `agent/skills/code-architecture-mapping/SKILL.md`, and a value outside the set is refused with the allowed values. `role` is a free-text label for people and adds no family.",
             "Review identity is the file's `slot_types` and language: changing either on a reviewed file reopens its review. The review on record, its receipts and the depth_floor triggers it raised on the file are superseded and stay readable (`code-dispatch list-triggers --include-superseded`), cross-file triggers it raised on other files stay owed, and a fresh attempt is queued. A `role` change is metadata and changes nothing else. Variant-check receipts bind the file's bytes, path, language and slot types, never its tier or role, so a tier or role change leaves each receipt and `variant_check_status` as they were. A tier or `context_tags` change reopens nothing: it recomputes what the file owes against the review on record, and the response's `obligation_changes` lists, per file, the tier change (`previous_classification`, `classification`), the families it made required (`required_families_added`), stopped requiring (`required_families_removed`) and made optional (`optional_families_added`), the depth_floor triggers it raised (`depth_floor_triggers`) and retired (`depth_floor_triggers_retired` with `depth_floor_triggers_retired_reasons`), and each directed attempt it withdrew (`requeue_withdrawn`) or kept (`requeue_kept`, with the reason). On a critical or high file each family the change makes owed at the floor that the review on record left below it is a pending depth_floor trigger for that family alone. A pending or queued depth_floor trigger the change stops owing is superseded: `family_no_longer_required` when its family is no longer required, `tier_floor_lowered` when the new tier owes no floor or the review meets the lower one (under a pending directed attempt, the review it suspended); coverage counts them as `trigger_summary.depth_floor_retired`, and `code-coverage` and code readiness name their files in `depth_floor_retired_files` (current tier, families, reasons, a bounded sample with the omitted count and the `full_list` read of every retired trigger), a pointer that never gates. An unclaimed `requeue-triggers` attempt left carrying none of its triggers is withdrawn as `code-dispatch withdraw` would take it back; the retired triggers it carried stay retired (`retired_trigger_ids`). One tier change does reopen: a skip-closed file moved to critical, high or medium, because `done skipped` refuses those tiers and the skip leaves no review to measure. A tier change on a file with a live lease is refused. Each classify chunk writes a `code-record classify` audit entry carrying its `obligation_changes` and who recorded it (`recorded_by`: the dispatch `--agent-id` names, with that dispatch's role, or the operator when it is omitted; an id no dispatch holds is refused before anything is sent), and the command prints them, bounded on a large pass with the read that lists the rest. Re-recording an unchanged classification changes nothing.",
@@ -3023,7 +3078,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "Read `vigil assess contract code-record classify` before authoring the file.",
         ),
         common_mistakes=(
-            ("priority", "use analysis_priority in code-record classify payloads"),
+            ("priority", "use analysis_priority in code-record classify payloads, or omit it and let the backend compute it"),
             ("slot_types_json", "use slot_types"),
             ("repo_id without file_path", "repo_id only disambiguates file_path lookup; file_id can stand alone"),
             ("classification skip with a prose reason", "skip_reason is a closed vocabulary, not free text: pass " + ", ".join(CODE_SKIP_REASONS) + " and put the detail in the review notes"),
@@ -3036,7 +3091,8 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
                 "role": "parser",
                 "slot_types": ["NETWORK-INPUT"],
                 "context_tags": ["parser"],
-                "analysis_priority": 95,
+                "entry_point_hops": 0,
+                "security_history": "cve_id",
             },
             {
                 "file_id": 907,
@@ -3088,18 +3144,18 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         schema_name="backend threat_model object",
         preferred_invocations=(
             "vigil assess contract code-record threat-model",
+            "vigil assess code-record threat-model <repo-id> <threat-model-json-file>",
             "vigil assess code-record threat-model <repo-id> <threat-model-json-file> --repo-generation <generation> --source-manifest-digest <sha256>",
         ),
         author_supplied_fields=(
             "repo_id (positional argument)",
-            "repo_generation captured before architecture analysis",
-            "source_manifest_digest captured before architecture analysis",
+            "--repo-generation / --source-manifest-digest (optional; default the repository's current generation and digest, and a supplied value must equal it)",
             "threat_model object, including boundary actor_capabilities with principal, authorized operations, authority limits, evidence references, and unknowns",
         ),
         notes=(
             "This contract is the threat-model shape source for code-architect output. The backend compare-and-swaps the explicit generation/digest and returns conflict rather than binding old reasoning to refreshed source.",
             "Persist durable attacker surfaces, trust boundaries, existing authorized actor capabilities and their limits, sensitive operations, and unknown context. Compare candidate impact with intended authority before expensive validation; documented privileges do not excuse memory-safety or other invariant escapes.",
-            "The file holds the threat_model object itself; the command adds repo_id, repo_generation and source_manifest_digest from its arguments. A file written as the whole request envelope is unwrapped when the identity keys it carries match the arguments, and refused when one contradicts them.",
+            "The file holds the threat_model object itself; the command adds repo_id, repo_generation and source_manifest_digest from its arguments (the latter two read from the repository's current snapshot when omitted). A file written as the whole request envelope is unwrapped when the identity keys it carries match the arguments, and refused when one contradicts them.",
         ),
         common_mistakes=(
             ("threat model only in markdown", "persist durable threat-model context with code-record threat-model"),
@@ -3159,6 +3215,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "When file_id is supplied, the backend treats it as a consistency check and rejects it if it differs from the queue item's file.",
             "For a new finding, run finding record first, then put that slug in finding_slug. For a rediscovery, use the existing reportable root file finding from the same repository, even if its source binding is stale. The current lease-bound source receipt records this review; it does not rebind the finding or make its prior proof current, so independent verification still owes the current source review. During an active code scan, first use run-audit candidate update to record state=duplicate, finding_slug, reason, and healthy proof_receipt_ids including a source_observation over that exact current run source; the finding receipt can then name the same canonical slug without promoting or rebinding it. Stale association responses flag reverification_required and name the verification next action.",
             "Each cross_file_triggers file_path is checked against the claimed repository's current generation before anything is recorded: a missing path refuses the whole result with the closest admitted path and the lease stays held. outside_snapshot=true records the target pending for code-dispatch resolve-triggers and is refused for a path that is a snapshot file.",
+            "Receipts post one at a time. A failure partway leaves the earlier ones durable, so the command names on stderr the items that landed (do not re-post them), the one that failed (and whether it was sent), and the never-sent ones, writes the never-sent items to a file this verb accepts unchanged, and prints the resume command; the exit stays non-zero.",
         ),
         common_mistakes=(
             ("file_id-only result", "include queue_item_id; file_id is optional and queue-derived"),
@@ -3251,8 +3308,8 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         ),
         author_supplied_fields=(
             "dispatch_id (omit it and pass --agent-id <your-agent_id>, which sets it from your dispatch; a supplied value must name the same code-variant-hunter dispatch)",
-            "file_id and repo_id",
-            "repo_generation and source_manifest_digest from the current Code Source Identity block",
+            "file_id",
+            "repo_id, repo_generation and source_manifest_digest from the current Code Source Identity block (optional; filled from the current snapshot when omitted)",
             "file_sha256 from the sealed current file",
             f"parent_finding_slugs (non-empty, each slug once, at most {MAX_VARIANT_PARENT_FINDINGS} entries, and exactly the parent set registered on this receipt-bearing dispatch's finding_slugs; the CLI sorts it); the packet's Variant Receipt Authority block quotes it",
             "status (literal completed)",
@@ -3263,10 +3320,11 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "Record one receipt per checked file before the variant hunter hands off, including clean files and files where every match had a sufficient guard. A prose table or handoff alone is not durable coverage.",
             "The backend derives file path/language/classification/role/slot types, recomputes parent and variant-input digests, and rejects stale source identity, file bytes, unscoped Phase 2 bug-shape dispatches, dispatch role, or any parent set that differs from the dispatch-registered finding_slugs. The receipt records the file's classification and role as they were when it was checked; a later tier or role change leaves it current, because classification sets review order, never receipt eligibility.",
             "The verifier runs in parallel and may change finding dispositions. Receipt authority therefore stays on the immutable parent set registered when the variant-hunter dispatch began; repeat that set at closeout so the receipt remains attached to its dispatch.",
-            "The freezable dispatch scope is `variant_parent_finding_slugs` on the `variant_checks_incomplete` code-readiness blocker (`fetch \"code/readiness?target_phase=fuzz\"`) or the `finding_variant_receipts_incomplete` report blocker; that report blocker's `slugs` is only the report-durable subset owing coverage.",
+            "The freezable dispatch scope is the repository's current Phase 2 root set, `parent_finding_slugs` from `vigil assess fetch \"code/variant-parents?repo_id=<repo-id>\"` (with its parent_finding_set_digest); `agent start --role code-variant-hunter --code-repo-id <id> --finding-slugs frozen` reads and freezes exactly that set. The `finding_variant_receipts_incomplete` report blocker's `slugs` is only the report-durable subset owing coverage.",
             "Input is one strict JSON object from a regular file, or from stdin only when the positional value is exactly `-`; inline JSON is intentionally not accepted.",
             f"On resume, `vigil assess fetch --paginate \"code/variant-checks?repo_id=<repo-id>\"` reads every current receipt in pages of the backend maximum of {MAX_VARIANT_RECEIPT_PAGE} rows; without --paginate, fetch returns one bounded page, which is not a complete basis. Use include_stale=true for currency reason codes, current/frozen parent-set differences and next actions when current-only results are empty.",
             "Exact retries are idempotent and return the same receipt. Preserve the backend receipt/fingerprint as completion evidence.",
+            "repo_id, repo_generation and source_manifest_digest may be omitted: the CLI fills them from the repository's current snapshot (repo_id selects the repository; without it the engagement's one analysis repository is used). A supplied value must equal the current one, so a stale identity is still refused.",
         ),
         common_mistakes=(
             ("handoff/table only", "record one receipt per checked file with code-record variant-check before handoff"),
@@ -3304,7 +3362,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "vigil assess code-record fuzz-decision -",
         ),
         author_supplied_fields=(
-            "repo_id, repo_generation, and source_manifest_digest from Code Source Identity",
+            "repo_id, repo_generation, and source_manifest_digest from Code Source Identity (optional; filled from the current snapshot when omitted)",
             "decision (required or not_required)",
             "target_ids (one or more generation-bound target obligations for required, each listed once; empty for not_required; the CLI sorts them)",
             "evidence_ref (existing engagement-owned applicability artifact)",
@@ -3318,11 +3376,75 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "A different current-valid decision cannot replace the decision within the same sealed source identity. Exact replay returns the original row without another audit event; a newly forced memory finding invalidates not_required and permits only monotonic strengthening to required.",
             "Decision history is immutable and paginated at `code/fuzz/decisions?repo_id=<id>&include_stale=true&limit=100&offset=0`; rows expose their current evidence verdict.",
             "Input is one strict JSON object from a regular file or stdin (`-`); inline JSON is not accepted.",
+            "repo_id, repo_generation and source_manifest_digest may be omitted: the CLI fills them from the repository's current snapshot (repo_id selects the repository; without it the engagement's one analysis repository is used). A supplied value must equal the current one, so a stale identity is still refused.",
         ),
         common_mistakes=(
             ("skip only in a handoff", "persist the decision with code-record fuzz-decision"),
             ("not_required despite a current native memory-safety finding", "run the campaign; the backend rejects the waiver"),
             ("stale source identity", "re-evaluate applicability against the current sealed generation"),
+        ),
+    ),
+    "fuzz": _contract(
+        goals=("code-analysis",),
+        phase=("code-fuzz",),
+        summary=(
+            "Build, run, minimize and reproduce a generation-bound fuzz campaign through Vigil's shipped "
+            "runtime driver, audited as a kali run; it enforces sealed-source containment, source identity "
+            "and verified-binary rules in code."
+        ),
+        schema_name="argparse + campaign config JSON (tools/fuzz-state/campaigns/<campaign_id>.json) + driver result vigil-fuzz-driver-result/v1",
+        preferred_invocations=(
+            "vigil assess fuzz check-toolchain [--config <config>] --agent-id <your-agent_id>",
+            "vigil assess fuzz build --config <config> [--profile address-undefined|memory|afl|afl-cmplog] --agent-id <your-agent_id>",
+            "vigil assess fuzz seed-check --config <config> --agent-id <your-agent_id>",
+            "vigil assess fuzz quick-run --config <config> --agent-id <your-agent_id>",
+            "vigil assess fuzz campaign --config <config> --agent-id <your-agent_id> [--timeout <seconds>]",
+            "vigil assess fuzz campaign --config <config> --job [--timeout <seconds>]",
+            "vigil assess fuzz minimize --config <config> --crash <crash-path> --agent-id <your-agent_id>",
+            "vigil assess fuzz reproduce --config <config> --crash <crash-path> [--count 3] --agent-id <your-agent_id>",
+        ),
+        author_supplied_fields=(
+            "--config <path>: the campaign config, engagement-relative under tools/fuzz-state/",
+            "--timeout <seconds>: default 600 for a blocking call (keep it at 600 or less); the driver stops 15s earlier to write its receipt",
+            "--phase <phase>: default code-fuzz (the fuzz phase's audit tag); pass your authorized_phase when it differs",
+            KALI_AGENT_ID_FIELD,
+            "--intent \"<one-line purpose>\" (optional; default names the action and campaign), --force (skip the dedup warning for an intentional identical re-run), --container-name <name> (optional; default the runtime container)",
+            "config: campaign_id, target_id, engine (libfuzzer|aflpp), sanitizers, source_identity {repo_id, repo_key, repo_generation, source_manifest_digest} copied from Code Source Identity",
+            "config: build_root under tools/fuzz-state/builds/<repo_key>/<repo_generation>-<source_manifest_digest prefix, 12+ chars>/; binary_path (libfuzzer), afl_binary_path (aflpp), optional cmplog_binary_path, each beneath build_root",
+            "config: seed_dir, corpus_dir, crash_dir (engagement-relative), optional afl_out_dir and dictionary_path, run_budget {max_total_time, quick_seconds, minimize_seconds, max_len, unit_timeout}, engine_flags {libfuzzer, aflpp}, run_env",
+            "config build: {steps: [{argv: [...], cwd?, env?}], env?, workspace?}; argv tokens may use {source}, {build_root} and {engagement_root}",
+        ),
+        helper_defaults=(
+            ("--timeout", "600 s blocking; with campaign --job, run_budget.max_total_time + 300 s"),
+            ("--phase", "code-fuzz"),
+            ("--profile", "memory when sanitizers name memory, afl for an AFL++-only config, else address-undefined"),
+            ("run_budget.quick_seconds / minimize_seconds", "60 / 300"),
+            ("--count", "3"),
+            ("afl_out_dir", "tools/fuzz-state/harnesses/<target_id>/afl-out"),
+        ),
+        variants=(
+            ContractVariant("check-toolchain", fields=("--config (optional): adds the tools that config's engine and build steps require; a missing required tool fails the call",)),
+            ContractVariant("build", fields=("--profile: the sanitizer build to make; it must match the config's sanitizers and names the binary field it produces (address-undefined, memory -> binary_path; afl -> afl_binary_path; afl-cmplog -> cmplog_binary_path)",)),
+            ContractVariant("seed-check"),
+            ContractVariant("quick-run"),
+            ContractVariant("campaign", fields=("--job: start the same driver argv as an audited `kali job` (operator-owned) for a budget beyond the blocking ceiling",)),
+            ContractVariant("minimize", fields=("--crash <path>: engagement-relative, under crash_dir or afl_out_dir; writes <crash>.min in crash_dir",)),
+            ContractVariant("reproduce", fields=("--crash <path>: engagement-relative, under crash_dir or afl_out_dir", "--count <n>: 1-20 replays that must all hit the same sanitizer type and location")),
+        ),
+        notes=(
+            "Every action stages the shipped driver by content under tools/fuzz-state/driver/ and runs it through kali exec (technique FUZZ, HEALTH for check-toolchain), so each run has a command-run row. Before anything runs, the verb resolves the repository's current Code Source Identity from the backend and refuses a config whose source_identity is stale; the driver re-checks inside the runtime.",
+            "Containment: every config path is engagement-relative POSIX (no absolute path, empty or '.' component, or '..'), resolved with symlinks followed and refused outside its root. Binaries must resolve beneath build_root, and build_root must be bound to the current generation, so a binary from another generation never runs.",
+            "Builds read the runtime-visible sealed snapshot ({source}), or, with build.workspace true, a copy under tools/fuzz-state/build-workspaces/ filled from it. A build that changes a sealed file, or a product file in the workspace, fails and its binary is not runnable. Build steps run as argument arrays without a shell; argv[0] is a bare tool name resolved on the absolute PATH entries or an absolute path, never a relative one.",
+            "Only a binary a passing driver build of the current generation produced, unchanged since (SHA-256 in <build_root>/.vigil-fuzz-build.json), runs in seed-check, quick-run, campaign, minimize or reproduce; anything else is refused with the build command.",
+            "A campaign whose run_budget.max_total_time does not fit --timeout is refused before it runs, naming `--job`. A deep campaign is an operator `fuzz campaign --job`: it starts the same driver through `kali job start`, and `kali job status <job-id>` reports it.",
+            "Output: one JSON object with driver_result (the driver's result: outcome completed | crashed | failed | refused, reason, steps with per-step stdout/stderr paths, binary sha256, crashes [{path, kind, size, sha256}], crash_count, executions, runs and signature for reproduce, receipt_path), run (the kali command-run fields) and driver (staged path and sha256). Exit 0 for completed and crashed; a failed or refused driver exits 3 with the reason on stderr; 7 when the audit row did not finalize.",
+            "The driver writes every result as receipt.json under tools/fuzz-state/runs/<campaign_id>/; that compact file is the campaign's evidence_ref for `code-record fuzz-campaign`, and its crash_count and executions are the receipt's.",
+        ),
+        common_mistakes=(
+            ("`kali exec -- afl-fuzz ...` or a hand-written runtime driver", "run every build, campaign, minimization and repro through `vigil assess fuzz <action>`"),
+            ("a binary compiled with `kali exec`", "build it with `vigil assess fuzz build`; only verified driver builds run"),
+            ("build_root without the generation segment", "use tools/fuzz-state/builds/<repo_key>/<repo_generation>-<digest prefix>/<target_id>/"),
+            ("engine_flags carrying a path or a driver-owned option", "use dictionary_path, cmplog_binary_path and run_budget; the driver derives -dict, -c, -max_total_time and the artifact paths"),
         ),
     ),
     "code-record fuzz-campaign": _contract(
@@ -3339,7 +3461,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         ),
         author_supplied_fields=(
             "dispatch_id (omit it and pass --agent-id <your-agent_id>, which sets it from your code-fuzz-engineer dispatch; a supplied value must name the same dispatch)",
-            "repo_id, repo_generation, and source_manifest_digest",
+            "repo_id, repo_generation, and source_manifest_digest (optional; filled from the current snapshot when omitted)",
             "target_id and covered_finding_slugs (each slug once; the CLI sorts them)",
             "engine, sanitizers (each once; the CLI sorts them), run_budget_seconds, and executions",
             "outcome, crash_count, and triage_summary (free text; line breaks and tabs are kept)",
@@ -3356,6 +3478,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "The backend derives the worker identity from an active/completed code-fuzz-engineer dispatch and rejects cross-engagement, wrong-role, stale-generation, and evidence-integrity mismatches.",
             "Complete/report readiness stays blocked until every required target and current non-killed/non-merged native memory-safety finding has a covering current receipt.",
             "Campaign history is paginated at `code/fuzz/campaign-receipts?repo_id=<id>&include_stale=true&limit=100&offset=0`; failed attempts remain durable and listable but never cover an obligation.",
+            "repo_id, repo_generation and source_manifest_digest may be omitted: the CLI fills them from the repository's current snapshot (repo_id selects the repository; without it the engagement's one analysis repository is used). A supplied value must equal the current one, so a stale identity is still refused.",
         ),
         common_mistakes=(
             ("campaign JSON artifact only", "record a durable backend receipt with code-record fuzz-campaign"),
@@ -3599,6 +3722,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "`--goal <g>` filters by task goal (submission, scope, recon, discovery, dns, http-probe, artifact, finding-lifecycle, dispatch, code-analysis, oob); it AND-composes with `--phase` and surfaces in each row and in `contract <verb>`. Use it to answer 'which command produces the final submission?' (`--goal submission`).",
             "`--kali-only` restricts to `kali <verb>` wrappers; `--grep <s>` substring-filters name/summary; `--json` emits the structured rows (the downstream contract).",
             "Phase-agnostic utilities (empty phase tuple) group separately at the bottom and are omitted from a `--phase` filter.",
+            "The table caps the SUMMARY column at 70 characters and ends with a footer counting what it cut; `--json` or `--grep <term>` prints matching rows in full.",
         ),
     ),
     "list-skills": _contract(
@@ -3608,10 +3732,12 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         preferred_invocations=(
             "vigil assess list-skills",
             "vigil assess list-skills --json",
+            "vigil assess list-skills --grep ssrf",
         ),
         author_supplied_fields=(),
         notes=(
             "Discovery command — the skills analogue of `list-commands` / `list-references`. Name a skill from here in a dispatch's `skills` list.",
+            "--grep <s> keeps the skills whose name, full description or vuln_class contains it (case-insensitive) and prints those rows in full. The unfiltered table caps the DESCRIPTION column at 70 characters and ends with a footer counting what it cut; `--json` prints every row in full.",
             "--skills-dir overrides the default agent/skills lookup for non-standard checkouts.",
         ),
     ),
@@ -3628,6 +3754,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         author_supplied_fields=(),
         notes=(
             "Discovery command. Filter by `--skill <name>` (references whose `skill:` frontmatter includes it), `--category <label>`, or `--grep <s>`.",
+            "The table caps the DESCRIPTION column at 70 characters and ends with a footer counting what it cut; `--json` or `--grep <s>` prints matching rows in full.",
         ),
     ),
     "list-mindsets": _contract(
@@ -3646,6 +3773,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "Name exactly ONE packet per dispatch in the `mindset lens:` row — a menu handed to a specialist defeats the point of the lens.",
             "Mindset packets carry NO YAML frontmatter on purpose (they are prose the specialist reads top-to-bottom, and a metadata block would head its context window). `title` is the H1 and `description` is derived from the file's own preamble.",
             "`--sections` expands each packet into its `##` headings — the detail needed to choose a lens without opening the file; `--grep <s>` filters on name/title/description/headings; `--json` emits the structured rows.",
+            "The table caps the DESCRIPTION column at 70 characters and ends with a footer counting what it cut; `--json` or `--grep <term>` prints matching rows in full.",
         ),
     ),
     "contract": _contract(
@@ -3715,6 +3843,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "A report-writer dispatch separate from the writer reviews the packet and records its packet_id in submission_qc_verdict (every severity); Medium-or-above findings also record it in blind_triage_verdict from an independent blind-reviewer dispatch. Final export re-renders strict content and requires the latest QC pass and, where required, the latest Accept to match the current external body, selected attachments, platform form fields, captured recipient guidance and brief (and, for blind triage, the rubric).",
             "Packet generation does not enforce reviewer process isolation. The manifest records process_isolation_enforced=false; launcher/reviewer controls separately own the input boundary.",
             "An existing packet is idempotently verified and never overwritten with different bytes.",
+            "The packet records the installed rubric's `rubric_version` (frontmatter of agent/skills/blind-triage/SKILL.md, a positive integer) under inputs.verdict_rubric.rubric_version; a rubric without one is refused. A blind-triage verdict stays current while the installed rubric declares the same rubric_version, so only a version bump (a substantive rubric edit) makes it stale; a packet recorded before rubric_version existed is compared by the rubric's bytes.",
         ),
     ),
     "export submission": _contract(
@@ -3791,7 +3920,9 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         notes=(
             "Consolidates the former check-coverage / check-scope-coverage / check-report-readiness / check-exploit-gate / check-intel-readiness commands into one phase-aware gate. Pair with `transition-phase` as the phase-boundary checkpoint.",
             "Read-only: it reports blockers, it does not move the engagement. `--depth` / `--by-host` / `--by-app-unit` expand the ledger; `--auto-redispatch` suggests follow-up coverage dispatches.",
-            "`--phase report` additionally PREVIEWS the terminal app-unit depth hold — the depth ledger (including each unit's per-class `signal_classes_uncovered`) plus the would-block set `transition-phase report` will enforce. The preview never flips this command's own exit code; the hard block is a `transition-phase` precondition. Run it from Phase 4 on so the two-grain hold (`depth_unsatisfied_units` at family grain, `depth_uncovered_classes` at class grain) is legible the whole way instead of arriving as a surprise at report time — see `vigil assess contract transition-phase` for what clears each.",
+            "Every phase previews `transition-phase <phase>`: the items the edge into that phase raises (under `transition_preview` in --json, blockers and advisories apart). EXIT CODE: 1 when that transition would refuse (a preview blocker, or report readiness on report/complete), when a read the command needs fails, or when --strict/--strict-deep escalates an advisory item; otherwise 0. The per-scope-entry stage gate and unresolved surfaces are advisory on every edge before report, so they exit 0 without --strict.",
+            "Recon/collect stage audit: a stage an active `coverage_deferral` names in `deferred_stages` reads deferred, not a gap, and a stage the scope gives nothing to do (subdomain enumeration for a scope of literal hosts only) reads not applicable.",
+            "`--phase report` additionally PREVIEWS the terminal app-unit depth hold — the depth ledger (including each unit's per-class `signal_classes_uncovered`) plus the would-block set `transition-phase report` will enforce. A depth blocker in that preview exits 1, as the transition would refuse on it. Run it from Phase 4 on so the two-grain hold (`depth_unsatisfied_units` at family grain, `depth_uncovered_classes` at class grain) is legible the whole way instead of arriving as a surprise at report time — see `vigil assess contract transition-phase` for what clears each.",
             "The depth ledger also renders for `consume-test` and `verify`, and on demand anywhere via `--depth` / `--by-app-unit`. `--strict-deep` escalates an unsatisfied deep_required unit to a non-zero exit on those phases (default off, detection is warm-first); it changes nothing about what the terminal backstop blocks on, and `--strict` does not imply it.",
         ),
     ),
@@ -3808,14 +3939,16 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "--reason (recommended; recorded with the transition)",
         ),
         notes=(
-            "The write counterpart to `check-phase-readiness`: run the readiness check first, then transition. `--force` proceeds past blockers with warnings.",
-            "`--force` has two limits. Blockers marked non-overrideable (source identity, malformed/unavailable readiness) stay hard on every edge, and on `--track code` + `complete` coverage and readiness debt cannot be forced: a completed code scan asserts zero durable debt in its terminal seal. Clear that debt by resolving each blocker — `vigil assess code-coverage --require-transition-ready complete` re-checks the same backend contract — or leave the engagement in its current phase. The edge's deliverable QC blockers (`missing_submission_qc`, `missing_report_qc`) are not part of that seal and are the ones `--force` opens there (with an optional `--reason`, recorded on the override decision); a refusal on the debt lists them too.",
+            "The write counterpart to `check-phase-readiness`, which previews this edge's items and exits the way this command would. A refusal lists every blocker and ends naming the override: `--force --reason \"<why>\"`, recorded as a forced_transition_override decision naming each blocker and the subjects a code readiness blocker carries (sample_paths / sample_slugs / sample_item_ids, omitted, full_list).",
+            "`--force` has two limits. Blockers marked non-overrideable (source identity, malformed/unavailable readiness) stay hard on every edge, and on `--track code` + `complete` coverage and readiness debt cannot be forced: a completed code scan asserts zero durable debt in its terminal seal. Clear that debt by resolving each blocker — `vigil assess code-coverage --require-transition-ready complete` re-checks the same backend contract — or leave the engagement in its current phase. The edge's deliverable QC blockers (code readiness's `findings_blind_triage_incomplete`, marked `gate: deliverable_qc`, plus `missing_submission_qc` and `missing_report_qc`) are not part of that seal and are the ones `--force` opens there (with an optional `--reason`, recorded on the override decision); a refusal on the debt lists them too. A non-overrideable refusal also lists the edge's other blockers.",
             "`--track {auto|web|code|blue}` selects the phase track for `both` engagements (default: infer from the target phase).",
             "APP-UNIT DEPTH IS A TERMINAL HOLD, at two grains. The web `report` and `complete` edges (only those — no earlier edge refuses on depth) consult `application-units/terminal-block` and raise a hard blocker for any app unit in the block set, which is a unit carrying either a high-confidence `deep_required` tier OR a decisive risk surface (auth_entry, object_reference, privileged_write, api_documentation): "
             "`depth_unsatisfied_units` (FAMILY grain) fires when such a unit was never touched at all for a BLOCK_HIGH family (access-control, auth, injection, ssrf, file); "
             "`depth_uncovered_classes` (CLASS grain) fires when the family LOOKS covered or touched but a specific class its gf coverage_items flagged (`signal_classes_uncovered`) was never class-specifically probed — a sibling class such as `ssti` satisfying the whole `injection` family while `sqli` was never demanded. The class grain fires even on a unit that is family-satisfied, which is the single-class blind spot a family-only view misses.",
             "Three ways to clear either depth blocker, and only three: deep-test the named gap with a class-specific COVERING probe (`record-probe --result-status tested|signal`; attempted, blocked, no-signal and error never count), or, at class grain, resolve each open coverage item the blocker names with `vigil assess resolve coverage-item <id> --status covered|not_applicable --rationale \"<why>\"` (an item counts once its status is covered or not_applicable with a rationale); record `vigil assess agent decision --kind depth_deferral --surfaced-to-user --payload-json '{\"host\":\"<host>\",\"path_prefix\":\"<prefix>\",\"vuln_classes\":[...],\"reason\":\"<why>\"}'` (bounded and counted — the blocker text reports the running deferral count); or `--force --reason \"<why>\"`, which writes a `forced_transition_override` decision row.",
             "`depth_under_observed_units` is the THIRD depth kind and is severity=advisory: a deep_required unit that is under-observed or started-but-unfinished prints to stderr as a steering note and never blocks. Do not read it as a gate; do not treat the two that DO block as advisory. The depth backstop is web-only — the endpoint returns skipped for code/blue tracks.",
+            "Web edges also advise, never block: `phase_exit_review` on the collect, exploit and report edges (the review the phase left owes, sized from engagement-wide counts: at 5 or more open findings or 3 or more live hosts a separate read-only review dispatch, below that an inline review against the role's review mode); `scope_stage_gaps` on the collect, consume-test and verify edges (per-scope-entry stage evidence missing for the phase left; `check-phase-readiness --phase <phase left> --auto-redispatch` gives per-entry detail); and on the report edge the surface items the report gate reads (`surfaces_on_finding_hosts` names open surfaces that only share a host with a finding). The blue report edge advises `findings_without_review_verdict`, dropped when the same walk already blocks on `unreviewed_findings`.",
+            "A successful transition prints a `Next:` block: the phase tracker, the doc to run the new phase from, finding and work-buffer counts (a count that could not be read says so and names the command that shows it), the advisory kinds printed above, and the command that previews the following edge.",
             "Advisories print and never block: `no_services`, `empty_work_buffer`, `no_active_findings` (each with its count and inspect command), `chain_construction_unchained` (confirmed high/critical findings no recorded attack chain links; read `vigil assess chain list`), report-readiness advisories grouped per kind, and on the code track `code_quality_warning` and `code_depth_advisory`. The `report` and `complete` edges print each report-readiness blocker by kind and subject; a walk across both runs the terminal checks once.",
         ),
         common_mistakes=(
@@ -3917,6 +4050,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "--replacement-summary (a corrected current claim, not the retracted wording)",
             "--retracted-text (optional phrase to locate in current authored report text; defaults to the prior summary)",
             "--reason",
+            "--agent-id <your dispatch agent_id> (optional; from your Runtime Identity block): recorded on the transition, so independent reviews exclude the editor; the finding's author is preserved; it must name a dispatch in this engagement. Omit it when the operator makes the write.",
         ),
         helper_defaults=(
             ("--source-name", "operator"),
@@ -3990,12 +4124,14 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         schema_name="GET /assessment/command-runs/{id}",
         preferred_invocations=(
             "vigil assess command-run get <id>",
+            "vigil assess command-run get <id> --live [--offset <byte>] [--max-bytes <n>]",
         ),
         author_supplied_fields=(
             "command_run_id (positional int, from command-run list)",
         ),
         notes=(
             "Read-only drill-down for `command-run list` / `resume-brief`. Always emits JSON (the `--json` flag is a no-op accepted for symmetry).",
+            "--live reads the on-disk stdout/stderr into `live_output`: the last --max-bytes (default 65536) of each stream, or --max-bytes from --offset. Bytes left out before or after the range are named inline, with the command that reads another range. --offset and --max-bytes require --live. An unreadable stream reads `[unreadable: <reason>]`.",
         ),
     ),
     "finding merge": _contract(
@@ -4012,6 +4148,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "target_slug (positional — the finding that ABSORBS the source)",
             "reason (positional — why they are one finding)",
             "--expected-source-row-version / --expected-target-row-version (compare-and-swap guards)",
+            "--agent-id <your dispatch agent_id> (optional; from your Runtime Identity block): recorded on both findings' transitions, so the merging lane is excluded from reviewing the claim it edited; the survivor's author is preserved; it must name a dispatch in this engagement. Omit it when the operator makes the write.",
         ),
         helper_defaults=(
             ("source_name", "operator"),
@@ -4131,12 +4268,14 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "vigil assess log <agent> <title> <action> <result>",
             "vigil assess log vulnerability-analyst \"IDOR sweep\" \"probed /orders/{id} as member\" \"3 covering probes, 1 signal\"",
             "vigil assess --actor-kind operator log operator \"Phase gate\" \"ran check-phase-readiness\" \"2 blockers remain\"",
+            "vigil assess --engagement-dir <dir> log --replay [SPOOL]",
         ),
         author_supplied_fields=(
             "agent (positional -> actor_name)",
-            "title (positional, trimmed to 480 chars)",
-            "action (positional, trimmed to 3800 chars)",
-            "result (positional, trimmed to 3800 chars)",
+            "title (positional; past 480 chars the column keeps the head ending in an ellipsis and body_markdown keeps the full text; stderr names the cut)",
+            "action (positional; past 3800 chars the column keeps the head ending in an ellipsis and body_markdown keeps the full text; stderr names the cut)",
+            "result (positional; past 3800 chars the column keeps the head ending in an ellipsis and body_markdown keeps the full text; stderr names the cut)",
+            "--identity-digest <64 lowercase hex> (names the call; stored as metadata.identity_digest; the backend keeps one row per digest per engagement, so a retried or replayed write records once)",
             "--metadata-inline '<json object>' / --metadata-file <path> (stored on activity_entries.metadata)",
             "--occurred-at <ISO-8601 instant with UTC offset, not in the future, at most 64 characters> (when the logged action happened; defaults to the time the backend records the row, which also dates it when the value breaks those limits; stderr names the reason)",
         ),
@@ -4150,6 +4289,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "On success it prints one JSON line `{\"id\", \"actor_kind\", \"actor_name\"}`; the id reads back with `vigil assess fetch activity/audit:<id>`. The positional agent is stored as actor_name — pass your dispatch agent_id there to attribute the entry to your dispatch.",
             "Narrative only. A finding belongs in `finding record`, a probe outcome in `record-probe`, and structured intel in `intel record`.",
             "An `action` of exactly `task.started` or `task.completed` also puts a task row on the engagement timeline (`GET /events`, the Overview's latest task); the title is its summary. The title itself is never read for a kind.",
+            "--replay re-runs post-tool-log.sh on each spooled hook payload from <engagement>/.vigil-activity-unrecorded.jsonl (or the named SPOOL, a file of that name inside the engagement) under the digest it was spooled with. It prints one JSON line {spool, rows, recorded, already_recorded, kept, unreadable}, reports counts and paths only, keeps unrecorded rows in the engagement spool and exits 1 if any remain; running it again is safe.",
         ),
     ),
     "post": _contract(
@@ -4573,6 +4713,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "Launch the full pipeline with `--background` and poll `recon-status`: a foreground run blocks its caller for every stage in turn, well past the 600 s blocking-call ceiling.",
             "Every stage still emits its own command-run audit row through kali_exec / host-exec, so host routing never changes what is recorded.",
             "`--foreground` / `--job-id` are internal re-entry flags for the detached child — do not pass them by hand.",
+            "On a container route the preflight checks each stage's binaries inside the runtime container and refuses naming the missing ones.",
         ),
         common_mistakes=(
             ("re-running from scratch after a kill", "pass --resume; fresh+valid stage checkpoints are skipped"),
@@ -4782,6 +4923,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "A cluster is flagged only when the CONTROLS still connect. A failed control or an incompletely classified sample is an inconclusive observation, not proof of estate-wide or per-host reachability.",
             "Every outcome, including reachable, is recorded as an advisory egress_decision row with payload.subtype=connectivity_check, exact per-host classifications, reason/provenance, and an indexed bounded header/body probe artifact. A WAF/challenge/edge-block response makes the sampled reachability conclusion inconclusive rather than masquerading as target reachability. WAF detections use the same audit-UI-visible decision family with payload.subtype=waf_challenge. --no-record suppresses egress-check persistence writes.",
             "ADVISORY: it can emit a blocked-hosts file only for an observed cluster blackhole, but it blocks nothing on its own.",
+            "On `cluster_blackholed` it reads this cluster's earlier checks: a first sample prints the re-run time (+5 min); a second at least 5 min later records `checkpoint_due: true` (also on the stdout line) and points at the mitigations.",
         ),
     ),
 }

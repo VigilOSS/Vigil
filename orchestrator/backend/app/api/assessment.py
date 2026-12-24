@@ -2150,9 +2150,16 @@ async def get_phase_readiness(engagement_key: str, phase: str) -> Response:
     ``depth_ledger`` / intel ``intel_readiness``) — those function names and the
     routes that serve them are stable; this is purely an additive front door.
 
-    Read-only and ADVISORY: it never mutates state and never refuses a
-    transition (the terminal depth block lives on the ``transition-phase``
-    report/complete precondition). An unknown ``phase`` is a 422.
+    Read-only: it never mutates state and refuses no transition itself. Every
+    phase carries the surface-coverage items the report gate raises (blockers
+    stamped ``blocks_at: "report"``, since no earlier edge reads surface
+    coverage, and the host-coincidence advisory); ``report`` carries the whole
+    report gate; recon/collect carry the stage audit, with stages a
+    ``coverage_deferral`` row's ``deferred_stages`` names reported as deferred
+    and stages the scope gives nothing to do as not applicable. The CLI exits
+    on what ``transition-phase <phase>`` would refuse (it previews that edge's
+    preconditions, including the terminal depth backstop, client-side). An
+    unknown ``phase`` is a 422.
     """
     if phase_includes_depth(phase):
         return await _depth_response(engagement_key, "phase-readiness", phase=phase)

@@ -455,6 +455,7 @@ _COMMAND_MODULES = (
     "code_size_summary",
     "code_snapshot_repair",
     "code_sourcemap_extract",
+    "fuzz",
     "contract",
     "transition_phase",
 )

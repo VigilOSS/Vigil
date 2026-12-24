@@ -32,7 +32,7 @@ import re
 import sys
 from pathlib import Path
 
-from assess.lib import frontmatter
+from assess.lib import catalog_table, frontmatter
 
 
 # Mindsets directory is resolved relative to this file's location:
@@ -90,7 +90,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help=(
             "Show only packets whose name, title, description, or section "
-            "headings contain this substring (case-insensitive)"
+            "headings contain this substring (case-insensitive); matching rows "
+            "print in full"
         ),
     )
     p.add_argument(
@@ -139,7 +140,7 @@ def run(args: argparse.Namespace) -> None:
     if args.sections:
         _print_expanded(rows)
     else:
-        _print_table(rows)
+        _print_table(rows, full=bool(args.grep))
 
 
 def mindset_names(mindsets_dir: Path | None = None) -> list[str]:
@@ -249,17 +250,19 @@ def _section_headings(lines: list[str]) -> list[str]:
     return [line.strip()[3:].strip() for line in lines if line.strip().startswith("## ")]
 
 
-def _print_table(rows: list[dict]) -> None:
+def _print_table(rows: list[dict], *, full: bool = False) -> None:
+    descriptions = [r["description"] for r in rows]
     name_w = max(len("MINDSET"), max(len(r["name"]) for r in rows))
-    desc_w = min(70, max(len("DESCRIPTION"), max(len(r["description"]) for r in rows)))
+    desc_w = catalog_table.column_width(descriptions, "DESCRIPTION", full=full)
     header = f"{'MINDSET':<{name_w}}  {'DESCRIPTION':<{desc_w}}  PATH"
     print(header)
     print("-" * len(header))
     for row in rows:
-        desc = row["description"]
-        if len(desc) > desc_w:
-            desc = desc[: desc_w - 1] + "…"
+        desc = catalog_table.fit(row["description"], desc_w)
         print(f"{row['name']:<{name_w}}  {desc:<{desc_w}}  {row['path']}")
+    footer = catalog_table.cut_footer(descriptions, desc_w)
+    if footer:
+        print(footer)
 
 
 def _print_expanded(rows: list[dict]) -> None:

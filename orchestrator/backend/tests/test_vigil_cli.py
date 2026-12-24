@@ -9524,7 +9524,10 @@ def test_link_finding_intel_preserves_details_related_intel_ids(
     patches: list[tuple[str, dict]] = []
 
     class _Client(_ContextFakeClient):
-        def get(self, endpoint: str) -> dict:
+        def get(self, endpoint: str) -> dict | list:
+            if endpoint == "intel/resolve?ids=2":
+                return [{"requested_id": "2", "resolution": "resolved",
+                         "matches": [{"entity_type": "note", "id": 2, "title": "Acme note"}]}]
             assert endpoint == "findings/FIND-001"
             return {"slug": "FIND-001", "details": {"related_intel_ids": [1]}}
 
@@ -10564,7 +10567,7 @@ def test_host_exec_large_output_returns_bounded_head_tail_preview(
     assert len(stderr_preview.encode()) <= module._OUTPUT_PREVIEW_BYTES
     assert stdout_preview.startswith("HEAD\n")
     assert stdout_preview.endswith("\nTAIL\n")
-    assert "omitted; full output:" in stdout_preview
+    assert "bytes from the middle; full output:" in stdout_preview
     assert stderr_preview.startswith("ERRHEAD\n")
     assert stderr_preview.endswith("\nERRTAIL\n")
     assert stdout_path.stat().st_size > 2 * 1024 * 1024
@@ -13009,11 +13012,11 @@ def _stub_render_handoff_environment(
                 if findings_by_slug and slug in findings_by_slug:
                     return findings_by_slug[slug]
                 raise module.AssessError("HTTP 404: not found")
+            if endpoint == "credentials":
+                return list(credentials or [])
             raise module.AssessError(f"unexpected endpoint {endpoint}")
 
         def get_engagement(self, endpoint: str):
-            if endpoint == "credentials":
-                return list(credentials or [])
             raise module.AssessError(f"unexpected engagement endpoint {endpoint}")
 
         def get_handoff(self, agent_id: str):
@@ -14359,8 +14362,8 @@ def test_dispatch_register_defaults_missing_dispatch_mode_from_role(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """L2-1: a dispatch missing --dispatch-mode no longer hard-errors. The mode
-    is defaulted from the role table, the stored row carries it, and a WARN is
-    emitted."""
+    is defaulted from the role table and the stored row carries it (`agent start`
+    reports the default as a launch-receipt fact, not a warning)."""
     fake = _run_dispatch_verb(
         monkeypatch,
         "register",
@@ -14369,11 +14372,10 @@ def test_dispatch_register_defaults_missing_dispatch_mode_from_role(
         task="IDOR sweep",
         skills="idor-testing",
     )
-    err = capsys.readouterr().err
+    capsys.readouterr()
     # Canonical per-role default (role file "Default when omitted" + operator-core
     # Iteration-mode Declaration): vulnerability-analyst -> item-iterating.
     assert fake.recorded[0]["dispatch_mode"] == "item-iterating"
-    assert "dispatch_mode not set; defaulting to 'item-iterating'" in err
 
 
 def test_dispatch_register_defaults_mode_for_recon_role(
@@ -14396,8 +14398,8 @@ def test_dispatch_register_defaults_mode_for_recon_role(
 def test_dispatch_register_without_skills_proceeds_with_warning(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A dispatch with no --skills WARNs and proceeds rather than exiting
-    non-zero — the specialist picks its skills from the surface."""
+    """A dispatch with no --skills proceeds rather than exiting non-zero: the
+    specialist picks its skills from the surface (a launch-receipt fact)."""
     fake = _run_dispatch_verb(
         monkeypatch,
         "register",
@@ -14406,8 +14408,7 @@ def test_dispatch_register_without_skills_proceeds_with_warning(
         task="ad-hoc probe",
         dispatch_mode_arg="item-iterating",
     )
-    err = capsys.readouterr().err
-    assert "skills not set for role 'vulnerability-analyst'" in err
+    capsys.readouterr()
     assert fake.recorded[0]["agent_id"] == "AG-ADHOC"
 
 
@@ -15430,34 +15431,40 @@ def test_validate_dispatch_unknown_mode_warns_not_errors() -> None:
     assert any("freshly-coined-mode" in w for w in warnings), warnings
 
 
-def test_validate_dispatch_missing_skills_is_a_warning_not_an_error() -> None:
-    """A missing skills list never blocks a dispatch — it warns."""
-    from assess.lib.contracts import validate_specialist_dispatch_contract
+def test_validate_dispatch_missing_skills_is_a_receipt_fact_not_an_error() -> None:
+    """A missing skills list never blocks a dispatch: the launch receipt reports
+    the specialist self-selects them."""
+    from assess.lib.contracts import (
+        specialist_dispatch_facts,
+        validate_specialist_dispatch_contract,
+    )
 
     payload = {
         "agent_role": "vulnerability-analyst",
         "dispatch_mode": "item-iterating",
     }
-    errors, warnings = validate_specialist_dispatch_contract(payload)
+    errors, _warnings = validate_specialist_dispatch_contract(payload)
     assert not any("skills is required" in e for e in errors), errors
-    assert any("skills not set" in w for w in warnings), warnings
+    assert specialist_dispatch_facts(payload)[0]["skills"].startswith("self-selected")
 
 
 def test_validate_dispatch_missing_recipe_metadata_is_visible_debt() -> None:
-    """A live dispatch without requested model/reasoning must not look fully measured."""
-    from assess.lib.contracts import validate_specialist_dispatch_contract
-
-    errors, warnings = validate_specialist_dispatch_contract(
-        {
-            "agent_role": "code-vuln-hunter",
-            "dispatch_mode": "item-iterating",
-            "skills": "code-vulnerability-analysis",
-        }
+    """A live dispatch without requested model/reasoning must not look fully
+    measured: the launch receipt names both as not recorded."""
+    from assess.lib.contracts import (
+        specialist_dispatch_facts,
+        validate_specialist_dispatch_contract,
     )
 
+    payload = {
+        "agent_role": "code-vuln-hunter",
+        "dispatch_mode": "item-iterating",
+        "skills": "code-vulnerability-analysis",
+    }
+    errors, _warnings = validate_specialist_dispatch_contract(payload)
+
     assert errors == []
-    assert any("requested_model" in warning for warning in warnings)
-    assert any("requested_reasoning" in warning for warning in warnings)
+    assert specialist_dispatch_facts(payload)[1] == ["requested_model", "requested_reasoning"]
 
 
 def test_validate_dispatch_has_no_engagement_file_dependency() -> None:

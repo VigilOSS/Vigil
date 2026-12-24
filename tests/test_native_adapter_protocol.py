@@ -10,6 +10,7 @@ import subprocess
 import time
 
 import pytest
+from test_opencode2_plugin import _hook_identity_digest, _spool_rows
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -167,17 +168,18 @@ def test_zcode_logger_that_cannot_start_spools_the_row(tmp_path: Path) -> None:
     binding, context = _binding(tmp_path, client="zcode")
     context["tools"] = {"bash": str(tmp_path / "missing" / "bash")}
     binding.write_text(json.dumps(context))
+    # jq, which names the call in the hook, escapes DEL in its compact JSON; JSON.stringify does not.
     result = _zcode_run(_zcode_plugin(tmp_path), {
-        "hook_event_name": "PostToolUse", "session_id": "session-1", "tool_use_id": "call-1",
+        "hook_event_name": "PostToolUse", "session_id": "session-\x7f-é", "tool_use_id": "call-1",
         "cwd": context["workspace"], "tool_name": "Bash", "tool_input": {"command": "whoami"},
     }, cwd=Path(context["workspace"]))
     assert result.stdout == ""
-    assert result.stderr
     spool = Path(context["engagement_dir"]) / ".vigil-activity-unrecorded.jsonl"
-    (row,) = [json.loads(line) for line in spool.read_text().splitlines()]
+    assert str(spool) in result.stderr
+    assert f"/bin/false assess --engagement-dir {context['engagement_dir']} log --replay" in result.stderr
+    ((row, body),) = _spool_rows(spool)
     assert list(row) == ["recorded_at", "error", "identity_digest", "payload"]
-    identity = json.dumps(["zcode", "session-1", "call-1"], separators=(",", ":"))
-    assert row["identity_digest"] == hashlib.sha256(identity.encode()).hexdigest()
+    assert row["identity_digest"] == _hook_identity_digest(body)
     assert row["payload"]["tool_input"] == {"command": "whoami"}
     assert row["payload"]["cwd"] == context["engagement_dir"]
 

@@ -1892,3 +1892,49 @@ def test_no_spool_no_unrecorded_activity_line(hydration, capsys):
     hydration.run_brief(as_json=False)
 
     assert "unrecorded" not in capsys.readouterr().out
+
+
+def test_capped_intel_lists_name_what_they_omitted_and_how_to_list_all() -> None:
+    brief = {
+        "engagement": {"key": "eng"},
+        "intel": {
+            "summary": {"cves": 12, "notes": 30},
+            "open_high_cves": [
+                {"id": 1, "cve_id": "CVE-2026-0001", "cvss_score": 9.1, "validation_status": "unverified"}
+            ],
+            "open_high_cves_count": 12,
+            "open_leads": [{"id": 2, "title": "Lead: Acme SSRF", "lead_status": "open"}],
+            "open_leads_count": 11,
+            "read_first_notes": [{"id": 3, "title": "Coverage map", "tags": ["coverage"]}],
+            "read_first_notes_count": 9,
+        },
+    }
+
+    out = resume_brief._render_markdown(brief)
+
+    assert "open high CVEs (12):" in out
+    assert "showing 1 of 12 open high CVEs" in out and "intel list cve" in out
+    assert "open leads (11):" in out
+    assert "showing 1 of 11 open leads" in out and "--lead-status in_progress" in out
+    assert "read-first / coverage notes (9):" in out
+    assert "showing 1 of 9 read-first / coverage notes" in out
+
+
+def test_uncapped_intel_lists_print_no_omission_line() -> None:
+    brief = {
+        "engagement": {"key": "eng"},
+        "intel": {
+            "summary": {"cves": 1},
+            "open_high_cves": [
+                {"id": 1, "cve_id": "CVE-2026-0001", "cvss_score": 9.1, "validation_status": "unverified"}
+            ],
+            "open_high_cves_count": 1,
+            "open_leads": [],
+            "open_leads_count": 0,
+        },
+    }
+
+    out = resume_brief._render_markdown(brief)
+
+    assert "open high CVEs (1):" in out
+    assert "showing" not in out.split("## Intel", 1)[1].split("## Next Actions", 1)[0]

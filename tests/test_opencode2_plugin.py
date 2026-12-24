@@ -15,6 +15,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 import pytest
@@ -28,6 +29,7 @@ PLUGINS = ROOT / "agent/.opencode/plugin"
 RUNTIME = PLUGINS / "assessment-hooks.js"
 DISPATCHER = PLUGINS / "project-dispatch.js"
 STANDARD = PLUGINS / "standard-hooks.js"
+POST_TOOL_LOG = ROOT / "agent/scripts/hooks/post-tool-log.sh"
 
 # OpenCode 2.3.0 registers any hook name silently, so a misspelt name would never fire.
 # These are the names its plugin API defines: packages/plugin/src/promise/tool.ts:44-70
@@ -142,12 +144,29 @@ def _spool_rows(path: Path) -> list[tuple[dict, bytes]]:
     return rows
 
 
-def _identity_digest(payload: dict, body: bytes) -> str:
-    """The spool row's identity digest: the logger's native claim identity, else the payload bytes."""
-    if isinstance(payload.get("tool_use_id"), str) and payload["tool_use_id"]:
-        identity = [payload.get("client_name") or "legacy", payload.get("session_id") or "legacy", payload["tool_use_id"]]
-        return hashlib.sha256(json.dumps(identity, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
-    return hashlib.sha256(body).hexdigest()
+def _hook_identity_digest(body: bytes) -> str:
+    """The identity digest the real post-tool-log.sh hands `vigil assess log` for these exact payload bytes.
+
+    A replay re-runs that hook on the spooled payload, and the backend keeps one row per
+    digest, so a spool row is only deduplicated against its first write when the plugin
+    named it as the hook does.
+    """
+    engagement = Path(json.loads(body)["cwd"])
+    scratch = Path(tempfile.mkdtemp(dir=engagement.parent))
+    capture = scratch / "argv.json"
+    vigil = scratch / "vigil"
+    vigil.write_text(f"#!{sys.executable}\nimport json, sys\n"
+                     f"open({str(capture)!r}, 'w').write(json.dumps(sys.argv[1:]))\n")
+    vigil.chmod(0o755)
+    # A claim or duplicate window left by an earlier run would make the hook skip this one.
+    for marker in [*engagement.glob(".hook_tool_use_*"), engagement / ".last_hook_log"]:
+        marker.unlink(missing_ok=True)
+    env = {key: value for key, value in os.environ.items()
+           if key not in ("ENGAGEMENT_DIR", "VIGIL_CLIENT_NAME", "VIGIL_ACTIVITY_IDENTITY_DIGEST")}
+    subprocess.run(["bash", str(POST_TOOL_LOG)], input=body, cwd=engagement, capture_output=True, timeout=60,
+                   check=True, env={**env, "PATH": f"{scratch}:{env['PATH']}", "VIGIL_CLIENT_NAME": "opencode"})
+    (digest,) = [arg.split("=", 1)[1] for arg in json.loads(capture.read_text()) if arg.startswith("--identity-digest=")]
+    return digest
 
 
 def _assert_spool_row(row: dict, body: bytes) -> None:
@@ -155,7 +174,7 @@ def _assert_spool_row(row: dict, body: bytes) -> None:
     assert datetime.fromisoformat(row["recorded_at"]).tzinfo is not None
     assert isinstance(row["error"], str) and row["error"]
     assert json.loads(body) == row["payload"]
-    assert row["identity_digest"] == _identity_digest(row["payload"], body)
+    assert row["identity_digest"] == _hook_identity_digest(body)
 
 
 def _context_event(session: str, agent: str = "operator") -> dict:
@@ -388,16 +407,19 @@ def test_standard_hooks_spool_a_row_the_logger_did_not_finish(tmp_path):
     engagement = tmp_path / "acme"
     engagement.mkdir()
     (engagement / "scope.json").write_text(json.dumps({"status": "in_progress"}))
-    named = _shell_event("ses_a", "operator", "id")
+    # jq, which names the call in the hook, escapes DEL in its compact JSON; JSON.stringify does not.
+    named = _shell_event("ses_\x7f-é", "operator", "id")
     anonymous = {key: value for key, value in _shell_event("ses_b", "operator", "whoami").items() if key != "id"}
-    _host(STANDARD, env={"VIGIL_AGENT_ROOT": str(tmp_path / "agent"), "ENGAGEMENT_DIR": str(engagement)},
-          steps=[{"hook": "tool.execute.after", "event": named}, {"hook": "tool.execute.after", "event": anonymous}])
+    log = _host(STANDARD, env={"VIGIL_AGENT_ROOT": str(tmp_path / "agent"), "ENGAGEMENT_DIR": str(engagement),
+                               "VIGIL_CLI": ""},
+                steps=[{"hook": "tool.execute.after", "event": named}, {"hook": "tool.execute.after", "event": anonymous}])
     spool = engagement / ".vigil-activity-unrecorded.jsonl"
     kept = _spool_rows(spool)
     assert sorted(row["payload"]["tool_input"]["command"] for row, _ in kept) == ["id", "whoami"]
     for row, body in kept:
         _assert_spool_row(row, body)
     assert oct(spool.stat().st_mode & 0o777) == oct(0o600)
+    assert all(f"vigil assess --engagement-dir {engagement} log --replay" in error for error in log["errors"]), log["errors"]
 
 
 def _standard_compaction(tmp_path, recovery: str, *, sessions: dict | None = None, steps: list) -> tuple[dict, Path]:
@@ -973,7 +995,7 @@ const ctx = {tool: {list: async () => []}, mcp: {list: async () => ({data: []})}
 const adapter = await VigilAssessmentHooksV2({ctx, activityTimeoutMs: 300});
 await adapter['tool.execute.after'](JSON.parse(process.argv[2]));
 """
-_TIMED_OUT_CALL = {"tool": "shell", "sessionID": "ses_1", "agent": "operator", "messageID": "msg_1", "id": "call-1",
+_TIMED_OUT_CALL = {"tool": "shell", "sessionID": "ses_1", "agent": "operator", "messageID": "msg_1", "id": "call-\x7f-é",
                    "input": {"command": "id"}, "status": "completed",
                    "result": {"output": {"output": "uid=0", "exitCode": 0}, "content": []}}
 
@@ -994,8 +1016,9 @@ def test_activity_timeout_keeps_the_unconfirmed_row(tmp_path, named):
     ((row, body),) = _spool_rows(spool)
     _assert_spool_row(row, body)
     assert row["payload"]["session_id"] == "ses_1" and row["payload"]["cwd"] == str(engagement)
-    assert row["payload"].get("tool_use_id") == ("msg_1/call-1" if named else None)
+    assert row["payload"].get("tool_use_id") == ("msg_1/call-\x7f-é" if named else None)
     assert str(spool) in result.stderr
+    assert f"/bin/false assess --engagement-dir {engagement} log --replay" in result.stderr
     assert not list(tmp_path.glob(".vigil-activity-unrecorded*"))
 
 

@@ -70,15 +70,20 @@ def test_code_verify_variant_requires_parent_finding_slugs(tmp_path, capsys):
     )
 
 
-class _ReadinessClient:
-    def __init__(self, blockers):
-        self.blockers = blockers
+class _ParentSetClient:
+    """Serves ``code/variant-parents?repo_id=N``, the backend's current parent set."""
+
+    def __init__(self, sets):
+        self.sets = sets
         self.reads: list[str] = []
 
     def get(self, endpoint):
         self.reads.append(endpoint)
-        assert endpoint == "code/readiness?target_phase=fuzz", endpoint
-        return {"blockers": self.blockers}
+        prefix = "code/variant-parents?repo_id="
+        assert endpoint.startswith(prefix), endpoint
+        slugs = self.sets.get(int(endpoint[len(prefix):]), [])
+        return {"repo_id": int(endpoint[len(prefix):]), "repo_generation": 3,
+                "parent_finding_slugs": slugs, "parent_finding_set_digest": "0" * 64}
 
 
 _SOURCE = ["## Code Source Identity", "repo_id: 7", "repo_generation: 3"]
@@ -86,36 +91,33 @@ _SOURCE = ["## Code Source Identity", "repo_id: 7", "repo_generation: 3"]
 
 def test_frozen_resolves_the_current_phase_2_root_set_for_the_dispatch_repo(capsys):
     payload = {"agent_role": "code-variant-hunter", "finding_slugs": ["frozen"]}
-    client = _ReadinessClient([
-        {"code": "variant_checks_incomplete", "repo_id": 9, "variant_parent_finding_slugs": ["OTHER-1"]},
-        {"code": "variant_checks_incomplete", "repo_id": 7,
-         "variant_parent_finding_slugs": ["CH-004", "CH-001"], "finding_slugs": ["CH-001"]},
-    ])
+    client = _ParentSetClient({9: ["OTHER-1"], 7: ["CH-001", "CH-004"]})
 
     agent._freeze_variant_parent_set(payload, client, _SOURCE, verb="agent start")
 
+    assert client.reads == ["code/variant-parents?repo_id=7"]
     assert payload["finding_slugs"] == ["CH-001", "CH-004"]
     err = capsys.readouterr().err
     assert "CH-001" in err and "CH-004" in err and "repo 7" in err
 
 
-def test_frozen_with_no_open_variant_obligation_is_refused(capsys):
+def test_frozen_with_no_current_root_is_refused(capsys):
     payload = {"agent_role": "code-variant-hunter", "finding_slugs": ["frozen"]}
     with pytest.raises(SystemExit):
-        agent._freeze_variant_parent_set(payload, _ReadinessClient([]), _SOURCE, verb="agent start")
-    assert "variant_checks_incomplete" in capsys.readouterr().err
+        agent._freeze_variant_parent_set(payload, _ParentSetClient({}), _SOURCE, verb="agent start")
+    assert "code/variant-parents?repo_id=7" in capsys.readouterr().err
 
 
 def test_frozen_is_only_for_the_code_variant_hunter(capsys):
     payload = {"agent_role": "vulnerability-analyst", "finding_slugs": ["frozen"]}
     with pytest.raises(SystemExit):
-        agent._freeze_variant_parent_set(payload, _ReadinessClient([]), [], verb="agent start")
+        agent._freeze_variant_parent_set(payload, _ParentSetClient({}), [], verb="agent start")
     assert "code-variant-hunter" in capsys.readouterr().err
 
 
 def test_explicit_slugs_are_never_read_from_readiness():
     payload = {"agent_role": "code-variant-hunter", "finding_slugs": ["CH-001"]}
-    client = _ReadinessClient([])
+    client = _ParentSetClient({})
     agent._freeze_variant_parent_set(payload, client, _SOURCE, verb="agent start")
     assert payload["finding_slugs"] == ["CH-001"]
     assert client.reads == []

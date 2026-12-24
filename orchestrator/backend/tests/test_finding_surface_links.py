@@ -140,3 +140,48 @@ def test_a_surface_link_must_name_a_surface_in_the_engagement(client, isolate_se
     assert "fetch surfaces" in missing.json()["detail"]
     assert by_ref.status_code == 400, by_ref.text
     assert recorded.status_code == 404, recorded.text
+
+
+def _readiness() -> dict:
+    from app.services.state_manager.coverage_readiness import coverage_readiness
+
+    with _common.get_connection() as connection:
+        engagement_id = connection.execute("SELECT id FROM engagements").fetchone()[0]
+    return coverage_readiness(engagement_id)
+
+
+def test_coverage_readiness_blocks_on_a_surface_a_probe_run_links(client, isolate_settings):
+    _seed(client, isolate_settings)
+    surface = _surface(client, "acme.example/api/accounts/{id}")
+    variant = _variant(client, "/api/accounts/5")
+    _link_variant(client, surface, variant)
+    finding = _record(client, "VA-987")
+    probe = client.post(f"{BASE}/probe-runs", json={
+        "attack_family": "idor", "tool_name": "manual", "target_host": "acme.example",
+        "target_path": "/api/accounts/5", "auth_context": "member", "input_slot": "path:id",
+        "result_status": "signal", "request_variant_id": variant,
+        "finding_id": finding["id"]})
+    assert probe.status_code == 201, probe.text
+
+    readiness = _readiness()
+
+    assert [row["id"] for row in readiness["unresolved_surfaces"]] == [surface]
+    assert readiness["blocker_count"] == 1
+
+
+def test_a_legacy_surface_link_by_numeric_ref_still_links(client, isolate_settings):
+    _seed(client, isolate_settings)
+    surface = _surface(client, "acme.example/api/wallets/{id}")
+    finding = _record(client, "VA-988")
+    with _common.get_connection() as connection:
+        connection.execute(
+            "INSERT INTO assessment_finding_links (engagement_id, finding_id, link_kind, "
+            "target_kind, target_id, target_ref, notes, created_at) "
+            "SELECT engagement_id, id, 'related', 'surface', NULL, ?, '', created_at "
+            "FROM assessment_findings WHERE id = ?",
+            (str(surface), finding["id"]),
+        )
+        connection.commit()
+
+    assert _linked() == {surface}
+    assert [row["id"] for row in _readiness()["unresolved_surfaces"]] == [surface]

@@ -25,19 +25,26 @@ const RECOVERY_ATTEMPTS = 2
 const shellWord = value => /^[A-Za-z0-9_./:=@%+,-]+$/.test(String(value)) ? String(value)
   : `'${String(value).replace(/'/g, `'\\''`)}'`
 
-// The same two functions are in standard-hooks.js.
-// A row of an engagement's unrecorded-activity spool names its call by the identity
-// post-tool-log.sh claims (client, session, call), or else by the exact payload bytes.
-const spoolIdentity = (payload, body) => createHash("sha256").update(typeof payload.tool_use_id === "string"
-  && payload.tool_use_id ? JSON.stringify([payload.client_name || "legacy", payload.session_id || "legacy",
-    payload.tool_use_id]) : body).digest("hex")
+// The same two functions are in standard-hooks.js and the ZCode context.mjs.
+// A row of an engagement's unrecorded-activity spool names its call as post-tool-log.sh
+// does (its Identity section): a native call (a non-empty string tool_use_id) by the
+// SHA-256 of jq's compact JSON of [client_name // client, session_id // "legacy",
+// tool_use_id], else by the exact payload bytes. For string fields JSON.stringify prints
+// what jq prints, except DEL, which jq escapes. `client` is the hook's $VIGIL_CLIENT_NAME.
+const spoolIdentity = (payload, body, client) => {
+  const or = (value, fallback) => value === undefined || value === null || value === false ? fallback : value
+  return createHash("sha256").update(typeof payload.tool_use_id === "string" && payload.tool_use_id
+    ? JSON.stringify([or(payload.client_name, client), or(payload.session_id, "legacy"), payload.tool_use_id])
+      .replace(/\x7f/g, "\\u007f")
+    : body).digest("hex")
+}
 // Appends {recorded_at, error, identity_digest, payload} as one line; `body` is the hook's exact input.
-const appendSpoolRow = (path, body, payload, error) => {
+const appendSpoolRow = (path, body, payload, error, client) => {
   try { if (lstatSync(path).isSymbolicLink()) throw new Error("Unsafe activity spool path") } catch (problem) {
     if (problem.code !== "ENOENT") throw problem
   }
   appendFileSync(path, JSON.stringify({recorded_at: new Date().toISOString(), error,
-    identity_digest: spoolIdentity(payload, body)}).slice(0, -1) + `,"payload":${body}}\n`, {mode: 0o600})
+    identity_digest: spoolIdentity(payload, body, client)}).slice(0, -1) + `,"payload":${body}}\n`, {mode: 0o600})
 }
 
 // Everything below is independent of the native host API; the adapter
@@ -435,18 +442,21 @@ const runtime = ({bindingPath, activityTimeoutMs}) => {
       : new Error(`post-tool-log.sh exited ${signal ? "on " + signal : code}`), true))
   })
   // An unconfirmed row joins the engagement's unrecorded-activity spool, the shape
-  // post-tool-log.sh writes when its own post fails: the identity digest is the hook's
-  // claim identity for a native call, else the digest of the exact payload bytes.
+  // post-tool-log.sh writes when its own post fails, named as that hook names the call.
   const keepUnconfirmed = (context, payload, body, error) => {
     unconfirmed += 1
     const path = join(context.engagement_dir, ".vigil-activity-unrecorded.jsonl")
-    let kept = `its hook payload is kept in ${path}`
+    const helper = shellWord(context.vigil_cli)
+    let kept = `its hook payload is kept in ${path}; replay it with `
+      + `\`${helper} assess --engagement-dir ${shellWord(context.engagement_dir)} log --replay\``
     try {
-      appendSpoolRow(path, body, payload, error.message)
-    } catch (spool) { kept = `its hook payload could not be kept (${spool.message})` }
+      appendSpoolRow(path, body, payload, error.message, env(context).VIGIL_CLIENT_NAME)
+    } catch (spool) {
+      kept = `its hook payload could not be kept (${spool.message}); compare with \`${helper} assess fetch activity-entries\``
+    }
     console.error(`[vigil] Native activity for ${payload.tool_name} call ${payload.tool_use_id} in session `
       + `${payload.session_id} was not confirmed recorded: ${error.message}. ${unconfirmed} unconfirmed this session; `
-      + `${kept}. Compare with \`${shellWord(context.vigil_cli)} assess fetch activity-entries\`.`)
+      + `${kept}.`)
   }
   const write = async item => {
     await item.ready

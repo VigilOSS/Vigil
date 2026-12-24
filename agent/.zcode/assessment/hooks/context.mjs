@@ -29,30 +29,45 @@ const atomic = (path, object) => {
     }
   }
 }
+const shellWord = value => /^[A-Za-z0-9_./:=@%+,-]+$/.test(String(value)) ? String(value)
+  : `'${String(value).replace(/'/g, `'\\''`)}'`
+// A row of an engagement's unrecorded-activity spool names its call as post-tool-log.sh
+// does (its Identity section): a native call (a non-empty string tool_use_id) by the
+// SHA-256 of jq's compact JSON of [client_name // client, session_id // "legacy",
+// tool_use_id], else by the exact payload bytes. For string fields JSON.stringify prints
+// what jq prints, except DEL, which jq escapes. `client` is the hook's $VIGIL_CLIENT_NAME.
+// The OpenCode plugins carry the same function.
+const spoolIdentity = (payload, body, client) => {
+  const or = (value, fallback) => value === undefined || value === null || value === false ? fallback : value
+  return hash(typeof payload.tool_use_id === "string" && payload.tool_use_id
+    ? JSON.stringify([or(payload.client_name, client), or(payload.session_id, "legacy"), payload.tool_use_id])
+      .replace(/\x7f/g, "\\u007f")
+    : body)
+}
 // A row the logger could not take is kept for `vigil assess log --replay`: one
 // {recorded_at, error, identity_digest, payload} line, the payload exactly as the
 // logger would have read it. Readers report counts and paths only.
-const spoolUnrecorded = (engagementDir, payload, body, error) => {
-  const path = join(engagementDir, ".vigil-activity-unrecorded.jsonl")
-  const named = typeof payload.tool_use_id === "string" && payload.tool_use_id !== ""
-  const identity = named ? JSON.stringify([payload.client_name || "legacy", payload.session_id || "legacy", payload.tool_use_id]) : body
-  let kept = `kept in ${path}`
+const spoolUnrecorded = (context, env, payload, body, error) => {
+  const path = join(context.engagement_dir, ".vigil-activity-unrecorded.jsonl")
+  let kept = `kept in ${path}; replay it with `
+    + `\`${shellWord(context.vigil_cli)} assess --engagement-dir ${shellWord(context.engagement_dir)} log --replay\``
   try {
     if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new Error("Unsafe activity spool path")
     appendFileSync(path, JSON.stringify({recorded_at: new Date().toISOString(), error: error.message,
-      identity_digest: hash(identity)}).slice(0, -1) + `,"payload":${body}}\n`, {mode: 0o600})
+      identity_digest: spoolIdentity(payload, body, env.VIGIL_CLIENT_NAME)}).slice(0, -1) + `,"payload":${body}}\n`,
+    {mode: 0o600})
   } catch (spool) { kept = `not kept (${spool.message})` }
   process.stderr.write(`[vigil] Native activity for ${payload.tool_name} was not recorded: ${error.message}; ${kept}\n`)
 }
 // The logger runs detached, off the tool's path: the dispatcher kills this hook at
 // 4.5 s, and a slow backend write is a logging matter, never a context failure.
-const startLogger = (shell, hook, env, engagementDir, payload) => new Promise(resolve => {
+const startLogger = (shell, hook, env, context, payload) => new Promise(resolve => {
   const body = JSON.stringify(payload)
   let child
   try {
     child = spawn(shell, [hook], {env, detached: true, stdio: ["pipe", "ignore", "ignore"]})
-  } catch (error) { spoolUnrecorded(engagementDir, payload, body, error); return resolve() }
-  child.once("error", error => { spoolUnrecorded(engagementDir, payload, body, error); resolve() })
+  } catch (error) { spoolUnrecorded(context, env, payload, body, error); return resolve() }
+  child.once("error", error => { spoolUnrecorded(context, env, payload, body, error); resolve() })
   child.once("spawn", () => {
     child.stdin.on("error", () => {})
     child.stdin.end(body)
@@ -113,7 +128,7 @@ const restore = async () => {
   if (event !== "SessionStart") {
     // Mode admission is a SessionStart matter; a tool result only records activity.
     const failed = event === "PostToolUseFailure"
-    await startLogger(shell, hook("post-tool-log.sh"), env, context.engagement_dir, {hook_event_name: "PostToolUse",
+    await startLogger(shell, hook("post-tool-log.sh"), env, context, {hook_event_name: "PostToolUse",
       client_name: "zcode", session_id: session, tool_use_id: input.tool_use_id || input.toolUseId,
       agent_type: input.agent_type || input.agentType || "unknown",
       tool_name: input.tool_name || input.toolName, tool_input: input.tool_input || input.toolInput || {},

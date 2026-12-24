@@ -282,16 +282,38 @@ def test_a_forced_override_records_the_blocked_item_ids(monkeypatch, tmp_path):
     assert entry["full_list"] == "vigil assess code-dispatch list --status pending"
 
 
-# -- code `complete` runs blind triage as deliverable QC ------------------------
+# -- code `complete`: the backend's blind-triage blocker is deliverable QC ------
 
 
-def test_code_complete_runs_blind_triage_as_forceable_deliverable_qc():
-    findings = [{"slug": "CVH-1", "severity": "high", "verification_status": "confirmed",
-                 "workflow_status": "active"}]
-    items = transition_phase._deliverable_qc_blockers(_Client(findings=findings))
-    (blind,) = [item for item in items if item["kind"] == "missing_blind_triage"]
-    assert blind["gate"] == transition_phase._DELIVERABLE_QC_GATE
-    assert "CVH-1" in blind["detail"]
+def _code_complete_readiness():
+    return {"target_phase": "complete", "transition_ready": False, "blockers": [{
+        "code": "findings_blind_triage_incomplete",
+        "message": "2 verified Medium-or-above code finding(s) have no recorded blind-triage Accept verdict.",
+        "overrideable": True, "gate": "deliverable_qc",
+        "sample_slugs": ["CVH-1", "CVH-2"], "omitted": 0,
+        "full_list": "vigil assess code-coverage --require-transition-ready complete --full-lists",
+    }]}
+
+
+class _CodeReadiness:
+    def __init__(self, readiness):
+        self._readiness = readiness
+
+    def get(self, _path):
+        return self._readiness
+
+
+def test_a_forced_code_complete_overrides_the_backend_blind_triage_blocker(monkeypatch, tmp_path):
+    blockers = transition_phase._check_code_preconditions(
+        "complete", _CodeReadiness(_code_complete_readiness()))
+    recorded = _run_wired(monkeypatch, tmp_path, blockers=blockers, force=True,
+                          reason="Acme reviewed both findings out of band", scope={
+                              "engagement_type": "code", "current_phase": "fuzz",
+                              "_target": "complete"})
+    (override,) = [row for row in recorded if row["kind"] == "forced_transition_override"]
+    (entry,) = override["payload"]["overridden_blockers"]
+    assert entry["kind"] == "findings_blind_triage_incomplete"
+    assert entry["sample_slugs"] == ["CVH-1", "CVH-2"]
 
 
 # -- blue respond -> report -----------------------------------------------------

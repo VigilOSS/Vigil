@@ -1197,7 +1197,9 @@ def finding_linked_surface_ids(
     ``surface_request_variant_links``, or through a probe run recorded for the
     finding against such a variant. The variant joins are read here rather than
     copied into links at write time, so a surface linked to the variant later
-    still counts.
+    still counts. A stored ``surface`` link whose all-digit ``target_ref`` names
+    the surface id counts too: surface links now require ``target_id``, but rows
+    written before that check keep their relation.
     """
     statuses = sorted({str(value) for value in workflow_statuses})
     if not statuses:
@@ -1221,11 +1223,15 @@ def finding_linked_surface_ids(
             JOIN linked_findings ON linked_findings.id = probes.finding_id
             WHERE probes.engagement_id = ? AND probes.request_variant_id IS NOT NULL
         )
-        SELECT links.target_id AS surface_id
+        SELECT COALESCE(links.target_id, CAST(links.target_ref AS INTEGER)) AS surface_id
         FROM assessment_finding_links AS links
         JOIN linked_findings ON linked_findings.id = links.finding_id
         WHERE links.engagement_id = ? AND links.target_kind = 'surface'
-          AND links.target_id IS NOT NULL AND links.retired_at IS NULL
+          AND links.retired_at IS NULL
+          AND (
+              links.target_id IS NOT NULL
+              OR (links.target_ref <> '' AND links.target_ref NOT GLOB '*[^0-9]*')
+          )
         UNION
         SELECT variant_links.surface_id
         FROM surface_request_variant_links AS variant_links

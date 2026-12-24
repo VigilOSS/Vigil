@@ -484,6 +484,23 @@ def test_the_queue_manifest_marks_each_structural_debt_item():
     assert "structural debt: 2 of 3" in rendered
 
 
+def test_the_manifest_reads_the_backends_whole_file_verdict_and_degradation_reason():
+    rows = [
+        _queue_row(47, "app/router.go", structural_analysis_status="degraded",
+                   structural_analysis_mode="fallback", structural_degradation_reason="parser_timeout",
+                   structural_artifact_truncated=False, whole_file_read_required=True),
+        _queue_row(48, "app/flags.go", structural_analysis_status="complete",
+                   structural_artifact_truncated=False, whole_file_read_required=True),
+    ]
+    rendered = "\n".join(agent._backend_queue_manifest(
+        _StructuralQueueClient(rows), [47, 48], repo_id=7, repo_generation=3))
+    [router] = [line for line in rendered.splitlines() if "queue_item_id=47" in line]
+    [flags] = [line for line in rendered.splitlines() if "queue_item_id=48" in line]
+    assert "parser_timeout" in router and "fallback" in router
+    assert "structural_debt=" in flags
+    assert "structural debt: 2 of 2" in rendered
+
+
 def test_a_queue_row_without_structural_fields_is_reported_as_unreported_not_clean():
     rendered = "\n".join(agent._backend_queue_manifest(
         _StructuralQueueClient([_queue_row(44, "app/auth.py")]), [44], repo_id=7, repo_generation=3))

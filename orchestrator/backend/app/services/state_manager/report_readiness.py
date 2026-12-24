@@ -1025,8 +1025,9 @@ def coverage_gate_items(
                 f"{bucket_counts['unresolved_surfaces']} discovered and "
                 f"{bucket_counts['partially_covered_surfaces']} partially-covered "
                 "surface(s) linked to a reportable finding (a finding recorded with "
-                "the surface id, a `finding link --target-kind surface`, or the "
-                "finding's request variant linked to the surface), "
+                "the surface id, a `finding link --target-kind surface`, the "
+                "finding's request variant linked to the surface, or a probe run "
+                "recorded for the finding against such a variant), "
                 f"{bucket_counts['high_risk_deferred_surfaces']} high-risk deferred "
                 "surface(s). List them with `vigil assess fetch coverage-readiness` "
                 "and resolve each with `vigil assess resolve surface <id> --status "
@@ -1057,6 +1058,33 @@ def coverage_gate_items(
             surface_ids=_surface_ids(host_rows),
         ))
     return blockers, advisories
+
+
+def _prose_predates_claim_change_item(candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Reportable findings whose prose was written before their claim last moved.
+
+    Compared on the stored claim and prose row versions (severity, location and
+    merge axes only), never on the prose's wording. Advisory: the prose may still
+    be right, and only its author can say.
+    """
+    stale = []
+    for row in candidates:
+        moved = finding_change_policy.prose_predates_claim_change(row)
+        if moved is not None:
+            stale.append({"slug": str(row.get("slug", "")), "changed_axes": moved["changed_axes"]})
+    if not stale:
+        return None
+    named = "; ".join(f"{item['slug']} ({', '.join(item['changed_axes'])})" for item in stale)
+    return _item(
+        "prose_predates_claim_change",
+        f"{len(stale)} reportable finding(s) carry summary or claim prose written before "
+            f"their severity, location or merge last changed: {named}. Not blocking; reread "
+            "each with `vigil assess finding get <slug>` and rewrite what no longer holds "
+            "(`vigil assess finding update <slug> --summary ...` or `--details-inline`), "
+            "which marks the prose current.",
+        slugs=[item["slug"] for item in stale],
+        findings=stale,
+    )
 
 
 def report_readiness(engagement_id: int) -> dict[str, Any]:
@@ -1101,6 +1129,9 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
         for row in candidate_records
         if row.get("workflow_status") in reportable_statuses
     ]
+    prose_item = _prose_predates_claim_change_item(candidates)
+    if prose_item is not None:
+        advisories.append(prose_item)
 
     # Classified once per candidate and read by three gates: the stale/unbound
     # blockers below, the draft disposition item, and the source-bound evidence

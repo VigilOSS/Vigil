@@ -47,7 +47,7 @@ def test_stalled_brute_kill_that_docker_did_not_answer_is_reported(monkeypatch):
     seen: list = []
     _slow_docker(monkeypatch, dns_discovery, seen)
 
-    failure = dns_discovery._kill_brute_processes("container")
+    failure = dns_discovery._kill_brute_processes("container", run_uuid="acme-run")
 
     assert seen and set(seen) == {42.0}
     assert failure and "Docker did not answer within 42s" in failure

@@ -37,7 +37,8 @@ def wire(monkeypatch, tmp_path):
             query = parse_qs(urlsplit(endpoint).query)
             assert urlsplit(endpoint).path == "command-runs"
             assert query["agent_name"] == ["acme-recon-1"]
-            return [{"id": run_id} for run_id in state["runs"].get(query["tool_bin"][0], [])]
+            key = query["tool_bin"][0] + (f"+{query['technique'][0]}" if "technique" in query else "")
+            return [{"id": run_id} for run_id in state["runs"].get(key, [])]
 
     monkeypatch.setattr(dispatch_agent, "AssessmentClient", lambda *a, **k: _FakeClient())
     monkeypatch.setattr(dispatch_agent, "load_config", lambda *a, **k: SimpleNamespace(
@@ -106,3 +107,18 @@ def test_an_unreadable_run_listing_never_fails_the_handoff(wire, tmp_path, capsy
 
     assert len(wire["writes"]) == 1
     assert "listing down" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("claimed", ["afl-fuzz", "libFuzzer", "/usr/local/bin/afl-fuzz"])
+def test_a_blocked_fuzz_engine_names_the_dispatchs_fuzz_driver_runs(wire, tmp_path, capsys, claimed):
+    """`vigil assess fuzz` runs every engine through the shipped driver, recorded
+    as tool_bin python3 under technique FUZZ, so an engine claim reads those runs."""
+    wire["runs"] = {"python3+FUZZ": [301, 302, 305]}
+    dispatch_agent._record_handoff(_handoff(
+        tmp_path, handoff_status="blocked",
+        runtime_issues=[{"kind": "tool_failed", "tool_or_target": claimed, "severity": "blocker"}],
+    ))
+
+    [note] = [line for line in capsys.readouterr().err.splitlines() if "command run(s)" in line]
+    assert "3 command run(s)" in note and "301" in note
+    assert "--tool-bin python3 --technique FUZZ" in note

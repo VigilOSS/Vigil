@@ -4504,6 +4504,14 @@ def _create_activity_table(connection: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_activity_entries_oob_verdict "
         "ON activity_entries(engagement_id, julianday(occurred_at) DESC, id DESC) "
         "WHERE actor_kind = 'operator' AND title = 'oob probe verdict'",
+        # A hook write probes for its call's ``metadata.identity_digest`` and a spool
+        # replay looks each call up through the activity list (``services/activity.py``).
+        # The partial index holds only entries that name a call; its trailing keys are
+        # the list order, so the list seeks the digest instead of walking the log.
+        "CREATE INDEX IF NOT EXISTS idx_activity_entries_identity_digest "
+        "ON activity_entries(engagement_id, json_extract(metadata_json, '$.identity_digest'), "
+        "julianday(occurred_at) DESC, id DESC) "
+        "WHERE json_extract(metadata_json, '$.identity_digest') IS NOT NULL",
     )
 
 

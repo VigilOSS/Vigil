@@ -371,10 +371,11 @@ def test_unrecorded_activity_is_counted_with_its_replay_command(observed_context
 
     (spool,) = [check for check in checks if check.name == "activity-spool"]
     assert spool.status == "WARN"
-    for path, rows in ((engagement / ".vigil-activity-unrecorded.jsonl", 3),
-                       (workspace / ".vigil-activity-unrecorded.jsonl", 2)):
-        assert f"{rows} activity row(s)" in spool.detail
-        assert f"vigil assess log --replay {path}" in spool.detail
+    replay = f"vigil assess --engagement-dir {engagement} log --replay"
+    for path, rows, command in ((engagement / ".vigil-activity-unrecorded.jsonl", 3, replay),
+                                (workspace / ".vigil-activity-unrecorded.jsonl", 2,
+                                 f"{replay} {workspace / '.vigil-activity-unrecorded.jsonl'}")):
+        assert f"{rows} activity row(s) not confirmed recorded in {path}; replay: {command}." in spool.detail
     # Spooled payloads are target-derived text: the check reports counts and paths only.
     assert "TARGET-TEXT" not in spool.detail
 

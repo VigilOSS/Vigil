@@ -102,19 +102,26 @@ const DRAIN = 'w() { p=; read -r p < "$1"; [ -n "$p" ] || { sleep 0.05; read -r 
   + 'then "$2" "$3" < "$f" >/dev/null 2>&1; else w "$f.claim"; fi; rm -f "$f" "$f.claim"; done; '
   + 'rm -f "$1"/*; rmdir "$1"'
 
-// The same two functions are in assessment-hooks.js.
-// A row of an engagement's unrecorded-activity spool names its call by the identity
-// post-tool-log.sh claims (client, session, call), or else by the exact payload bytes.
-const spoolIdentity = (payload, body) => createHash("sha256").update(typeof payload.tool_use_id === "string"
-  && payload.tool_use_id ? JSON.stringify([payload.client_name || "legacy", payload.session_id || "legacy",
-    payload.tool_use_id]) : body).digest("hex")
+// The same two functions are in assessment-hooks.js and the ZCode context.mjs.
+// A row of an engagement's unrecorded-activity spool names its call as post-tool-log.sh
+// does (its Identity section): a native call (a non-empty string tool_use_id) by the
+// SHA-256 of jq's compact JSON of [client_name // client, session_id // "legacy",
+// tool_use_id], else by the exact payload bytes. For string fields JSON.stringify prints
+// what jq prints, except DEL, which jq escapes. `client` is the hook's $VIGIL_CLIENT_NAME.
+const spoolIdentity = (payload, body, client) => {
+  const or = (value, fallback) => value === undefined || value === null || value === false ? fallback : value
+  return createHash("sha256").update(typeof payload.tool_use_id === "string" && payload.tool_use_id
+    ? JSON.stringify([or(payload.client_name, client), or(payload.session_id, "legacy"), payload.tool_use_id])
+      .replace(/\x7f/g, "\\u007f")
+    : body).digest("hex")
+}
 // Appends {recorded_at, error, identity_digest, payload} as one line; `body` is the hook's exact input.
-const appendSpoolRow = (path, body, payload, error) => {
+const appendSpoolRow = (path, body, payload, error, client) => {
   try { if (lstatSync(path).isSymbolicLink()) throw new Error("Unsafe activity spool path") } catch (problem) {
     if (problem.code !== "ENOENT") throw problem
   }
   appendFileSync(path, JSON.stringify({recorded_at: new Date().toISOString(), error,
-    identity_digest: spoolIdentity(payload, body)}).slice(0, -1) + `,"payload":${body}}\n`, {mode: 0o600})
+    identity_digest: spoolIdentity(payload, body, client)}).slice(0, -1) + `,"payload":${body}}\n`, {mode: 0o600})
 }
 
 // Keeps a row the logger did not finish in its engagement's spool. Only an engagement
@@ -124,10 +131,11 @@ function keepUnrecorded(write, error) {
   unrecorded += 1
   const directory = process.env.ENGAGEMENT_DIR || write.payload.cwd
   const path = join(directory, ".vigil-activity-unrecorded.jsonl")
-  let kept = `its hook payload is kept in ${path}`
+  let kept = `its hook payload is kept in ${path}; replay it with `
+    + `\`${shellWord(process.env.VIGIL_CLI || "vigil")} assess --engagement-dir ${shellWord(directory)} log --replay\``
   try {
     if (!existsSync(join(directory, "scope.json"))) throw new Error(`${directory} is not an engagement directory`)
-    appendSpoolRow(path, write.body, write.payload, error.message)
+    appendSpoolRow(path, write.body, write.payload, error.message, process.env.VIGIL_CLIENT_NAME || "legacy")
   } catch (spool) { kept = `its hook payload could not be kept (${spool.message})` }
   console.error(`[vigil] OpenCode activity for ${write.payload.tool_name} call ${write.payload.tool_use_id ?? "(unnamed)"} `
     + `was not confirmed recorded: ${error.message}. ${unrecorded} unrecorded this process; ${kept}.`)

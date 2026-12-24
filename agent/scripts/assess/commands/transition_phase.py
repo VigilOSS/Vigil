@@ -63,8 +63,8 @@ def register(subparsers) -> None:
             "non-overrideable stays hard on every edge, and `--track code` + `complete` "
             "cannot be forced past coverage or readiness debt: a completed code "
             "scan asserts zero durable debt. Its deliverable QC blockers "
-            "(missing_blind_triage, missing_submission_qc, missing_report_qc) are the "
-            "ones --force opens there."
+            "(findings_blind_triage_incomplete, missing_submission_qc, "
+            "missing_report_qc) are the ones --force opens there."
         ),
     )
     p.add_argument(
@@ -1008,6 +1008,7 @@ def _check_web_preconditions(
     elif target_phase == "complete":
         if include_report_readiness:
             blockers.extend(_report_readiness_items(client, "complete readiness"))
+        blockers.extend(_blind_triage_blockers(client))
         blockers.extend(_deliverable_qc_blockers(client))
         blockers.extend(_chain_construction_blockers(client))
         blockers.extend(_depth_backstop_blockers(client))
@@ -1213,7 +1214,7 @@ def _blind_triage_blockers(client: AssessmentClient) -> list[dict[str, str]]:
     hard ``missing_blind_triage`` blocker at the DEFAULT ``severity="block"`` —
     the same enforcement level as ``missing_variant_pass`` — so the existing
     ``--force``/``--reason`` override (and its audited override-decision row)
-    already covers it (on code `complete` too, as deliverable QC). The blind-triage skill is the operator-run Pass-2 review;
+    already covers it. The blind-triage skill is the operator-run Pass-2 review;
     this is its durable backend gate, not a roster role.
 
     Best-effort on read failure: a backend error degrades to a single
@@ -1382,15 +1383,16 @@ _DELIVERABLE_QC_GATE = "deliverable_qc"
 
 
 def _deliverable_qc_blockers(client: AssessmentClient) -> list[dict[str, str]]:
-    """Independent review of every deliverable, for any non-blue `complete`.
+    """Independent QC of every registered deliverable, for any non-blue `complete`.
 
-    Submissions, ``report.md`` and the blind-triage Accept each Medium-or-above
-    submittable finding owes are engagement-wide, so the web and code tracks both
-    close behind them. On code `complete` the gate mark keeps these overridable
-    with ``--force --reason`` while the code readiness debt stays unforceable.
+    Submissions and ``report.md`` are engagement-wide deliverables, so the web
+    and code tracks both close behind their reviews. Blind triage is checked once
+    per track: the web `complete` gate runs ``_blind_triage_blockers``, and code
+    readiness returns its own ``findings_blind_triage_incomplete`` blocker marked
+    with this gate. On code `complete` the gate mark keeps these overridable with
+    ``--force --reason`` while the code readiness debt stays unforceable.
     """
     blockers = [
-        *_blind_triage_blockers(client),
         *_submission_qc_blockers(client),
         *_report_qc_blockers(client),
     ]
@@ -1735,6 +1737,9 @@ def _check_code_preconditions(
             "detail": detail,
             # Missing override metadata means --force cannot open the blocker.
             "overrideable": raw.get("overrideable") is True,
+            # The backend marks deliverable QC (blind triage) with its gate, the
+            # one mark that lets --force open it on code `complete`.
+            **({"gate": raw["gate"]} if isinstance(raw.get("gate"), str) else {}),
             **subjects,
         })
 

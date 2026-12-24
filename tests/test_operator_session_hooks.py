@@ -20,7 +20,10 @@ import tomllib
 from collections.abc import Callable
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -989,18 +992,18 @@ def _call_identity(client: str, session: str, tool_use_id: str) -> str:
     return _sha256(json.dumps([client, session, tool_use_id], separators=(",", ":"), ensure_ascii=False))
 
 
-def _split_identity_metadata(argv: list[str]) -> tuple[list[str], dict]:
-    """The logger argv without its one ``--metadata-inline=`` word, and that word's object.
+def _split_identity_digest(argv: list[str]) -> tuple[list[str], str]:
+    """The logger argv without its one ``--identity-digest=`` word, and that digest.
 
-    Every hook row carries the identity digest a replay of the unrecorded-activity spool
-    is deduplicated by, so the metadata word is present on every call.
+    Every hook row names its call by the digest a replay of the unrecorded-activity
+    spool is deduplicated by, so the word is present on every call.
     """
-    words = [arg for arg in argv if arg.startswith("--metadata-inline=")]
+    words = [arg for arg in argv if arg.startswith("--identity-digest=")]
     assert len(words) == 1, argv
-    metadata = json.loads(words[0].split("=", 1)[1])
-    assert len(metadata["identity_digest"]) == 64
-    int(metadata["identity_digest"], 16)
-    return [arg for arg in argv if arg is not words[0]], metadata
+    digest = words[0].split("=", 1)[1]
+    assert len(digest) == 64
+    int(digest, 16)
+    return [arg for arg in argv if arg is not words[0]], digest
 
 
 def _spooled(engagement_dir: Path) -> list[dict]:
@@ -1138,7 +1141,7 @@ def test_post_tool_log_spools_a_row_the_backend_did_not_record(tmp_path: Path) -
     assert result.stdout == result.stderr == ""
     digest = _call_identity("opencode", "session-1", "tu-1")
     (call,) = _captured(capture)
-    assert _split_identity_metadata(call["argv"])[1]["identity_digest"] == digest
+    assert _split_identity_digest(call["argv"])[1] == digest
     (row,) = _spooled(engagement_dir)
     assert list(row) == ["recorded_at", "error", "identity_digest", "payload"]
     assert row["payload"] == payload
@@ -1626,7 +1629,7 @@ def test_post_tool_log_hands_the_logger_the_exact_activity_fields(
     assert [call["argv"][:5] for call in calls] == [
         ["assess", "--engagement-dir", str(engagement_dir), "log", "--actor-kind"]
     ] * len(expected)
-    assert [_split_identity_metadata(call["argv"])[0][5:] for call in calls] == [
+    assert [_split_identity_digest(call["argv"])[0][5:] for call in calls] == [
         ["hook", "--", *fields] for fields in expected
     ]
 
@@ -1734,7 +1737,7 @@ def test_post_tool_log_dates_the_row_by_the_calls_finish(tmp_path: Path, occurre
 
     assert result.returncode == 0
     (call,) = _captured(capture)
-    assert _split_identity_metadata(call["argv"])[0][5:] == ["hook", *([f"--occurred-at={forwarded}"] if forwarded else []),
+    assert _split_identity_digest(call["argv"])[0][5:] == ["hook", *([f"--occurred-at={forwarded}"] if forwarded else []),
                                 "--", "operator", "Bash", "bash: whoami", "operator"]
 
 
@@ -1981,3 +1984,252 @@ def test_goose_adapter_maps_tools_onto_the_logged_tool_set(tmp_path: Path, goose
     assert {key: reshaped[key] for key in expected} == expected
     assert reshaped["cwd"] == "/work/engagements/acme"
     assert reshaped["tool_use_id"] == "call-1"
+
+
+# --------------------------------------------------------------------------
+# The unrecorded-activity spool, end to end: the real hook writes the row and
+# spools what it could not confirm, and the real `vigil assess log --replay`
+# re-runs the hook against a backend that keeps one row per identity digest.
+# --------------------------------------------------------------------------
+
+
+ASSESS_PY = REPO_ROOT / "agent" / "scripts" / "assess.py"
+
+
+@pytest.fixture
+def activity_backend(tmp_path: Path):
+    """An activity backend over HTTP, keyed like the real one on ``metadata.identity_digest``.
+
+    ``mode`` is ``up``, ``down`` (refuses each write) or ``lost_ack`` (records the
+    row, then answers with an unreadable acknowledgement). ``run(argv, env)`` runs
+    the real assess CLI against it, and ``env()`` puts a `vigil` on PATH that does
+    the same, as the logging hook calls it.
+    """
+    state: dict = {"rows": [], "mode": "up"}
+
+    class Handler(BaseHTTPRequestHandler):
+        def _reply(self, status: int, body: object) -> None:
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self) -> None:
+            url = urlsplit(self.path)
+            if url.path.endswith("/activity-entries"):
+                digest = parse_qs(url.query).get("identity_digest", [""])[0]
+                hits = [row for row in state["rows"] if row.get("metadata", {}).get("identity_digest") == digest]
+                return self._reply(200, {"total": len(hits), "items": hits[:1]})
+            return self._reply(200, {"key": url.path.rsplit("/", 1)[-1]})
+
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path.endswith("/events"):
+                return self._reply(200, {})
+            if state["mode"] == "down":
+                return self._reply(503, {"detail": "backend unavailable"})
+            digest = body.get("metadata", {}).get("identity_digest")
+            row = next((row for row in state["rows"]
+                        if digest and row.get("metadata", {}).get("identity_digest") == digest), None)
+            created = row is None
+            if created:
+                row = {**body, "id": len(state["rows"]) + 1}
+                state["rows"].append(row)
+            if state["mode"] == "lost_ack":
+                return self._reply(200, {})
+            return self._reply(201 if created else 200, row)
+
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    bin_dir = tmp_path / "backend-bin"
+    bin_dir.mkdir()
+    vigil = bin_dir / "vigil"
+    vigil.write_text(
+        "#!/bin/sh\n"
+        '[ "$1" = assess ] || exit 64\n'
+        "shift\n"
+        f'exec {shlex.quote(sys.executable)} {shlex.quote(str(ASSESS_PY))} "$@"\n',
+        encoding="utf-8",
+    )
+    vigil.chmod(0o755)
+
+    def env(**extra: str) -> dict[str, str]:
+        return {"PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+                "ORCHESTRATOR_BASE_URL": f"http://127.0.0.1:{server.server_port}",
+                "VIGIL_CONFIG": str(tmp_path / "vigil-config.json"), **extra}
+
+    def replay(engagement_dir: Path) -> tuple[subprocess.CompletedProcess[str], dict]:
+        environment = {key: value for key, value in os.environ.items()
+                       if key not in ("ENGAGEMENT_DIR", "VIGIL_SESSION_ENGAGEMENT_DIR", "VIGIL_CLIENT_NAME")}
+        result = subprocess.run(
+            [sys.executable, str(ASSESS_PY), "--engagement-dir", str(engagement_dir), "log", "--replay"],
+            capture_output=True, text=True, cwd=str(engagement_dir), env={**environment, **env()}, timeout=120,
+        )
+        return result, json.loads(result.stdout)
+
+    state["env"] = env
+    state["replay"] = replay
+    try:
+        yield state
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_a_spooled_row_carries_the_live_attempts_digest_and_replay_does_not_record_it_twice(
+    tmp_path: Path, activity_backend: dict,
+) -> None:
+    """The write landed but its acknowledgement did not: the spooled row is the same call."""
+    engagement_dir = _engagement(tmp_path)
+    payload = _native_log_payload(engagement_dir)
+    activity_backend["mode"] = "lost_ack"
+
+    result = _run_hook(POST_TOOL_LOG, payload, cwd=engagement_dir, env=activity_backend["env"]())
+
+    assert result.returncode == 0
+    assert result.stdout == result.stderr == ""
+    (landed,) = activity_backend["rows"]
+    (row,) = _spooled(engagement_dir)
+    assert row["identity_digest"] == landed["metadata"]["identity_digest"]
+    assert row["identity_digest"] == _call_identity("opencode", "session-1", "tu-1")
+
+    activity_backend["mode"] = "up"
+    replayed, summary = activity_backend["replay"](engagement_dir)
+
+    assert replayed.returncode == 0, replayed.stderr
+    assert summary["already_recorded"] == 1 and summary["recorded"] == summary["kept"] == 0
+    assert activity_backend["rows"] == [landed]
+    assert _spooled(engagement_dir) == []
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["native-call", "anonymous"])
+def test_replay_records_an_unrecorded_row_once_through_the_real_hook(
+    tmp_path: Path, activity_backend: dict, named: bool,
+) -> None:
+    """A row the backend refused is recorded by replay, once, under the digest it was spooled with.
+
+    A native call's claim survives a logger that timed out; replay clears it, so the
+    replayed call is not taken for a duplicate. An anonymous row is named by its
+    original bytes, which the replay's re-serialized payload no longer has.
+    """
+    engagement_dir = _engagement(tmp_path)
+    payload = _native_log_payload(engagement_dir)
+    if not named:
+        payload.pop("tool_use_id")
+    stdin = json.dumps(payload, indent=1)
+    activity_backend["mode"] = "down"
+
+    result = _run_hook(POST_TOOL_LOG, None, stdin=stdin, cwd=engagement_dir, env=activity_backend["env"]())
+
+    assert result.returncode == 0
+    assert activity_backend["rows"] == []
+    (row,) = _spooled(engagement_dir)
+    digest = _call_identity("opencode", "session-1", "tu-1") if named else _sha256(stdin)
+    assert row["identity_digest"] == digest
+    if named:
+        (engagement_dir / f".hook_tool_use_{digest}").touch()
+
+    activity_backend["mode"] = "up"
+    replayed, summary = activity_backend["replay"](engagement_dir)
+
+    assert replayed.returncode == 0, replayed.stderr
+    assert summary["recorded"] == 1 and summary["kept"] == 0
+    (recorded,) = activity_backend["rows"]
+    assert recorded["metadata"]["identity_digest"] == digest
+    assert recorded["action"] == "bash: whoami"
+    assert _spooled(engagement_dir) == []
+
+    # The same row spooled again (a second writer kept it too) is already recorded.
+    (engagement_dir / ".vigil-activity-unrecorded.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    again, summary = activity_backend["replay"](engagement_dir)
+    assert again.returncode == 0, again.stderr
+    assert summary["already_recorded"] == 1 and summary["recorded"] == 0
+    assert activity_backend["rows"] == [recorded]
+    assert _spooled(engagement_dir) == []
+
+
+def test_post_tool_log_names_a_replayed_call_by_the_digest_it_was_spooled_with(tmp_path: Path) -> None:
+    """Under replay the spooled digest names the call: its claim and the digest `log` records."""
+    engagement_dir = _engagement(tmp_path)
+    capture = tmp_path / "capture.jsonl"
+    _fake_vigil(tmp_path / "bin", capture)
+    spooled = "b" * 64
+
+    result = _run_hook(POST_TOOL_LOG, _native_log_payload(engagement_dir), cwd=engagement_dir,
+                       env=_session_end_env(tmp_path / "bin", VIGIL_ACTIVITY_IDENTITY_DIGEST=spooled))
+
+    assert result.returncode == 0
+    (call,) = _captured(capture)
+    assert f"--identity-digest={spooled}" in call["argv"]
+    assert (engagement_dir / f".hook_tool_use_{spooled}").is_file()
+    assert not (engagement_dir / f".hook_tool_use_{_call_identity('opencode', 'session-1', 'tu-1')}").exists()
+
+
+@pytest.mark.parametrize("length", [65536, 70000])
+def test_post_tool_log_hands_over_the_whole_command_or_says_where_it_was_cut(tmp_path: Path, length: int) -> None:
+    """The activity row is the only record of a host command: a cut is named, with the command's size."""
+    engagement_dir = _engagement(tmp_path)
+    capture = tmp_path / "capture.jsonl"
+    _fake_vigil(tmp_path / "bin", capture)
+    command = "curl https://acme.example/" + "a" * (length - 26)
+
+    result = _run_hook(POST_TOOL_LOG, {**_native_log_payload(engagement_dir), "tool_input": {"command": command}},
+                       cwd=engagement_dir, env=_session_end_env(tmp_path / "bin"))
+
+    assert result.returncode == 0
+    (call,) = _captured(capture)
+    action = call["argv"][-2]
+    if length == 65536:
+        assert action == f"bash: {command}"
+    else:
+        assert action == f"bash: {command[:65536]} [cut: the command is {length} bytes; this row keeps the first 65536]"
+
+
+def test_replay_finds_the_landed_write_of_a_row_spooled_without_a_digest(
+    tmp_path: Path, activity_backend: dict,
+) -> None:
+    """An earlier adapter spooled rows without a digest; replay names them as the hook named the call.
+
+    jq, which names the call in the hook, escapes DEL in its compact JSON."""
+    engagement_dir = _engagement(tmp_path)
+    payload = {**_native_log_payload(engagement_dir), "session_id": "ses_\x7f-é"}
+    activity_backend["mode"] = "lost_ack"
+    _run_hook(POST_TOOL_LOG, payload, cwd=engagement_dir, env=activity_backend["env"]())
+    (landed,) = activity_backend["rows"]
+    (row,) = _spooled(engagement_dir)
+    legacy = {"recorded_at": row["recorded_at"], "error": row["error"], "unconfirmed_this_session": 1,
+              "payload": row["payload"]}
+    (engagement_dir / ".vigil-activity-unrecorded.jsonl").write_text(json.dumps(legacy) + "\n", encoding="utf-8")
+
+    activity_backend["mode"] = "up"
+    replayed, summary = activity_backend["replay"](engagement_dir)
+
+    assert replayed.returncode == 0, replayed.stderr
+    assert summary["already_recorded"] == 1 and summary["recorded"] == 0
+    assert activity_backend["rows"] == [landed]
+
+
+def test_replay_records_distinct_anonymous_calls_with_the_same_command(
+    tmp_path: Path, activity_backend: dict,
+) -> None:
+    """The hook's short duplicate window is for live deliveries; spooled rows are told apart by digest."""
+    engagement_dir = _engagement(tmp_path)
+    payload = {key: value for key, value in _native_log_payload(engagement_dir).items() if key != "tool_use_id"}
+    rows = [{"recorded_at": "2026-12-01T10:00:00Z", "error": "vigil log exited 1", "identity_digest": digest,
+             "payload": {**payload, "occurred_at": occurred_at}}
+            for digest, occurred_at in (("1" * 64, "2026-12-01T09:59:58Z"), ("2" * 64, "2026-12-01T09:59:59Z"))]
+    (engagement_dir / ".vigil-activity-unrecorded.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    replayed, summary = activity_backend["replay"](engagement_dir)
+
+    assert replayed.returncode == 0, replayed.stderr
+    assert summary["recorded"] == 2
+    assert sorted(row["metadata"]["identity_digest"] for row in activity_backend["rows"]) == ["1" * 64, "2" * 64]

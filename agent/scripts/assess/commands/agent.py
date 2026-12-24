@@ -1590,11 +1590,10 @@ def _freeze_variant_parent_set(payload: dict, client, source_identity: list[str]
 
     The backend binds a code-variant-hunter's ``finding_slugs`` to the exact
     current Phase 2 root set of one repository and refuses any other set, so the
-    set is read from the readiness blocker that owes it
-    (``variant_checks_incomplete`` on ``code/readiness?target_phase=fuzz``, its
-    ``variant_parent_finding_slugs``) for the repository in Code Source Identity,
-    sorted the way the backend stores it, and echoed. No such blocker means no
-    variant check is owed, so no variant dispatch is needed, and that is refused.
+    set is read from the endpoint that owns it (``code/variant-parents?repo_id=N``,
+    its ``parent_finding_slugs``) for the repository in Code Source Identity,
+    sorted the way the backend stores it, and echoed. An empty set means no
+    Phase 2 root exists, so no variant dispatch is owed, and that is refused.
     """
     slugs = payload.get("finding_slugs")
     if slugs != [FROZEN_PARENT_SET]:
@@ -1608,30 +1607,23 @@ def _freeze_variant_parent_set(payload: dict, client, source_identity: list[str]
         fail(verb, f"--finding-slugs {FROZEN_PARENT_SET} needs the dispatch's Code Source Identity "
                    "repository; pass --code-repo-id.")
     repo_id = int(identity["repo_id"])
-    readiness = client.get("code/readiness?target_phase=fuzz")
-    blockers = readiness.get("blockers") if isinstance(readiness, dict) else None
-    if not isinstance(blockers, list):
-        fail(verb, "code/readiness?target_phase=fuzz returned no blocker list, so the parent set "
-                   "cannot be frozen; pass --finding-slugs with the explicit set.")
-    owed = [
-        blocker for blocker in blockers
-        if isinstance(blocker, dict) and blocker.get("code") == "variant_checks_incomplete"
-        and blocker.get("repo_id") == repo_id
-    ]
-    parents = owed[0].get("variant_parent_finding_slugs") if owed else None
-    if not isinstance(parents, list) or not parents or not all(isinstance(slug, str) and slug for slug in parents):
+    route = f"code/variant-parents?repo_id={repo_id}"
+    parent_set = client.get(route)
+    parents = parent_set.get("parent_finding_slugs") if isinstance(parent_set, dict) else None
+    if not isinstance(parents, list) or not all(isinstance(slug, str) and slug for slug in parents):
+        fail(verb, f"{route} returned no parent_finding_slugs list, so the parent set cannot be "
+                   "frozen; pass --finding-slugs with the explicit set.")
+    if not parents:
         fail(
             verb,
-            f"no variant check is owed for repo {repo_id}: `vigil assess fetch "
-            "\"code/readiness?target_phase=fuzz\"` reports no variant_checks_incomplete blocker "
-            "with a parent set for it, so every admitted file's variant check is done or no "
-            "Phase 2 root exists. No variant dispatch is needed; nothing was recorded.",
+            f"repo {repo_id} has no current Phase 2 root finding (`vigil assess fetch "
+            f"\"{route}\"` returns an empty parent_finding_slugs), so no variant dispatch is "
+            "owed; nothing was recorded.",
         )
     payload["finding_slugs"] = sorted(dict.fromkeys(parents))
     print(
         f"{verb}: froze finding_slugs={json.dumps(payload['finding_slugs'])}, the current Phase 2 "
-        f"root set for repo {repo_id} (variant_parent_finding_slugs on its "
-        "variant_checks_incomplete readiness blocker).",
+        f"root set for repo {repo_id} (parent_finding_slugs from {route}).",
         file=sys.stderr,
     )
 
@@ -2830,9 +2822,12 @@ def _backend_file_locs(client, repo_id: int, paths: list[str], *, repo_generatio
 
 _STRUCTURAL_FIELDS = (
     "structural_analysis_status",
+    "structural_analysis_mode",
+    "structural_degradation_reason",
     "structural_artifact_truncated",
     "structural_unavailable_dimensions",
     "structural_truncated_dimensions",
+    "whole_file_read_required",
 )
 
 
@@ -2849,21 +2844,30 @@ def _structural_debt_text(fields: dict | None) -> str:
     A degraded, unsupported, not-yet-indexed or truncated artifact omits signal,
     so its absent arrays are not evidence and the file needs a direct read of the
     whole sealed source (`shared-constraints-code.md` structural-index rules).
+    The backend's ``whole_file_read_required`` is that verdict; a row from a
+    surface that does not carry it falls back to the same rule (status not
+    ``complete``, or the artifact truncated).
     """
     if not fields:
         return ""
     status = str(fields.get("structural_analysis_status") or "unrecorded")
+    truncated = bool(fields.get("structural_artifact_truncated"))
+    required = fields.get("whole_file_read_required")
+    if not (required if isinstance(required, bool) else (status != "complete" or truncated)):
+        return ""
     parts = [] if status == "complete" else [status]
-    if fields.get("structural_artifact_truncated"):
+    for field, label in (("structural_analysis_mode", "mode"),
+                         ("structural_degradation_reason", "reason")):
+        if fields.get(field):
+            parts.append(f"{label}: {fields[field]}")
+    if truncated:
         parts.append("artifact truncated")
     for field, label in (("structural_unavailable_dimensions", "unavailable"),
                          ("structural_truncated_dimensions", "truncated")):
         values = fields.get(field)
         if isinstance(values, list) and values:
             parts.append(f"{label}: {','.join(str(value) for value in values)}")
-    if status == "complete" and not fields.get("structural_artifact_truncated"):
-        return ""
-    return "; ".join(parts)
+    return "; ".join(parts) or "whole-file read required"
 
 
 def _structural_debt_summary(entries: list[tuple[str, dict | None]]) -> list[str]:

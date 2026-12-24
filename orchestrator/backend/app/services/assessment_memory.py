@@ -617,11 +617,12 @@ def _work_buffer_section(connection, engagement_id: int) -> dict[str, Any]:
     }
 
 
-def _resume_note_pointers(engagement_id: int, *, since: str) -> list[dict[str, Any]]:
+def _resume_note_pointers(engagement_id: int, *, since: str) -> tuple[list[dict[str, Any]], int]:
     """Intel notes tagged ``coverage`` / ``read-first`` — projected as bounded
     pointers (id + title + matching tags + lead_status), not bodies, so the
     operator opens them via intel list/search. Bounded list, so since-filtered
-    like the other intel worklists."""
+    like the other intel worklists. Returns the capped pointers and the
+    since-filtered total before the cap."""
     matches: list[dict[str, Any]] = []
     for row in intel.list_notes(engagement_id, include_superseded=False):
         tags = row.get("tags")
@@ -640,7 +641,8 @@ def _resume_note_pointers(engagement_id: int, *, since: str) -> list[dict[str, A
                 "updated_at": row.get("updated_at"),
             }
         )
-    return _since_filter(matches, since=since, field="updated_at")[:_RESUME_NOTE_LIMIT]
+    filtered = _since_filter(matches, since=since, field="updated_at")
+    return filtered[:_RESUME_NOTE_LIMIT], len(filtered)
 
 
 def _knowledge_drift_section(engagement_id: int) -> dict[str, Any]:
@@ -1290,12 +1292,17 @@ def build_resume_brief(
             or len(artifacts_all) >= artifact_fetch_limit
         ),
     }
-    open_high_cves = _since_filter(
+    # Each bounded list carries `<name>_count`, its since-filtered total before
+    # the cap, so a capped list never reads as the whole worklist.
+    open_high_cves_all = _since_filter(
         intel.list_open_high_cves(engagement_id), since=since, field="updated_at"
-    )[:10]
-    open_leads = _since_filter(
+    )
+    open_high_cves = open_high_cves_all[:10]
+    open_leads_all = _since_filter(
         intel.list_leads(engagement_id, open_only=True), since=since, field="updated_at"
-    )[:10]
+    )
+    open_leads = open_leads_all[:10]
+    read_first_notes, read_first_notes_count = _resume_note_pointers(engagement_id, since=since)
     # A lead bound into reviewed source is code work waiting on the operator,
     # and a stale binding is a line range that must be re-read before it is
     # trusted. Both are one integer each, so the pointer stays a pointer.
@@ -1305,6 +1312,7 @@ def build_resume_brief(
         # they are NOT since-filtered; the bounded lists below are.
         "summary": intel.intel_summary(engagement_id),
         "open_high_cves": open_high_cves,
+        "open_high_cves_count": len(open_high_cves_all),
         # Project a pointer (title + status), not the note body — keep the brief
         # compact; the operator opens the lead via intel list/search.
         "open_leads": [
@@ -1321,9 +1329,11 @@ def build_resume_brief(
             }
             for row in open_leads
         ],
+        "open_leads_count": len(open_leads_all),
         # Notes the operator tagged coverage/read-first — surfaced by title so a
         # coverage map or read-first context is not lost in the plain-note pile.
-        "read_first_notes": _resume_note_pointers(engagement_id, since=since),
+        "read_first_notes": read_first_notes,
+        "read_first_notes_count": read_first_notes_count,
     }
     dispatch_picture = _recent_dispatch_picture(engagement_id, max_age_hours=max_age_hours, mode=mode)
     proof_work_section = _proof_work_section(engagement_id)

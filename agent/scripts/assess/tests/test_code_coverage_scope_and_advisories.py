@@ -225,6 +225,9 @@ def _phase_readiness(monkeypatch, tmp_path, capsys, tracks, phase):
             return {}
 
     monkeypatch.setattr(check_phase_readiness, "AssessmentClient", _Client)
+    # The `transition-phase` edge preview has its own tests; these read the gates.
+    monkeypatch.setattr(
+        check_phase_readiness.transition_phase, "web_edge_preconditions", lambda *_a, **_k: [])
     code = 0
     try:
         check_phase_readiness.run(SimpleNamespace(

@@ -99,7 +99,7 @@ def test_start_warnings_go_to_stderr_and_the_receipt_is_stdout_line_one(
     first = json.loads(captured.out.splitlines()[0])
     assert first["dry_run" if dry_run else "dispatch_id"] == (True if dry_run else 7558)
     assert "WARN" not in captured.out
-    assert "requested_model and requested_reasoning not set" in captured.err
+    assert first["not_recorded"] == ["requested_model", "requested_reasoning"]
     assert "dispatch_mode 'item-iterating' is not one osint-analyst declares" in captured.err
     assert bool(client.recorded) is not dry_run
 

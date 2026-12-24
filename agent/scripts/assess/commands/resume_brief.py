@@ -522,7 +522,7 @@ def _render_markdown(
         compact = ", ".join(f"{name}={count}" for name, count in sorted(summary.items()) if count) or "-"
         lines.append(contain_separators(f"- counts: {compact}"))
         open_cves = intel.get("open_high_cves") or []
-        lines.append(f"- open high CVEs ({len(open_cves)}):")
+        lines.append(f"- open high CVEs ({_intel_total(intel, 'open_high_cves')}):")
         if not open_cves:
             lines.append("  - none")
         for row in open_cves:
@@ -532,21 +532,35 @@ def _render_markdown(
                 f"[{row.get('validation_status')}] → {link}"
                 + (f" ({_trim(row.get('affected_component') or '', 60)})" if row.get("affected_component") else "")
             ))
+        _render_intel_omission(
+            lines, intel, "open_high_cves", "open high CVEs",
+            "`vigil assess intel list cve` (open high: cvss >= 7, not exploited or ruled_out)",
+        )
         open_leads = intel.get("open_leads") or []
-        lines.append(f"- open leads ({len(open_leads)}):")
+        lines.append(f"- open leads ({_intel_total(intel, 'open_leads')}):")
         if not open_leads:
             lines.append("  - none")
         for row in open_leads:
             lines.append(contain_separators(f"  - id={row.get('id')} [{row.get('lead_status')}] {_trim(row.get('title') or '', 100)}"))
+        _render_intel_omission(
+            lines, intel, "open_leads", "open leads",
+            "`vigil assess intel list note --lead-status open` and "
+            "`vigil assess intel list note --lead-status in_progress`",
+        )
         read_first = intel.get("read_first_notes") or []
         if read_first:
-            lines.append(f"- read-first / coverage notes ({len(read_first)}):")
+            lines.append(f"- read-first / coverage notes ({_intel_total(intel, 'read_first_notes')}):")
             for row in read_first:
                 tags = ", ".join(row.get("tags") or []) or "-"
                 status_suffix = f" [{row.get('lead_status')}]" if row.get("lead_status") else ""
                 lines.append(contain_separators(
                     f"  - id={row.get('id')} ({tags}){status_suffix} {_trim(row.get('title') or '', 100)}"
                 ))
+            _render_intel_omission(
+                lines, intel, "read_first_notes", "read-first / coverage notes",
+                "`vigil assess intel list note --q read-first` and "
+                "`vigil assess intel list note --q coverage` (text search; every tagged note matches)",
+            )
     lines.extend(["", "## Next Actions"])
     for row in brief.get("recommended_next_actions") or []:
         entity = ""
@@ -732,6 +746,20 @@ def _render_latest_handoffs(lines: list, rows: list, total) -> None:
     _render_dispatch_more(
         lines, len(rows), total, "handoffs", "`vigil assess fetch dispatch-handoffs --paginate`"
     )
+
+
+def _intel_total(intel: dict, key: str) -> int:
+    """A bounded intel list's true total: its ``<key>_count``, else the rows shown."""
+    total = intel.get(f"{key}_count")
+    shown = len(intel.get(key) or [])
+    return total if isinstance(total, int) and total >= shown else shown
+
+
+def _render_intel_omission(lines: list[str], intel: dict, key: str, noun: str, read: str) -> None:
+    shown = len(intel.get(key) or [])
+    total = _intel_total(intel, key)
+    if total > shown:
+        lines.append(f"  - … showing {shown} of {total} {noun}; complete list: {read}")
 
 
 def _render_page_truth(lines: list[str], page: object, noun: str, read: str) -> None:

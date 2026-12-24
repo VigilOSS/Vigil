@@ -26,6 +26,7 @@ from .command_run_queries import (
     command_run_status,
 )
 from .dispatches import CURRENT_DECISION_SQL, _serialize_decision
+from .links import finding_linked_surface_ids
 
 
 class SurfaceStatus(enum.StrEnum):
@@ -89,48 +90,13 @@ def _active_finding_hosts(engagement_id: int) -> set[str]:
 
 
 def _finding_linked_surface_ids(engagement_id: int) -> set[int]:
-    """Surface ids a reportable finding is tied to by a structured link.
-
-    Two stored shapes count, both exact joins on ids:
-
-    * an active ``assessment_finding_links`` row with ``target_kind='surface'``
-      whose ``target_id`` (or an all-digit ``target_ref``) is the surface id —
-      written by ``finding record`` with a surface id and by ``finding link
-      --target-kind surface``;
-    * an active ``target_kind='request_variant'`` finding link whose variant a
-      ``surface_request_variant_links`` row ties to the surface (the finding
-      was recorded on a request that exercises that surface).
-    """
+    """Surface ids a reportable finding is tied to by a recorded relation, read
+    through ``links.finding_linked_surface_ids`` (the one owner of that rule)."""
     engagement = _engagement_or_404(engagement_id)
-    placeholders = ", ".join("?" for _ in _REPORTABLE_FINDING_STATUSES)
-    reportable = f"findings.status IN ({placeholders})"
     with _common.get_connection() as connection:
-        direct = connection.execute(
-            "SELECT links.target_id, links.target_ref "
-            "FROM assessment_finding_links AS links "
-            "JOIN assessment_findings AS findings ON findings.id = links.finding_id "
-            "WHERE links.engagement_id = ? AND links.target_kind = 'surface' "
-            f"AND links.retired_at IS NULL AND {reportable}",
-            (engagement.id, *_REPORTABLE_FINDING_STATUSES),
-        ).fetchall()
-        via_variant = connection.execute(
-            "SELECT DISTINCT surface_links.surface_id "
-            "FROM assessment_finding_links AS links "
-            "JOIN assessment_findings AS findings ON findings.id = links.finding_id "
-            "JOIN surface_request_variant_links AS surface_links "
-            "ON surface_links.engagement_id = links.engagement_id "
-            "AND surface_links.request_variant_id = links.target_id "
-            "WHERE links.engagement_id = ? AND links.target_kind = 'request_variant' "
-            f"AND links.retired_at IS NULL AND {reportable}",
-            (engagement.id, *_REPORTABLE_FINDING_STATUSES),
-        ).fetchall()
-    linked: set[int] = {int(row["surface_id"]) for row in via_variant}
-    for row in direct:
-        if row["target_id"] is not None:
-            linked.add(int(row["target_id"]))
-        elif str(row["target_ref"] or "").strip().isdigit():
-            linked.add(int(str(row["target_ref"]).strip()))
-    return linked
+        return finding_linked_surface_ids(
+            connection, engagement.id, workflow_statuses=_REPORTABLE_FINDING_STATUSES,
+        )
 
 
 def _surface_is_finding_linked(surface: dict[str, Any], linked_ids: set[int]) -> bool:

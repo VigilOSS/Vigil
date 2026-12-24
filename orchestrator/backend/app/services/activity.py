@@ -49,12 +49,14 @@ def _serialise(row: Any) -> dict[str, Any]:
 
 
 # ``metadata.identity_digest`` names the tool call an entry records (a SHA-256 of
-# the client's call identity, or of a spooled payload). A logging hook that could
-# not confirm its write spools the row and ``vigil assess log --replay`` sends it
-# again, so the digest is what makes a retried write land exactly once.
+# the client's call identity, or of the logging hook's input bytes when the call
+# has none). A logging hook that could not confirm its write spools the row and
+# ``vigil assess log --replay`` sends it again under the same digest, so the
+# digest is what makes a retried write land exactly once.
 _IDENTITY_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
-# The same expression in the duplicate probe and the list filter, so one
-# expression index over it would serve both.
+# The same expression in the duplicate probe and the list filter, so the one
+# expression index over it (``db.py`` ``idx_activity_entries_identity_digest``)
+# serves both.
 _IDENTITY_DIGEST_PATH = "'$.identity_digest'"
 
 
@@ -158,7 +160,9 @@ def record_activity_entry_outcome(
     placeholders = ", ".join(["?"] * len(columns))
     with get_connection() as connection:
         if digest:
-            connection.execute("BEGIN IMMEDIATE")
+            # A caller already inside a write transaction holds the write lock.
+            if not connection.in_transaction:
+                connection.execute("BEGIN IMMEDIATE")
             existing = connection.execute(
                 "SELECT * FROM activity_entries "
                 f"WHERE engagement_id = ? AND json_extract(metadata_json, {_IDENTITY_DIGEST_PATH}) = ? "

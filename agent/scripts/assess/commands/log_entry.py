@@ -17,15 +17,17 @@ so a value such as ``-n`` or ``--help`` stays a value:
 
     vigil assess --engagement-dir <dir> log --actor-kind hook -- <agent> <title> <action> <result>
 
-A field longer than its backend column keeps its head in the column and its full
-text in ``body_markdown``; stderr says which fields were cut and how to read them.
+A field longer than its backend column keeps its head in the column, ending in
+an ellipsis, and its full text in ``body_markdown``; stderr says which fields were
+cut and how to read them.
 
-``--identity-digest`` (or ``VIGIL_ACTIVITY_IDENTITY_DIGEST``) names the call the
-entry records; the backend records one row per digest, so a retried or replayed
-write never duplicates. ``log --replay`` re-records the rows a logging hook could
-not confirm, read from the engagement's activity spool (``SPOOL_NAME``): each
-spool line is ``{recorded_at, error, identity_digest, payload}``, where
-``payload`` is either an activity-entry body or the logging hook's own input.
+``--identity-digest`` names the call the entry records; the backend records one
+row per digest, so a retried or replayed write never duplicates. ``log --replay``
+re-records the rows a logging hook could not confirm, read from the engagement's
+activity spool (``SPOOL_NAME``): each spool line is ``{recorded_at, error,
+identity_digest, payload}``, where ``payload`` is the logging hook's own input and
+``identity_digest`` names the call as post-tool-log.sh does. The replay re-runs
+that hook on the payload, which passes the digest back as ``--identity-digest``.
 Spooled payloads are target-derived text (ADR 0018), so the replay and every
 other spool reader print counts and paths only.
 """
@@ -36,6 +38,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -52,7 +55,7 @@ from assess.lib.json_inputs import parse_json_argument, parse_optional_inline_js
 _USAGE = (
     "vigil assess log [--actor-kind KIND] [--occurred-at INSTANT] [--metadata-inline JSON | "
     "--metadata-file PATH] [--identity-digest SHA256] -- <agent> <title> <action> <result>\n"
-    "       vigil assess log --replay"
+    "       vigil assess log --replay [SPOOL]"
 )
 
 
@@ -99,17 +102,21 @@ def register(subparsers) -> None:
         type=_identity_digest_arg,
         default=None,
         help=(
-            "SHA-256 hex digest naming the call this entry records (stored as metadata.identity_digest; "
-            "defaults to $VIGIL_ACTIVITY_IDENTITY_DIGEST). The backend keeps one row per digest, so a "
-            "retried or replayed write is recorded once."
+            "SHA-256 hex digest naming the call this entry records (stored as metadata.identity_digest). "
+            "The backend keeps one row per digest, so a retried or replayed write is recorded once."
         ),
     )
     p.add_argument(
         "--replay",
-        action="store_true",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="SPOOL",
         help=(
-            f"Re-record the activity rows a logging hook could not confirm, from <engagement>/{SPOOL_NAME}; "
-            "rows still unrecorded stay in the spool and the command exits 1."
+            f"Re-record the activity rows a logging hook could not confirm, from <engagement>/{SPOOL_NAME} "
+            f"or the named SPOOL (a {SPOOL_NAME} inside the engagement, such as one an earlier OpenCode "
+            "adapter kept in its client workspace). Rows still unrecorded stay in the engagement's spool "
+            "and the command exits 1."
         ),
     )
     p.set_defaults(func=run)
@@ -133,6 +140,7 @@ class _EntryPositionals(argparse.Action):
 
 
 SPOOL_NAME = ".vigil-activity-unrecorded.jsonl"
+# post-tool-log.sh names a replayed call by this digest (its Identity section).
 _IDENTITY_DIGEST_ENV = "VIGIL_ACTIVITY_IDENTITY_DIGEST"
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -171,6 +179,15 @@ def _instant_problem(value: str) -> str | None:
     if instant > datetime.now(timezone.utc):
         return "in the future"
     return None
+
+
+def _valid_text(text: str) -> str:
+    """``text`` as valid Unicode: a character a byte cut split becomes U+FFFD.
+
+    A hook passes byte prefixes of tool output, and Python reads an argv byte that is
+    not UTF-8 as a lone surrogate, which the backend refuses with the whole row.
+    """
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
 def _trim(text: str) -> str:
@@ -218,21 +235,24 @@ def _fit_fields(fields: dict[str, str]) -> tuple[dict[str, str], str, list[str],
 
 def run(args) -> None:
     agent = getattr(args, "agent", None)
-    if getattr(args, "replay", False):
+    replay = getattr(args, "replay", None)
+    if replay is not None:
         if agent is not None:
             print(
                 "vigil assess log --replay takes no entry positionals; it replays "
-                f"<engagement>/{SPOOL_NAME} for the engagement --engagement-dir selects.",
+                f"<engagement>/{SPOOL_NAME} (or the one SPOOL it names) for the engagement "
+                "--engagement-dir selects.",
                 file=sys.stderr,
             )
             raise SystemExit(2)
-        _replay(getattr(args, "engagement_dir", None))
+        _replay(getattr(args, "engagement_dir", None), replay)
         return
     if agent is None:
         print(f"vigil assess log: an entry needs <agent> <title> <action> <result>.\nusage: {_USAGE}",
               file=sys.stderr)
         raise SystemExit(2)
-    legacy_eng_dir, title, action, result = args.eng_dir, args.title, args.action, args.result
+    legacy_eng_dir = args.eng_dir
+    agent, title, action, result = (_valid_text(field) for field in (agent, args.title, args.action, args.result))
     # The legacy positional names the engagement for this one entry; otherwise the
     # root `--engagement-dir` flag does, as for every other verb.
     eng_dir = legacy_eng_dir if legacy_eng_dir is not None else getattr(args, "engagement_dir", None)
@@ -261,15 +281,8 @@ def run(args) -> None:
     if metadata is not None and not isinstance(metadata, dict):
         print("activity metadata JSON must be an object", file=sys.stderr)
         sys.exit(1)
-    identity_digest = getattr(args, "identity_digest", None) or os.environ.get(_IDENTITY_DIGEST_ENV, "")
+    identity_digest = getattr(args, "identity_digest", None)
     if identity_digest:
-        if not _DIGEST_RE.fullmatch(identity_digest):
-            print(
-                f"vigil assess log: ${_IDENTITY_DIGEST_ENV} must be a SHA-256 digest "
-                "(64 lowercase hex characters), like --identity-digest",
-                file=sys.stderr,
-            )
-            sys.exit(2)
         metadata = {**(metadata or {}), "identity_digest": identity_digest}
 
     cfg = load_config(eng_dir)
@@ -352,23 +365,39 @@ def run(args) -> None:
 # <engagement>/SPOOL_NAME: {recorded_at, error, identity_digest, payload}. The
 # writers live in the client hooks; this module reads and replays the spool.
 
-# The keys of an activity-entry body (app.api.intel_schemas.ActivityEntryRecordRequest).
-_ENTRY_FIELDS = frozenset({
-    "occurred_at", "actor_kind", "actor_name", "title", "action", "result",
-    "artifact_ref", "body_markdown", "metadata",
-})
 _LOGGING_HOOK = Path(__file__).resolve().parents[2] / "hooks" / "post-tool-log.sh"
 _HOOK_TIMEOUT_SECONDS = 60
 _RECORDED_AT_MAX = 64
 
 
+def _jq_or(value: Any, fallback: Any) -> Any:
+    """jq's ``value // fallback``: only null, false and an absent key fall back."""
+    return fallback if value is None or value is False else value
+
+
 def _row_identity(row: dict[str, Any]) -> str:
-    """The row's identity digest, or a digest of its payload when it carries none."""
+    """The digest naming the row's call.
+
+    The row's own ``identity_digest`` when it has one. A row spooled without one is
+    named as post-tool-log.sh names the call: a native call (a non-empty string
+    ``tool_use_id``) by the SHA-256 of jq's compact JSON of [client, session, call
+    id], which escapes DEL where ``json.dumps`` does not, so a replay finds the row
+    its first write recorded. Any other row is named by its payload, canonicalized.
+    """
     digest = row.get("identity_digest")
     if isinstance(digest, str) and _DIGEST_RE.fullmatch(digest):
         return digest
-    canonical = json.dumps(row.get("payload"), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    payload = row.get("payload")
+    call = payload.get("tool_use_id") if isinstance(payload, dict) else None
+    if isinstance(call, str) and call:
+        client = _jq_or(payload.get("client_name"), os.environ.get("VIGIL_CLIENT_NAME") or "legacy")
+        identity = json.dumps(
+            [client, _jq_or(payload.get("session_id"), "legacy"), call],
+            separators=(",", ":"), ensure_ascii=False,
+        ).replace("\x7f", "\\u007f")
+        return hashlib.sha256(identity.encode("utf-8", "surrogatepass")).hexdigest()
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _parse_spool_line(line: str) -> dict[str, Any] | None:
@@ -431,7 +460,8 @@ def _run_logging_hook(eng_dir: str, payload: dict[str, Any], identity_digest: st
 
     The hook is the one owner of how a tool call becomes an activity row, so a
     spooled hook payload is replayed through it rather than re-shaped here. The
-    digest reaches `vigil assess log` through the environment.
+    payload is re-serialized, so the hook takes the call's digest from the
+    environment and hands it to `vigil assess log` as ``--identity-digest``.
     """
     env = {**os.environ, "ENGAGEMENT_DIR": eng_dir, _IDENTITY_DIGEST_ENV: identity_digest}
     client_name = payload.get("client_name")
@@ -439,7 +469,7 @@ def _run_logging_hook(eng_dir: str, payload: dict[str, Any], identity_digest: st
         env["VIGIL_CLIENT_NAME"] = client_name
     subprocess.run(
         ["bash", str(_LOGGING_HOOK)],
-        input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        input=json.dumps(payload).encode("ascii"),
         env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -452,30 +482,21 @@ def _replay_row(
     client: AssessmentClient, eng_dir: str, row: dict[str, Any], digest: str
 ) -> tuple[str, str]:
     """Record one spooled row: (recorded | already_recorded | kept, why it was kept)."""
+    payload = row["payload"]
+    if not isinstance(payload.get("tool_name"), str):
+        return "kept", "payload is not a logging-hook input"
     if _is_recorded(client, digest):
         return "already_recorded", ""
-    payload = row["payload"]
-    if isinstance(payload.get("tool_name"), str):
-        # The hook keeps a claim per native call and skips a claimed call. The
-        # backend just proved this call unrecorded, so a claim left behind by a
-        # write that timed out is stale.
-        claim = Path(eng_dir) / f".hook_tool_use_{digest}"
-        if claim.is_file() and not claim.is_symlink():
-            claim.unlink()
-        _run_logging_hook(eng_dir, payload, digest)
-        if _is_recorded(client, digest):
-            return "recorded", ""
-        return "kept", "not recorded by the re-run logging hook"
-    if not payload.keys() <= _ENTRY_FIELDS:
-        return "kept", "payload is neither an activity entry nor a logging-hook input"
-    metadata = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
-    body = {**payload, "metadata": {**metadata, "identity_digest": digest}}
-    require_write_result(
-        client.post_engagement("activity-entries", body),
-        operation="replay activity entry",
-        positive_ids=("id",),
-    )
-    return "recorded", ""
+    # The hook keeps a claim per native call and skips a claimed call. The
+    # backend just proved this call unrecorded, so a claim left behind by a
+    # write that timed out is stale.
+    claim = Path(eng_dir) / f".hook_tool_use_{digest}"
+    if claim.is_file() and not claim.is_symlink():
+        claim.unlink()
+    _run_logging_hook(eng_dir, payload, digest)
+    if _is_recorded(client, digest):
+        return "recorded", ""
+    return "kept", "not recorded by the re-run logging hook"
 
 
 def _append_lines(path: Path, lines: list[str]) -> None:
@@ -500,25 +521,52 @@ def _append_lines(path: Path, lines: list[str]) -> None:
         handle.write("".join(f"{line}\n" for line in fresh))
 
 
-def _replay(engagement_dir_flag: str | None) -> None:
-    """Replay the engagement's spool; keep what is still unrecorded and exit 1 if any is."""
+def _replay_command(eng_dir: str) -> str:
+    return f"vigil assess --engagement-dir {shlex.quote(eng_dir)} log --replay"
+
+
+def _spool_to_replay(eng_dir: str, named: str) -> Path:
+    """The spool to read: the engagement's own, or the named one, which must be a spool inside it."""
+    spool = Path(eng_dir) / SPOOL_NAME
+    if not named:
+        return spool
+    path = Path(named)
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    if path.name != SPOOL_NAME:
+        fail("vigil assess log --replay", f"{named} is not an activity spool: a spool file is named {SPOOL_NAME}")
+    try:
+        path.parent.resolve(strict=True).relative_to(Path(eng_dir).resolve())
+    except (OSError, ValueError):
+        fail(
+            "vigil assess log --replay",
+            f"{named} is not inside the engagement {eng_dir}; replay a {SPOOL_NAME} of the engagement "
+            "--engagement-dir selects",
+        )
+    return path.parent.resolve() / SPOOL_NAME
+
+
+def _replay(engagement_dir_flag: str | None, named_spool: str = "") -> None:
+    """Replay a spool; keep what is still unrecorded in the engagement's spool and exit 1 if any is."""
     cfg = load_config(engagement_dir_flag)
     eng_dir = str(cfg.engagement_dir)
-    spool = Path(eng_dir) / SPOOL_NAME
+    label = "vigil assess log --replay"
+    home = Path(eng_dir) / SPOOL_NAME
+    source = _spool_to_replay(eng_dir, named_spool)
     counts = {"rows": 0, "recorded": 0, "already_recorded": 0, "kept": 0, "unreadable": 0}
-    if spool.is_symlink():
-        fail("vigil assess log --replay", f"refusing to read the symlinked spool {spool}")
+    if source.is_symlink():
+        fail(label, f"refusing to read the symlinked spool {source}")
     # Take the spool away from the writers first: a hook that fails during the
     # replay starts a fresh spool, and a work file a crashed replay left behind is
     # picked up again.
-    work_files = sorted(spool.parent.glob(f"{SPOOL_NAME}.replay-*"))
-    if spool.is_file():
-        claimed = spool.with_name(f"{SPOOL_NAME}.replay-{os.getpid()}")
-        os.replace(spool, claimed)
+    work_files = sorted(source.parent.glob(f"{SPOOL_NAME}.replay-*"))
+    if source.is_file():
+        claimed = source.with_name(f"{SPOOL_NAME}.replay-{os.getpid()}")
+        os.replace(source, claimed)
         work_files.append(claimed)
     if not work_files:
-        print(json.dumps({"spool": str(spool), **counts}))
-        print(f"vigil assess log --replay: no spool at {spool}; nothing to replay", file=sys.stderr)
+        print(json.dumps({"spool": str(source), **counts}))
+        print(f"{label}: no spool at {source}; nothing to replay", file=sys.stderr)
         return
 
     kept: list[str] = []
@@ -560,12 +608,11 @@ def _replay(engagement_dir_flag: str | None) -> None:
                     counts["rows"] += 1
                     counts["kept"] += 1
                     kept.append(line)
-            _append_lines(spool, kept)
+            _append_lines(home, kept)
             kept = []
             work.unlink()
 
-    print(json.dumps({"spool": str(spool), **counts}))
-    label = "vigil assess log --replay"
+    print(json.dumps({"spool": str(source), **counts}))
     print(
         f"{label}: {counts['rows']} spooled row(s): {counts['recorded']} recorded, "
         f"{counts['already_recorded']} already recorded, {counts['kept']} still unrecorded",
@@ -579,7 +626,7 @@ def _replay(engagement_dir_flag: str | None) -> None:
         detail = f" ({'; '.join(reasons)})" if reasons else ""
         fail(
             label,
-            f"{counts['kept']} row(s) are still unrecorded and stay in {spool}{detail}. "
-            "Check the backend with `vigil orchestrator status`, then re-run `vigil assess log --replay`; "
+            f"{counts['kept']} row(s) are still unrecorded and stay in {home}{detail}. "
+            f"Check the backend with `vigil orchestrator status`, then re-run `{_replay_command(eng_dir)}`; "
             "it is idempotent, so a row recorded meanwhile is not recorded twice.",
         )

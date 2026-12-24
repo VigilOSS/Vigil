@@ -478,12 +478,18 @@ def _kill_brute_processes(route: str, *, run_uuid: str = "") -> str | None:
             return None
         from assess.lib.client import default_runtime_container
         from assess.lib.kali_runtime_exec import (
+            _cat_container_pid_file,
             _container_pid_file,
-            _read_container_pid,
             _signal_tree_in_container,
+            docker_timeout,
+            docker_timeout_message,
         )
         container = default_runtime_container()
-        pid = _read_container_pid(container, run_uuid) if run_uuid else None
+        pid_file = _container_pid_file(run_uuid) if run_uuid else ""
+        pid, reason = _cat_container_pid_file(container, pid_file) if run_uuid else (None, "")
+        if reason == "pid-probe-failed:TimeoutExpired":
+            return docker_timeout_message(subprocess.TimeoutExpired(
+                ["docker", "exec", container, "cat", pid_file], docker_timeout() or 0))
         if pid is None:
             return (
                 f"the brute's PID file ({_container_pid_file(run_uuid or '<run_uuid>')}) "

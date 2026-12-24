@@ -16,12 +16,16 @@
 #   agent_id         — native agent identity, scoped by client and session when present
 #   client_name      — native client namespace (optional)
 #   session_id       — native conversation namespace (optional)
-#   tool_use_id      — native call identity (optional)
+#   tool_use_id      — native call identity (optional; a non-empty string)
 #   occurred_at      — when the call finished, as an ISO-8601 instant (optional;
 #                      a queued native logger sends it; without it, or when
 #                      `vigil assess log` finds it unusable, the backend dates
 #                      the row when it records it)
 #   hook_event_name  — PostToolUse
+#
+# Environment: VIGIL_ACTIVITY_IDENTITY_DIGEST is set only by `vigil assess log
+# --replay`, which re-runs this hook on a spooled payload; it is the digest the
+# row was spooled under (see Identity below).
 
 # No set -e: jq/grep returning empty is expected, not an error.
 
@@ -73,7 +77,7 @@ hook_field_filter() {
     tool_name) HOOK_FILTER='.tool_name // empty' ;;
     agent) HOOK_FILTER='.agent_type // .agent_name // "operator"' ;;
     cwd) HOOK_FILTER='.cwd // empty' ;;
-    tool_use_id) HOOK_FILTER='.tool_use_id // empty' ;;
+    tool_use_id) HOOK_FILTER='.tool_use_id | strings' ;;
     # Any string, up to a bound that only keeps the logger's argv small;
     # `vigil assess log` judges the value.
     occurred_at) HOOK_FILTER='.occurred_at | strings | select(length <= 4096)' ;;
@@ -225,11 +229,15 @@ STATUS=$(jq -r '.status // "unknown"' "$ENG_DIR/scope.json" 2>/dev/null || echo 
 [ "$STATUS" != "in_progress" ] && exit 0
 
 # --- Identity ---
-# IDENTITY_DIGEST names this logged event. A native call is named by the compact
-# JSON of [client, session, call id]; a payload without a call id by its own bytes.
-# The digest names the call's claim marker below, travels in the row's metadata,
-# and keys its unrecorded-activity spool row, so replaying a spooled row whose
-# first write did land is recognisable as the same event.
+# IDENTITY_DIGEST names this logged event: the SHA-256 of jq's compact JSON of
+# [client_name // $VIGIL_CLIENT_NAME // "legacy", session_id // "legacy", tool_use_id]
+# for a native call (tool_use_id a non-empty string), else of the payload bytes this
+# hook read. It names the call's claim marker below, reaches `vigil assess log` as
+# --identity-digest (the backend keeps one row per digest), and keys the call's
+# unrecorded-activity spool row. Every spool writer (the OpenCode and ZCode
+# adapters too) names a row by this rule, so a replayed row whose first write did
+# land is the same event. Under replay the payload is re-serialized, so the digest
+# it was spooled under arrives as VIGIL_ACTIVITY_IDENTITY_DIGEST and names the call.
 sha256_hex() {
   local digest=""
   if command -v sha256sum >/dev/null 2>&1; then
@@ -252,10 +260,18 @@ DEDUP_FILE="$ENG_DIR/.last_hook_log"
 hook_value TOOL_USE_ID tool_use_id
 NATIVE_CLAIM=""
 IDENTITY_DIGEST=""
+REPLAYED_DIGEST=""
+if [[ "${VIGIL_ACTIVITY_IDENTITY_DIGEST:-}" =~ ^[0-9a-f]{64}$ ]]; then
+  REPLAYED_DIGEST=$VIGIL_ACTIVITY_IDENTITY_DIGEST
+fi
 
 if [ -n "$TOOL_USE_ID" ]; then
-  hook_value IDENTITY identity
-  IDENTITY_DIGEST=$(printf '%s' "$IDENTITY" | sha256_hex)
+  if [ -n "$REPLAYED_DIGEST" ]; then
+    IDENTITY_DIGEST=$REPLAYED_DIGEST
+  else
+    hook_value IDENTITY identity
+    IDENTITY_DIGEST=$(printf '%s' "$IDENTITY" | sha256_hex)
+  fi
   # Without a valid digest, do not pretend duplicate suppression succeeded.
   # Logging remains best-effort and does not fall back to command-text identity.
   if [ -n "$IDENTITY_DIGEST" ]; then
@@ -268,6 +284,8 @@ if [ -n "$TOOL_USE_ID" ]; then
     fi
     (umask 077; set -o noclobber; : > "$NATIVE_CLAIM") 2>/dev/null || exit 0
   fi
+elif [ -n "$REPLAYED_DIGEST" ]; then
+  IDENTITY_DIGEST=$REPLAYED_DIGEST
 else
   IDENTITY_DIGEST=$(printf '%s' "$INPUT" | sha256_hex)
 fi
@@ -290,16 +308,14 @@ else
   NATIVE_AGENT_METADATA=$(printf '%s' "$INPUT" | jq -cs --arg client "${VIGIL_CLIENT_NAME:-legacy}" \
     "if length == 1 then .[0] | ($HOOK_FILTER) else empty end" 2>/dev/null) || NATIVE_AGENT_METADATA=""
 fi
-# The row's metadata: the identity digest (64 hex digits, so it needs no
-# escaping) and, from a complete payload, the namespaced native agent.
-METADATA="$NATIVE_AGENT_METADATA"
-if [ -n "$IDENTITY_DIGEST" ]; then
-  METADATA="{\"identity_digest\":\"$IDENTITY_DIGEST\"}"
-  [ -n "$NATIVE_AGENT_METADATA" ] && METADATA="{\"identity_digest\":\"$IDENTITY_DIGEST\",${NATIVE_AGENT_METADATA#\{}"
-fi
+# The row's metadata, from a complete payload: the namespaced native agent.
+# `vigil assess log` adds the identity digest to it.
 METADATA_ARGS=()
-if [ -n "$METADATA" ]; then
-  METADATA_ARGS=("--metadata-inline=$METADATA")
+if [ -n "$NATIVE_AGENT_METADATA" ]; then
+  METADATA_ARGS=("--metadata-inline=$NATIVE_AGENT_METADATA")
+fi
+if [ -n "$IDENTITY_DIGEST" ]; then
+  METADATA_ARGS+=("--identity-digest=$IDENTITY_DIGEST")
 fi
 
 # post_activity_entry <actor_kind> <title> <action> <result>
@@ -358,10 +374,10 @@ post_activity_entry() {
 }
 
 # spool_unrecorded_row appends one {recorded_at, error, identity_digest, payload}
-# line to $ENG_DIR/.vigil-activity-unrecorded.jsonl: the hook payload exactly as
-# this hook read it, so `vigil assess log --replay` can write it later. A
-# symlinked or non-regular spool path is left alone. Readers report counts and
-# paths only: the payload is target-derived text.
+# line to $ENG_DIR/.vigil-activity-unrecorded.jsonl: the hook payload this hook
+# read, under its IDENTITY_DIGEST, so `vigil assess --engagement-dir <dir> log
+# --replay` can write it later. A symlinked or non-regular spool path is left
+# alone. Readers report counts and paths only: the payload is target-derived text.
 spool_unrecorded_row() {
   local spool="$ENG_DIR/.vigil-activity-unrecorded.jsonl" row
   if [ -L "$spool" ] || { [ -e "$spool" ] && [ ! -f "$spool" ]; }; then
@@ -399,6 +415,12 @@ post_activity_entry_or_release() {
   return 0
 }
 
+# byte_length VAR TEXT sets VAR to TEXT's length in bytes.
+byte_length() {
+  local LC_ALL=C
+  printf -v "$1" '%s' "${#2}"
+}
+
 # A line with more than one command: a separator, a pipe, a background or
 # conditional operator, a command or process substitution, or a newline.
 command_is_compound() {
@@ -428,8 +450,9 @@ case "$TOOL_NAME" in
     SHORT_CMD=$(printf '%s' "$COMMAND" | head -c 200)
 
     # A different native ID is a different call, even with identical command
-    # text. Only callers without identity use the historical short window.
-    if [ -z "$TOOL_USE_ID" ]; then
+    # text. Only callers without identity use the short window; a replayed row
+    # is named by its spooled digest, which the backend deduplicates on.
+    if [ -z "$TOOL_USE_ID" ] && [ -z "$REPLAYED_DIGEST" ]; then
       CMD_KEY=$SHORT_CMD
       if [ -f "$DEDUP_FILE" ]; then
         LAST_KEY=$(head -1 "$DEDUP_FILE" 2>/dev/null || true)
@@ -447,10 +470,14 @@ case "$TOOL_NAME" in
     hook_value EXIT_CODE exit_code
 
     # The whole command: the activity row is the only record of a host command.
-    # `vigil assess log` bounds the field and marks its own cut; the 64 KiB bound
-    # here only keeps one argv word under the kernel's per-argument limit, and is
-    # far above the logger's field bound, so it never decides what the row shows.
+    # `vigil assess log` keeps the head in the action column, marks its cut and
+    # keeps the full text in body_markdown. The 64 KiB bound here only keeps one
+    # argv word under the kernel's per-argument limit; a longer command says so.
+    byte_length COMMAND_BYTES "$COMMAND"
     ACTION="bash: $(printf '%s' "$COMMAND" | head -c 65536)"
+    if [ "$COMMAND_BYTES" -gt 65536 ]; then
+      ACTION="$ACTION [cut: the command is $COMMAND_BYTES bytes; this row keeps the first 65536]"
+    fi
     RESULT=""
     if [ -n "$EXIT_CODE" ] && [ "$EXIT_CODE" != "0" ]; then
       RESULT="exit=${EXIT_CODE}"

@@ -794,14 +794,31 @@ def _record_handoff(args) -> None:
 
 _BLOCKED_TOOL_RUN_LIMIT = 100
 
+#: Tools `vigil assess fuzz` only runs through its shipped runtime driver, whose
+#: command runs record ``tool_bin`` python3 under technique FUZZ, so a claim
+#: about one of them is checked against those runs.
+_FUZZ_DRIVER_TOOLS = frozenset({
+    "afl-fuzz", "afl++", "aflpp", "afl-clang-fast", "afl-clang-lto", "afl-cmin", "afl-tmin",
+    "libfuzzer", "fuzz", "vigil assess fuzz", "runtime_driver", "runtime_driver.py",
+})
+
+
+def _blocked_tool_run_query(tool: str) -> tuple[dict[str, str], str]:
+    """The command-run filters that find runs of *tool*, and their CLI flags."""
+    name = tool.rsplit("/", 1)[-1].lower()
+    if name in _FUZZ_DRIVER_TOOLS or tool.lower() in _FUZZ_DRIVER_TOOLS:
+        return {"tool_bin": "python3", "technique": "FUZZ"}, "--tool-bin python3 --technique FUZZ"
+    return {"tool_bin": tool}, f"--tool-bin {contain_separators(tool)}"
+
 
 def _blocked_tool_run_notes(client: AssessmentClient, agent_id: str, row: dict, payload: dict) -> list[str]:
     """Name this dispatch's audited runs of a tool its handoff calls blocked.
 
     "Blocked" means a tool never executed. For a `blocked` handoff, and for any
     `blocker`-severity runtime issue, each ``tool_or_target`` is looked up as a
-    command-run ``tool_bin`` attributed to this dispatch; runs that exist mean
-    the tool ran and was slow, dry or failing. ADVISORY: the handoff is already
+    command-run ``tool_bin`` attributed to this dispatch (a fuzz engine as the
+    fuzz driver's runs); runs that exist mean the tool ran and was slow, dry or
+    failing. ADVISORY: the handoff is already
     written and nothing is refused; a failed lookup says so and moves on.
     """
     status = str(row.get("handoff_status") or payload.get("handoff_status") or "")
@@ -817,9 +834,10 @@ def _blocked_tool_run_notes(client: AssessmentClient, agent_id: str, row: dict, 
     notes: list[str] = []
     for tool in tools:
         shown = contain_separators(tool)
+        filters, flags = _blocked_tool_run_query(tool)
         try:
             runs = client.get("command-runs?" + urlencode(
-                {"agent_name": agent_id, "tool_bin": tool, "limit": _BLOCKED_TOOL_RUN_LIMIT}))
+                {"agent_name": agent_id, **filters, "limit": _BLOCKED_TOOL_RUN_LIMIT}))
             if not isinstance(runs, list):
                 raise ValueError("the command-run listing is not a list")
         except Exception as exc:  # noqa: BLE001 - advisory only; the handoff is already written
@@ -831,9 +849,10 @@ def _blocked_tool_run_notes(client: AssessmentClient, agent_id: str, row: dict, 
         ids = ", ".join(str(run.get("id")) for run in runs[:10] if isinstance(run, dict))
         count = f"{len(runs)}+" if len(runs) >= _BLOCKED_TOOL_RUN_LIMIT else str(len(runs))
         notes.append(
-            f"NOTE agent handoff: {count} command run(s) attributed to this dispatch ran tool_bin "
-            f"{shown} (ids {ids}{', ...' if len(runs) > 10 else ''}; `vigil assess command-run list "
-            f"--agent-id {agent_id} --tool-bin {shown}`): a tool that executed is slow, dry or "
+            f"NOTE agent handoff: {count} command run(s) attributed to this dispatch ran "
+            + ("the fuzz runtime driver for " if "technique" in filters else "tool_bin ")
+            + f"{shown} (ids {ids}{', ...' if len(runs) > 10 else ''}; `vigil assess command-run list "
+            f"--agent-id {agent_id} {flags}`): a tool that executed is slow, dry or "
             "failing, not blocked. The handoff is recorded as written."
         )
     return notes

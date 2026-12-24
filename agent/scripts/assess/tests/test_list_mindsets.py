@@ -228,3 +228,39 @@ def test_list_mindsets_appears_in_the_command_catalog():
     # The discovery family is a set, not a collection of one-offs: if the others
     # are catalogued, this one must be too.
     assert {"list-skills", "list-references", "list-commands"} <= names
+
+
+# --------------------------------------------------------------------------
+# The capped DESCRIPTION column says what it cut (shared catalog_table footer).
+# --------------------------------------------------------------------------
+_LONG_TAIL = "past the column cap, where only a full read can show it"
+
+
+def test_capped_table_counts_cut_descriptions_and_grep_prints_them_whole(capsys, tmp_path):
+    (tmp_path / "long.md").write_text(
+        "# Long Lens\n\n"
+        "A lens for Acme checkout flows whose opening sentence runs on "
+        + _LONG_TAIL
+        + ".\n\n## 1. Section\nbody\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "short.md").write_text(
+        "# Short Lens\n\nA short lens for the Acme login form, which stays under the cap.\n",
+        encoding="utf-8",
+    )
+
+    table = _run(capsys, ["list-mindsets", "--mindsets-dir", str(tmp_path)])
+    assert _LONG_TAIL not in table
+    footer = table.strip().splitlines()[-1]
+    assert "1 of 2 descriptions" in footer
+    assert "--json" in footer and "--grep" in footer
+
+    filtered = _run(capsys, ["list-mindsets", "--mindsets-dir", str(tmp_path), "--grep", "only a full read"])
+    assert _LONG_TAIL in filtered
+    assert "short" not in filtered.split("PATH", 1)[1]
+
+
+def test_uncut_mindset_table_prints_no_footer(capsys, tmp_path):
+    (tmp_path / "short.md").write_text("# Short Lens\n\nA short Acme lens.\n", encoding="utf-8")
+
+    assert "--grep" not in _run(capsys, ["list-mindsets", "--mindsets-dir", str(tmp_path)])

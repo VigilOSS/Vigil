@@ -98,7 +98,7 @@ export type SubmissionAttachmentRow = {
   internal?: boolean;
 };
 
-export type SubmissionBlockerItem = { message: string; fix: string; command: string };
+export type SubmissionBlockerItem = { code?: string; message: string; fix: string; command: string };
 
 export type SubmissionReadiness = {
   submission_qc: SubmissionQC;

@@ -624,7 +624,7 @@ def _validate_inputs(
             _enum_reject_message("--phase", phase, ALLOWED_PHASES, hint=PHASE_INPUT_HINT)
         )
     if timeout is None or timeout <= 0:
-        raise AssessError("--timeout (seconds) is required and must be > 0")
+        raise AssessError("--timeout (seconds) must be a positive number")
     if not agent_name:
         # `_resolve_agent_name` always returns a non-empty string thanks to the
         # default-to-"operator" fallback, so reaching this branch means an

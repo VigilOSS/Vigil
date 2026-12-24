@@ -2157,3 +2157,43 @@ def test_single_path_evidence_ref_still_mints_its_artifact_row(
 
     rows = client.get(f"{BASE}/artifacts/search", params={"q": "VA047"}).json()
     assert any(row["relative_path"] == "notes/VA-047-note.md" for row in rows)
+
+
+def test_resume_brief_capped_intel_lists_carry_their_true_totals(client, isolate_settings) -> None:
+    """Each bounded intel list carries `<name>_count`: the total before the cap,
+    so a brief that shows ten rows says whether there were ten or forty."""
+    _write_engagement(isolate_settings["engagements_dir"])
+    assert client.get(f"/engagements/{ENGAGEMENT_KEY}").status_code == 200
+    intel_base = f"/engagements/{ENGAGEMENT_KEY}/intel"
+
+    for index in range(12):
+        assert client.post(
+            f"{intel_base}/cves",
+            json={
+                "cve_id": f"CVE-2026-{1000 + index}",
+                "affected_component": "Acme gateway",
+                "cvss_score": 8.0,
+                "validation_status": "unverified",
+                "source_name": "osint-analyst",
+            },
+        ).status_code == 201
+        assert client.post(
+            f"{intel_base}/notes",
+            json={"title": f"Lead: Acme hypothesis {index}", "lead_status": "open"},
+        ).status_code == 201
+        assert client.post(
+            f"{intel_base}/notes",
+            json={"title": f"Coverage map {index}", "tags": ["coverage"]},
+        ).status_code == 201
+
+    intel = client.get(f"{BASE}/resume-brief").json()["intel"]
+    assert (len(intel["open_high_cves"]), intel["open_high_cves_count"]) == (10, 12)
+    assert (len(intel["open_leads"]), intel["open_leads_count"]) == (10, 12)
+    assert (len(intel["read_first_notes"]), intel["read_first_notes_count"]) == (8, 12)
+
+    future = client.get(
+        f"{BASE}/resume-brief", params={"since": "2099-01-01T00:00:00Z"}
+    ).json()["intel"]
+    assert future["open_high_cves_count"] == 0
+    assert future["open_leads_count"] == 0
+    assert future["read_first_notes_count"] == 0

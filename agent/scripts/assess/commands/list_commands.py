@@ -24,7 +24,8 @@ Filters:
                 (contracts.COMMAND_GOALS); AND-composes with --phase.
   --kali-only   expand the collapsed `kali` row into its per-tool `kali <verb>`
                 runtime-tool wrappers.
-  --grep <s>    substring filter on command name or summary.
+  --grep <s>    substring filter on command name or summary; matching rows
+                print their summary in full.
   --json        emit the structured rows (the downstream contract) instead of
                 the grouped human table.
 
@@ -37,7 +38,7 @@ from __future__ import annotations
 import argparse
 import json
 
-from assess.lib import contracts
+from assess.lib import catalog_table, contracts
 from assess.lib.phases import CODE_PHASES, PHASE_INPUT_ALIASES, code_audit_tag
 
 
@@ -106,7 +107,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "--grep",
         dest="grep",
         default=None,
-        help="Show only commands whose name or summary contains this substring.",
+        help=(
+            "Show only commands whose name or summary contains this substring; "
+            "matching rows print their summary in full."
+        ),
     )
     p.add_argument(
         "--json",
@@ -137,7 +141,7 @@ def run(args: argparse.Namespace) -> None:
         print("(no commands found)")
         return
 
-    _print_grouped(rows, phase_filter=phase_filter)
+    _print_grouped(rows, phase_filter=phase_filter, full=bool(args.grep))
 
 
 def _row(contract: contracts.CommandContract) -> dict:
@@ -167,7 +171,7 @@ def _collect_rows(*, kali_only: bool = False) -> list[dict]:
     return sorted((_row(contract) for contract in source), key=lambda r: r["name"])
 
 
-def _print_grouped(rows: list[dict], *, phase_filter: str | None) -> None:
+def _print_grouped(rows: list[dict], *, phase_filter: str | None, full: bool = False) -> None:
     by_phase: dict[str, list[dict]] = {}
     agnostic: list[dict] = []
     for row in rows:
@@ -184,6 +188,7 @@ def _print_grouped(rows: list[dict], *, phase_filter: str | None) -> None:
         phases = [p for p in contracts.CATALOG_PHASES if by_phase.get(p)]
 
     printed = False
+    shown: list[dict] = []
     for phase in phases:
         group = sorted(by_phase.get(phase, []), key=lambda r: r["name"])
         if not group:
@@ -191,7 +196,8 @@ def _print_grouped(rows: list[dict], *, phase_filter: str | None) -> None:
         if printed:
             print()
         print(f"## phase: {phase}")
-        _print_table(group)
+        _print_table(group, full=full)
+        shown.extend(group)
         printed = True
 
     # Phase-agnostic utilities only in the unfiltered view.
@@ -199,17 +205,27 @@ def _print_grouped(rows: list[dict], *, phase_filter: str | None) -> None:
         if printed:
             print()
         print("## phase-agnostic (utilities usable in any phase)")
-        _print_table(sorted(agnostic, key=lambda r: r["name"]))
+        _print_table(sorted(agnostic, key=lambda r: r["name"]), full=full)
+        shown.extend(agnostic)
+
+    # A row listed under several phases is one command: count each once. Every
+    # table caps at the same width, so one width decides what any table cut.
+    unique = {row["name"]: row["summary"] for row in shown}
+    summaries = list(unique.values())
+    if summaries:
+        width = catalog_table.column_width(summaries, "SUMMARY", full=full)
+        footer = catalog_table.cut_footer(summaries, width, noun="summaries")
+        if footer:
+            print()
+            print(footer)
 
 
-def _print_table(rows: list[dict]) -> None:
+def _print_table(rows: list[dict], *, full: bool = False) -> None:
     name_w = max(len("COMMAND"), max(len(r["name"]) for r in rows))
-    summ_w = min(70, max(len("SUMMARY"), max(len(r["summary"]) for r in rows)))
+    summ_w = catalog_table.column_width([r["summary"] for r in rows], "SUMMARY", full=full)
     header = f"{'COMMAND':<{name_w}}  {'SUMMARY':<{summ_w}}  CONTRACT"
     print(header)
     print("-" * len(header))
     for row in rows:
-        summary = row["summary"]
-        if len(summary) > summ_w:
-            summary = summary[: summ_w - 1] + "…"
+        summary = catalog_table.fit(row["summary"], summ_w)
         print(f"{row['name']:<{name_w}}  {summary:<{summ_w}}  {row['contract']}")

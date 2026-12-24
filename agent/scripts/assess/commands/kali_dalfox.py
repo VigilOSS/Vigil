@@ -24,6 +24,7 @@ from assess.lib.kali import (
     kali_args_to_kwargs,
     kali_exec,
 )
+from assess.lib.kali_cli import DEFAULT_KALI_TIMEOUT_S
 
 
 def register(subparsers) -> None:
@@ -49,8 +50,9 @@ def register(subparsers) -> None:
     p.add_argument("--delay", dest="delay", default="", help="Delay in milliseconds between requests (politeness).")
     p.add_argument("--dalfox-timeout", dest="dalfox_timeout", default="",
                    help="dalfox's PER-REQUEST timeout in seconds, passed through as dalfox's own "
-                        "--timeout inside the container. The required --timeout is the run's "
-                        "wall-clock audit budget; setting one does not bound the other.")
+                        "--timeout inside the container. The --timeout (default %d s) is the run's "
+                        "wall-clock audit budget; setting one does not bound the other."
+                        % DEFAULT_KALI_TIMEOUT_S)
     p.add_argument("--waf-evasion", dest="waf_evasion", action="store_true", help="Enable dalfox WAF-evasion mode.")
     p.add_argument("--skip-bav", dest="skip_bav", action="store_true",
                    help="Skip the basic-another-vuln scan so the run stays focused on XSS.")

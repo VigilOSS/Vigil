@@ -80,6 +80,10 @@ _HOT_PATH_INDEXES: dict[str, tuple[str, list[str | None]]] = {
         "activity_entries",
         ["engagement_id", None, "id"],
     ),
+    "idx_activity_entries_identity_digest": (
+        "activity_entries",
+        ["engagement_id", None, None, "id"],
+    ),
     "idx_events_engagement_julianday": (
         "events",
         ["engagement_id", None, "id"],
@@ -421,6 +425,31 @@ def test_activity_page_is_read_in_index_order(client, isolate_settings) -> None:
     for plan in plans:
         assert any("idx_activity_entries_engagement_julianday" in line for line in plan), plan
         assert not any("TEMP B-TREE FOR ORDER BY" in line for line in plan), plan
+
+
+def test_activity_identity_digest_reads_seek_the_digest_index(client, isolate_settings) -> None:
+    """Each hook write probes for its call's digest, and a replay looks each spooled call up by it."""
+    _write_engagement(isolate_settings["engagements_dir"])
+    assert client.get(f"/engagements/{ENGAGEMENT_KEY}").status_code == 200
+    engagement = db_module.get_engagement_by_key(ENGAGEMENT_KEY)
+    assert engagement is not None
+    digest = "a" * 64
+
+    with _captured_statements() as (connection, statements):
+        activity_service.record_activity_entry_outcome(
+            engagement.id, actor_kind="hook", title="Bash", metadata={"identity_digest": digest}
+        )
+        activity_service.list_activity_entries(engagement.id, identity_digest=digest, limit=1)
+
+    plans = _plans_for(
+        connection,
+        statements,
+        lambda sql: "'$.identity_digest'" in sql and not sql.lstrip().upper().startswith("INSERT"),
+    )
+
+    assert len(plans) >= 2
+    for plan in plans:
+        assert any("idx_activity_entries_identity_digest" in line for line in plan), plan
 
 
 def test_oob_probe_verdict_read_seeks_operator_verdict_entries(client, isolate_settings) -> None:

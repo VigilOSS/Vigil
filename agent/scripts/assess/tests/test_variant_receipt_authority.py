@@ -87,6 +87,10 @@ def _install(monkeypatch, *, dispatches: dict[str, dict]):
             agent_id = endpoint.removeprefix("dispatches/")
             if endpoint.startswith("dispatches/") and agent_id in dispatches:
                 return dispatches[agent_id]
+            if endpoint == "code/repos/7":
+                # The repository's current snapshot, which the receipt's identity matches.
+                return {"id": 7, "repo_key": "acme-api", "repo_role": "analysis",
+                        "active_generation": 3, "source_manifest_digest": "a" * 64}
             raise AssessError(f"HTTP 404 for {endpoint}")
 
         def post(self, endpoint, body):

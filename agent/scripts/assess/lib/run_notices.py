@@ -1,15 +1,19 @@
 """Once-per-run stderr notices for advisories that would otherwise repeat.
 
-A run is one top-level invocation that executes many tools (a recon job and
-every stage in it). :func:`notice_scope` opens the run; :func:`emit_once`
-prints a notice the first time its key is seen in that run and returns False
-afterwards. What has been printed lives in one environment variable, so a child
-process the run spawns inherits it and does not print the same notice again.
+A run is one top-level ``vigil assess`` invocation: ``cli.main`` opens it with
+:func:`notice_scope` around the verb, so a fan-out verb's tools and a recon
+job's stage subprocesses share it. :func:`emit_once` prints a notice the first
+time its key is seen in that run and returns False afterwards. What has been
+printed lives in one environment variable, so a child process the run spawns
+inherits it and does not print the same notice again.
 
-Outside a scope every :func:`emit_once` prints, so a single command, a direct
-library call and the test suite keep the plain behaviour. A caller whose
-notice is suppressed must have said so the first time: the text passed in is
-expected to name what is not repeated and where the per-run detail lives.
+The key is the reading, not just the notice kind: a caller folds whatever would
+make the line news (a count, a timestamp, an error) into the key, so an
+unchanged reading prints once and a changed one prints again. The suppressed
+repeat would say nothing new, so the printed text does not announce it.
+
+Outside a scope (a direct library call, the test suite) every
+:func:`emit_once` prints.
 """
 from __future__ import annotations
 

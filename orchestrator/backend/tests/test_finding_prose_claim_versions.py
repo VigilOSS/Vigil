@@ -78,3 +78,27 @@ def test_wording_and_annotation_edits_move_no_claim(client, isolate_settings):
         assert client.patch(f"{BASE}/findings/VA-994", json=patch).status_code == 200
 
     assert prose_predates_claim_change(_finding(client, "VA-994")) is None
+
+
+def test_report_readiness_advises_on_prose_that_predates_a_claim_change(
+    client, isolate_settings
+):
+    _seed(client, isolate_settings)
+    _record(client, "VA-995")
+    assert client.patch(f"{BASE}/findings/VA-995", json={"severity": "low"}).status_code == 200
+
+    readiness = client.get(f"{BASE}/report-readiness").json()
+
+    [advisory] = [item for item in readiness["advisories"]
+                  if item["kind"] == "prose_predates_claim_change"]
+    assert advisory["slugs"] == ["VA-995"]
+    assert advisory["findings"] == [{"slug": "VA-995", "changed_axes": ["severity"]}]
+    assert "VA-995" in advisory["detail"] and "severity" in advisory["detail"]
+    assert not [item for item in readiness["blockers"]
+                if item["kind"] == "prose_predates_claim_change"]
+
+    assert client.patch(f"{BASE}/findings/VA-995", json={
+        "summary": "Object authorization is missing on one low-value Acme route."}).status_code == 200
+    readiness = client.get(f"{BASE}/report-readiness").json()
+    assert not [item for item in readiness["advisories"]
+                if item["kind"] == "prose_predates_claim_change"]
