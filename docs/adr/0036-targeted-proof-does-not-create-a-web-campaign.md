@@ -1,6 +1,7 @@
 # ADR 0036 — Targeted proof does not create a web campaign
 
-- Status: Accepted — implemented; approval binding amended by [ADR 0038](0038-live-proof-approval-and-verification-history.md)
+- Status: Accepted — implemented
+- Relates to: [ADR 0038](0038-live-proof-approval-and-verification-history.md)
 - Date: 2026-10-18
 
 ## Context
@@ -20,8 +21,11 @@ nor advances a campaign track.
 The code route uses audited Kali execution of supported local paths and requires
 no live hosts. The web route requires already admitted roots, respects exclusions,
 and checks the applicable live exploit approval. Preparing work cannot infer new
-authorization from a URL or finding. Exact-work approval binds the prepared
-context; changed source, claim, scope or approval posture prevents further claims.
+authorization from a URL or finding. The work binding records the finding's claim,
+its source binding, the parking transition the work proves, the route, the objective
+and the admission of the selected targets; a change to any of them makes the item
+stale and prevents further claims. Live approval authority is evaluated separately on
+every claim and progress write (ADR 0038).
 
 The current operator claims ownership atomically before launching a fresh
 specialist. The specialist loads exactly one route's method. The operator does

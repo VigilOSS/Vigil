@@ -420,3 +420,81 @@ def test_every_handoff_schema_example_is_accepted_by_the_live_model():
         payload = json.loads(block)
         HandoffCreate.model_validate(payload)
         assert set(payload) <= set(dispatch_agent._HANDOFF_PAYLOAD_FIELDS)
+        assert dispatch_agent._runtime_issue_problems(payload.get("runtime_issues")) == []
+
+
+def test_the_contract_example_runtime_issues_pass_the_write_check():
+    from assess.lib.contracts import get_contract
+
+    contract = get_contract("agent handoff")
+    entries = _contract_runtime_issue_examples(list(contract.examples))
+    assert entries
+    for entry in entries:
+        assert dispatch_agent._runtime_issue_problems([entry]) == []
+
+
+def _contract_runtime_issue_examples(node: object) -> list[dict]:
+    found: list[dict] = []
+    if isinstance(node, dict):
+        value = node.get("runtime_issues")
+        if isinstance(value, list):
+            found.extend(entry for entry in value if isinstance(entry, dict))
+        for child in node.values():
+            found.extend(_contract_runtime_issue_examples(child))
+    elif isinstance(node, (list, tuple)):
+        for child in node:
+            found.extend(_contract_runtime_issue_examples(child))
+    return found
+
+
+@pytest.mark.parametrize(("entry", "named"), [
+    ({"issue": "acme portal throttled", "severity": "warning"}, "kind"),
+    ({"kind": "", "detail": "acme portal throttled"}, "kind"),
+    ({"kind": "rate_limited", "detail": "acme portal throttled", "notes": "x"}, "notes"),
+    ("acme portal throttled", "object"),
+    ({"kind": "rate_limited", "detail": ["not", "text"]}, "detail"),
+])
+def test_a_runtime_issue_entry_the_render_cannot_show_is_refused_before_any_request(
+    tmp_path, calls, capsys, entry, named
+):
+    """An entry without `kind` rendered as a literal `<kind>` and lost the rest."""
+    args = _args(tmp_path, {
+        "agent_id": "recon-1",
+        "agent_role": "recon-specialist",
+        "summary": "Acme pass complete.",
+        "runtime_issues": [entry],
+    })
+
+    with pytest.raises(SystemExit) as exc:
+        dispatch_agent._record_handoff(args)
+
+    assert exc.value.code != 0
+    err = capsys.readouterr().err
+    assert "runtime_issues[0]" in err and named in err
+    assert "kind, tool_or_target, detail, severity" in err
+    assert calls == []
+
+
+def test_the_write_prints_each_advisory_the_backend_returns(tmp_path, capsys, monkeypatch, calls):
+    """A post-commit index refusal or contention lands as a response advisory; the
+    write printed only `derived`, so the author never learned a path went unindexed."""
+    advisory = {"kind": "artifact_index_contention",
+                "detail": "the handoff committed; indexing 1 working_artifacts path(s) met "
+                          "database write contention and did not land: scans/acme.txt."}
+
+    class _AdvisoryClient:
+        def close(self) -> None:
+            pass
+
+        def record_handoff(self, payload: dict, *, upsert: bool = False) -> dict:
+            return {"id": 1, "agent_id": payload["agent_id"], "handoff_version": 1,
+                    "derived": [], "advisories": [advisory]}
+
+    monkeypatch.setattr(dispatch_agent, "AssessmentClient", lambda *a, **k: _AdvisoryClient())
+    args = _args(tmp_path, {"agent_id": "recon-1", "agent_role": "recon-specialist",
+                            "summary": "Acme recon done."})
+
+    dispatch_agent._record_handoff(args)
+
+    err = capsys.readouterr().err
+    assert f"agent handoff: advisory [{advisory['kind']}] {advisory['detail']}" in err

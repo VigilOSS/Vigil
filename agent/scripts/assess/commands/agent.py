@@ -24,15 +24,17 @@ from assess.commands.dispatch._shared import (
     IMMUTABLE_FINDING_SCOPE_ROLES,
     LEASE_BEARING_ROLES,
     _load_json_arg,
+    agent_close_command,
     _split_csv,
     lane_coverage_basis,
 )
+from assess.commands.dispatch.agent import require_addressable_agent_id
 from assess.commands.dispatch.handoff_renderer import (
     HANDOFF_SKILLS_KEY,
     _normalise_finding_slugs,
     _render_handoff,
 )
-from assess.lib.client import AssessError
+from assess.lib.client import AssessError, addressable_agent_id_problem
 from assess.lib.code_record_input import fail
 from assess.lib.code_structural_identity import parse_code_file_page
 from assess.lib.config import _read_vigil_config_value, input_path
@@ -328,6 +330,19 @@ def register(subparsers) -> None:
                 action="store_true",
                 help="Suppress the per-dispatch JSON in a batch close; the stderr tally remains.",
             )
+            action_parser.add_argument(
+                "--dispatch-id",
+                dest="dispatch_id",
+                type=int,
+                default=None,
+                metavar="N",
+                help="Close the dispatch with this numeric id (the `id` `agent list` prints) "
+                     "instead of an agent id, the same way: it consumes a ready or blocked "
+                     "handoff, or with --status and --reason records an observed return. The "
+                     "route for a row whose agent_id holds a character no URL path segment can "
+                     "carry (such as /); for such a row an observed return writes no recovery "
+                     "handoff, because handoff writes key on the agent_id.",
+            )
 
     handoff = actions.add_parser(
         "handoff", help="Create or update a handoff from JSON.", allow_abbrev=False
@@ -574,12 +589,24 @@ def _continue(args) -> None:
             print(
                 "agent continue: prior dispatch is still in progress. Inspect `vigil assess kali sweep-orphans` "
                 "and `vigil assess command-run list`; wait for or stop active execution. After an observed native "
-                f"return, close its final handoff with `vigil assess agent close {prior_agent_id}`. "
-                f"If no final handoff exists, use `vigil assess agent close {prior_agent_id} "
-                "--status failed --reason '<observed return and execution state>'`, then retry continuation.",
+                f"return, close its final handoff with `{agent_close_command(prior_agent_id, prior.get('id'))}`. "
+                "If no final handoff exists, use `"
+                + agent_close_command(
+                    prior_agent_id, prior.get("id"),
+                    " --status failed --reason '<observed return and execution state>'",
+                )
+                + "`, then retry continuation.",
                 file=sys.stderr,
             )
             raise SystemExit(2)
+        unaddressable = addressable_agent_id_problem(prior_agent_id)
+        if unaddressable:
+            fail(
+                "agent continue",
+                f"prior agent_id {prior_agent_id!r} {unaddressable}, and its saved prompt packet "
+                "is read by agent_id in the URL path, so it cannot be continued; register the "
+                "remaining work as a fresh dispatch with `vigil assess agent start`",
+            )
         packet = client.get(f"dispatches/{prior_agent_id}/prompt-packet")
         if not isinstance(packet, dict):
             print("agent continue: prior dispatch has no saved prompt packet", file=sys.stderr)
@@ -589,6 +616,7 @@ def _continue(args) -> None:
             role, prior.get("assessment_mode"), getattr(args, "assessment_mode", None)
         )
         new_id = str(getattr(args, "agent_id", "") or "").strip() or f"{role}-{uuid.uuid4().hex[:8]}"
+        require_addressable_agent_id(new_id, verb="agent continue")
         prior_context = dict(packet.get("context") if isinstance(packet.get("context"), dict) else {})
         context = {key: value for key, value in prior_context.items()
                    if key not in {"_registration_sha256", "prior_state", "prior_agent_id", "continuation_source"}}
@@ -601,7 +629,8 @@ def _continue(args) -> None:
             context["assessment_mode"] = assessment_mode
         _establish_authorized_phase(
             context, engagement_dir=_cfg.engagement_dir,
-            payload={"agent_role": role, "assessment_mode": assessment_mode},
+            payload={"agent_role": role, "assessment_mode": assessment_mode,
+                     "finding_slugs": prior.get("finding_slugs")},
             verb="agent continue",
             normalise=False,
         )
@@ -710,7 +739,7 @@ def _done_via_close(args, routed: list[tuple[str, str]]) -> int:
         for agent_id, handoff_status in routed:
             print(
                 f"agent done: {agent_id} has a {handoff_status} handoff; closing it as "
-                f"`vigil assess agent close {agent_id}` would, which records the "
+                f"`{agent_close_command(agent_id)}` would, which records the "
                 "dispatch_closed_from_handoff decision. Pass --status for a raw write.",
                 file=sys.stderr,
             )
@@ -776,7 +805,7 @@ def _check_handoff_before_raw_done(args, *, explicit_status: bool) -> str:
             f"NOTE agent done: {args.agent_id} has a {status_value} handoff and you passed "
             f"--status {args.dispatch_status}, so this is a raw status write with no "
             "dispatch_closed_from_handoff decision row; "
-            f"`vigil assess agent close {args.agent_id}` would record one.",
+            f"`{agent_close_command(args.agent_id)}` would record one.",
             file=sys.stderr,
         )
     return ""
@@ -793,6 +822,9 @@ def _close(args) -> None:
         reason = getattr(args, "reason", None) or ""
         if not reason.strip() or len(reason) > 8192:
             raise SystemExit(f"agent close --status {returned_status} requires --reason with 1–8192 characters describing the observed return and ended execution")
+    if getattr(args, "dispatch_id", None) is not None:
+        _close_by_dispatch_id(args)
+        return
     # Batch: `agent close a b c` closes each ready/blocked handoff. A single id keeps
     # the detailed non-closable guidance below; multiple ids run a resilient loop
     # where a non-closable/checkpointed dispatch is reported and skipped, not fatal.
@@ -830,13 +862,17 @@ def _close(args) -> None:
     quiet = bool(getattr(args, "quiet", False))
     try:
         if all_ready:
-            ids = _closable_dispatch_ids(client)
+            ids, checkpointed = _in_progress_handoff_ids(client)
             if not ids:
                 print(
                     "[agent close] no in-progress dispatch has a ready or blocked handoff; "
                     "nothing to close.",
                     file=sys.stderr,
                 )
+                for agent_id, version, dispatch_id in checkpointed:
+                    print(f"[agent close] {agent_id} holds a checkpointed handoff; "
+                          f"{_checkpointed_close_path(agent_id, version, dispatch_id)}.",
+                          file=sys.stderr)
                 return
             print(
                 f"[agent close] --all-ready selected {len(ids)} dispatch(es): "
@@ -871,18 +907,101 @@ def _close(args) -> None:
         sys.exit(1)
 
 
-def _closable_dispatch_ids(client) -> list[str]:
-    """Every in-progress dispatch whose handoff is ready or blocked.
+def _close_by_dispatch_id(args) -> None:
+    """Close one dispatch addressed by its numeric id, the way an agent_id close does.
 
-    The same predicate `_reconcile_stale` closes on, minus the age threshold:
-    a wave that just returned is closable immediately. `resume-brief` builds the
-    same list but renders it capped, so a 28-lane wave's ids cannot all be read
-    out of it.
+    The route for a row whose agent_id no URL path segment can carry (one
+    registered before such ids were refused), and usable for any row: the row
+    is found by listing, then closed through `_close_one`, which consumes a
+    ready/blocked handoff or, with --status, records an observed return.
+    """
+    dispatch_id = int(args.dispatch_id)
+    ids = [str(x).strip() for x in (getattr(args, "extra", None) or []) if str(x).strip()]
+    if ids or getattr(args, "agent_id", None):
+        fail("agent close", "--dispatch-id names the dispatch by its numeric id; drop the agent ids")
+    if getattr(args, "all_ready", False):
+        fail("agent close", "--dispatch-id closes one named dispatch; drop --all-ready")
+    if dispatch_id <= 0:
+        fail("agent close", f"--dispatch-id must be a positive dispatch id, not {dispatch_id}")
+    client, _ = dispatch._client_for(args)  # noqa: SLF001
+    try:
+        row = client.get_dispatch_by_id(dispatch_id)
+        if row is None:
+            fail(
+                "agent close",
+                f"no dispatch has dispatch id {dispatch_id} in this engagement; list them "
+                "with `vigil assess agent list`",
+            )
+        _close_one(args, str(row.get("agent_id") or ""), client=client, dispatch_row=row)
+    finally:
+        client.close()
+
+
+def _observed_return_by_id(
+    client, dispatch_row: dict, handoff: dict | None, *, returned_status: str, reason: str,
+    completed_at: str | None,
+) -> dict:
+    """Record an observed return for a dispatch no handoff write can address.
+
+    Handoff writes key on the agent_id in the URL path, so the recovery handoff
+    an agent_id close writes is out of reach: the status is written by dispatch
+    id and the reason is recorded on a ``dispatch_closed_by_id`` decision. A
+    final handoff is closed without --status, as for any other dispatch.
+    """
+    dispatch_id = int(dispatch_row["id"])
+    agent_id = str(dispatch_row.get("agent_id") or "")
+    if handoff and str(handoff.get("handoff_status") or "checkpointed") != "checkpointed":
+        raise _ReconcileSkipped(
+            "a final handoff exists; close it without --status to retain the specialist's "
+            f"disposition: `{agent_close_command(agent_id, dispatch_id)}`",
+            dispatch_id=dispatch_id,
+        )
+    current = dispatch_row.get("status")
+    if current not in {"in-progress", returned_status}:
+        raise _ReconcileSkipped(
+            "dispatch is already closed; inspect its recorded outcome", dispatch_id=dispatch_id
+        )
+    updated = client.update_dispatch_by_id(dispatch_id, {
+        "status": returned_status,
+        "completed_at": (
+            dispatch_row.get("completed_at") if current == returned_status else completed_at
+        ) or _utcnow_iso(),
+    })
+    decision = client.record_decision({
+        "kind": "dispatch_closed_by_id",
+        "payload": {
+            "dispatch_id": dispatch_id,
+            "agent_id": agent_id,
+            "closed_dispatch_status": returned_status,
+            "reason": reason,
+        },
+        "surfaced_to_user": False,
+    })
+    print(
+        f"[agent close] dispatch id {dispatch_id} ({agent_id!r}) closed as "
+        f"{updated.get('status')}; no recovery handoff was written (handoff writes key on the "
+        "agent_id), so the reason is on the dispatch_closed_by_id decision.",
+        file=sys.stderr,
+    )
+    return {"dispatch": updated, "decision": decision}
+
+
+def _in_progress_handoff_ids(client) -> tuple[list[str], list[tuple[str, object, object]]]:
+    """In-progress dispatches whose handoff is ready or blocked, and those still checkpointed.
+
+    The first list is the predicate `_reconcile_stale` closes on, minus the age
+    threshold: a wave that just returned is closable immediately. `resume-brief`
+    builds the same list but renders it capped, so a 28-lane wave's ids cannot
+    all be read out of it. The second (agent_id, handoff_version) list is what
+    `--all-ready` names when it closes nothing, because a lane that finished
+    its scope with its handoff left checkpointed is otherwise invisible there.
+    Each checkpointed entry also carries the dispatch id its close names.
     """
     handoffs = {
         str(row.get("agent_id") or ""): row for row in _list_every_page(client.list_handoffs)
     }
     ids: list[str] = []
+    checkpointed: list[tuple[str, object, object]] = []
     for row in _list_every_page(client.list_dispatches, status="in-progress"):
         # Defensive re-check: don't trust every client/backend combo to have
         # filtered server-side by `status`.
@@ -890,9 +1009,51 @@ def _closable_dispatch_ids(client) -> list[str]:
             continue
         agent_id = str(row.get("agent_id") or "")
         handoff = handoffs.get(agent_id)
-        if agent_id and str((handoff or {}).get("handoff_status") or "") in {"ready", "blocked"}:
+        if not agent_id or handoff is None:
+            continue
+        status = str(handoff.get("handoff_status") or "checkpointed")
+        if status in {"ready", "blocked"}:
             ids.append(agent_id)
-    return ids
+        elif status == "checkpointed":
+            checkpointed.append((agent_id, handoff.get("handoff_version"), row.get("id")))
+    return ids, checkpointed
+
+
+def _checkpointed_close_path(
+    agent_id: str, handoff_version: object, dispatch_id: object = None
+) -> str:
+    """How a dispatch whose handoff is still checkpointed reaches a completed close.
+
+    `agent close` consumes only a final (ready/blocked) handoff and `--status`
+    records failed/blocked returns, so a lane that finished its scope but never
+    promoted its checkpoint is closed by promoting it: a partial `agent handoff`
+    write of handoff_status keeps every checkpointed field, and the guard names
+    the version that was read. A handoff whose agent_id no URL path segment can
+    carry cannot be written at all, so its dispatch is offered the by-id
+    observed-return close instead.
+    """
+    if addressable_agent_id_problem(agent_id):
+        return (
+            "its handoff cannot be promoted, because every handoff write addresses the "
+            "agent_id in the URL path; once execution has ended, record the observed return "
+            "with `"
+            + agent_close_command(
+                agent_id, dispatch_id,
+                " --status blocked --reason \"<durable work produced; scope left incomplete>\"",
+            )
+            + "` (or --status failed when it produced nothing usable)"
+        )
+    guard = (
+        f', "expected_handoff_version": {handoff_version}'
+        if type(handoff_version) is int else ""
+    )
+    return (
+        "when its scope is verifiably complete, promote that checkpoint to a final handoff "
+        f"by writing {{\"agent_id\": \"{agent_id}\", \"handoff_status\": \"ready\"{guard}}} "
+        f"to a file and running `vigil assess agent handoff --agent-id {agent_id} "
+        "--from-json <file>` (a partial update that keeps every checkpointed field), then "
+        f"`vigil assess agent close {agent_id}` records it completed"
+    )
 
 
 def _failed_return_handoff(
@@ -920,7 +1081,8 @@ def _failed_return_handoff(
         "handoff_status": "blocked", "closed_dispatch_status": closed_status,
         "extras": {**((handoff or {}).get("extras") or {}), "operator_recovery": recovery},
         "runtime_issues": [*((handoff or {}).get("runtime_issues") or []),
-                           {"kind": "returned_without_final_handoff", "detail": reason, "actor": "operator"}],
+                           {"kind": "returned_without_final_handoff",
+                            "detail": f"operator recovery: {reason.strip()}"}],
     }
     if handoff:
         patch["expected_handoff_version"] = handoff["handoff_version"]
@@ -932,7 +1094,7 @@ def _failed_return_handoff(
     })
 
 
-def _close_one(args, agent_id: str, *, client=None) -> None:
+def _close_one(args, agent_id: str, *, client=None, dispatch_row: dict | None = None) -> None:
     owns_client = client is None
     if owns_client:
         client, _ = dispatch._client_for(args)  # noqa: SLF001
@@ -942,13 +1104,17 @@ def _close_one(args, agent_id: str, *, client=None) -> None:
                 client, agent_id, reason=getattr(args, "reason", None) or "agent close",
                 returned_status=getattr(args, "close_status", None),
                 completed_at=getattr(args, "completed_at", None),
+                dispatch_row=dispatch_row,
             )
         except _ReconcileSkipped as exc:
             print(f"agent close: {exc}", file=sys.stderr)
             if not getattr(args, "close_status", None):
+                command = agent_close_command(
+                    agent_id, exc.dispatch_id,
+                    " --status failed --reason '<observed return and execution state>'",
+                )
                 print("After observing native return and confirming execution ended, "
-                      f"use `vigil assess agent close {agent_id} --status failed "
-                      "--reason '<observed return and execution state>'` for missing/checkpointed handoffs "
+                      f"use `{command}` for missing/checkpointed handoffs "
                       "with no usable output, or `--status blocked --reason ...` when the lane "
                       "produced durable work but could not finish its scope.", file=sys.stderr)
             raise SystemExit(2) from exc
@@ -1077,7 +1243,11 @@ def _reconcile_stale(args) -> None:
             else:
                 item["skip_reason"] = (
                     "no handoff to close" if category == "no_handoff"
-                    else "handoff is checkpointed; specialist must mark ready|blocked before close"
+                    else "handoff is checkpointed, and only a ready|blocked handoff is closed; "
+                    + _checkpointed_close_path(
+                        str(row.get("agent_id") or ""), (handoff or {}).get("handoff_version"),
+                        row.get("id"),
+                    )
                 )
             rows_out.append(item)
         # A terminal dispatch with no handoff is missing durable specialist
@@ -1125,7 +1295,15 @@ def _reconcile_stale(args) -> None:
 
 
 class _ReconcileSkipped(Exception):
-    """Raised when a reconcile candidate cannot be closed cleanly."""
+    """Raised when a reconcile candidate cannot be closed cleanly.
+
+    ``dispatch_id`` is the row's numeric id once it was read, so a remedy can
+    name the close that reaches it.
+    """
+
+    def __init__(self, message: str, *, dispatch_id: object = None) -> None:
+        super().__init__(message)
+        self.dispatch_id = dispatch_id if type(dispatch_id) is int else None
 
 
 def _close_via_client(
@@ -1136,20 +1314,32 @@ def _close_via_client(
     returned_status: str | None = None,
     completed_at: str | None = None,
     added_finding_slugs: list[str] | tuple[str, ...] = (),
+    dispatch_row: dict | None = None,
 ) -> dict:
     """Close one dispatch using an already-open client. Returns {'dispatch', 'decision'}.
 
     ``returned_status`` ('failed' or 'blocked') records an observed return with
     no final handoff; ``None`` consumes the specialist's own ready/blocked one.
     ``added_finding_slugs`` joins the recorded scope (``agent done
-    --finding-slugs`` routed here).
+    --finding-slugs`` routed here). ``dispatch_row`` is the row when the caller
+    already read it (``--dispatch-id``). An agent_id no URL path segment can
+    carry is read by listing and written by dispatch id; its observed return is
+    ``_observed_return_by_id``, because no handoff write reaches it.
     """
     if not agent_id:
         raise _ReconcileSkipped("missing agent_id")
     handoff = client.get_handoff(agent_id)
-    dispatch_row = client.get_dispatch(agent_id)
+    if dispatch_row is None:
+        dispatch_row = client.get_dispatch(agent_id)
     if not dispatch_row:
         raise _ReconcileSkipped("no dispatch for agent_id")
+    dispatch_id = dispatch_row.get("id")
+    by_id = bool(addressable_agent_id_problem(agent_id))
+    if returned_status and by_id:
+        return _observed_return_by_id(
+            client, dispatch_row, handoff, returned_status=returned_status, reason=reason,
+            completed_at=completed_at,
+        )
     if returned_status:
         if dispatch_row.get("status") != "in-progress":
             recovery = ((handoff or {}).get("extras") or {}).get("operator_recovery")
@@ -1159,21 +1349,32 @@ def _close_via_client(
                     and isinstance(recovery, dict)
                     and recovery.get("kind") == "returned_without_final_handoff"
                     and recovery.get("reason") == reason):
-                raise _ReconcileSkipped("dispatch is already closed; inspect its recorded outcome")
+                raise _ReconcileSkipped(
+                    "dispatch is already closed; inspect its recorded outcome",
+                    dispatch_id=dispatch_id,
+                )
         handoff = _failed_return_handoff(
             client, agent_id, dispatch_row, handoff, reason, returned_status
         )
     if not handoff:
-        raise _ReconcileSkipped("no handoff for agent_id")
+        raise _ReconcileSkipped("no handoff for agent_id", dispatch_id=dispatch_id)
     handoff_status = str(handoff.get("handoff_status") or "checkpointed")
     if handoff_status == "ready":
         target_status = str(handoff.get("closed_dispatch_status") or "completed")
     elif handoff_status == "blocked":
         target_status = str(handoff.get("closed_dispatch_status") or "blocked")
+    elif handoff_status == "checkpointed":
+        raise _ReconcileSkipped(
+            "handoff_status=checkpointed is not closable (only a ready or blocked handoff is); "
+            + _checkpointed_close_path(agent_id, handoff.get("handoff_version"), dispatch_id),
+            dispatch_id=dispatch_id,
+        )
     else:
-        raise _ReconcileSkipped(f"handoff_status={handoff_status} is not closable")
+        raise _ReconcileSkipped(
+            f"handoff_status={handoff_status} is not closable", dispatch_id=dispatch_id
+        )
     if target_status not in {"completed", "blocked", "failed", "aborted"}:
-        raise _ReconcileSkipped(f"invalid closed status {target_status}")
+        raise _ReconcileSkipped(f"invalid closed status {target_status}", dispatch_id=dispatch_id)
     patch: dict = {"status": target_status, "completed_at": (
         dispatch_row.get("completed_at")
         if returned_status and dispatch_row.get("status") == returned_status
@@ -1198,9 +1399,13 @@ def _close_via_client(
     elif added_finding_slugs:
         raise _ReconcileSkipped(
             f"{dispatch_row.get('agent_role')} dispatch finding scope is immutable; "
-            "drop --finding-slugs (produced slugs stay on the handoff)"
+            "drop --finding-slugs (produced slugs stay on the handoff)",
+            dispatch_id=dispatch_id,
         )
-    updated = client.update_dispatch(agent_id, patch)
+    updated = (
+        client.update_dispatch_by_id(int(dispatch_id), patch) if by_id
+        else client.update_dispatch(agent_id, patch)
+    )
     decision = client.record_decision(
         {
             "kind": "dispatch_closed_from_handoff",
@@ -1633,21 +1838,23 @@ def _packet_advisories(payload: dict, context: dict, rendered: str) -> None:
     if len(rendered.encode("utf-8")) > 12_000:
         print(f"ADVISORY dispatch packet: {len(rendered.encode('utf-8'))} bytes / {len(rendered.splitlines())} lines; inspect repeated assignment context, preserve scope and proof requirements", file=sys.stderr)
     role = str(payload.get("agent_role") or "")
-    # `code-record analysis` and `code-dispatch done` both require the fetched
-    # queue lease, so a hunter dispatched with no queue items and no lane file
-    # cannot write a single receipt for anything it reads. That lane is
-    # legitimate (pre-queue discovery) but it is NON-COVERING: it adds no
-    # coverage for any file it reads, so a file no other lane covers is read
-    # again by a later wave. `agent render-handoff` derives the same fact from
-    # the packet, so the handoff carries it without the specialist typing it.
+    # `code-record analysis` and `code-dispatch done` both require a fetched
+    # queue lease. A hunter dispatched with no queue items and no lane file
+    # starts with none, so it covers only what it leases for itself under its
+    # own agent_id; one that never fetches is NON-COVERING: a file no other lane
+    # covers is read again by a later wave. `agent render-handoff` reports the
+    # queue rows held under the agent_id afterwards, so the handoff carries what
+    # the lane actually leased, not this prediction.
     if role in LEASE_BEARING_ROLES and not lane_coverage_basis(context):
+        agent_id = payload.get("agent_id") or "<agent-id>"
         print(
             f"ADVISORY dispatch packet: this {role} lane carries no "
-            "queue_item_ids and no lane_file, so it holds no lease and "
-            "`code-record analysis` is unreachable for every file it reads — the "
-            "dispatch is non-covering, and `agent render-handoff` will say so. Pass "
-            "the fetched queue items to make it covering; otherwise the files it "
-            "reads keep their `code-coverage` status and need a covering lane.",
+            "queue_item_ids and no lane_file, so it starts with no lease; "
+            "`code-record analysis` needs one, so the dispatch is non-covering unless "
+            f"the lane leases files itself (`vigil assess code-dispatch fetch <n> {agent_id}`). "
+            "`agent render-handoff` counts the queue rows held under its agent_id. Pass "
+            "fetched queue items to assign the files; otherwise the files it reads "
+            "without a lease keep their `code-coverage` status and need a covering lane.",
             file=sys.stderr,
         )
 
@@ -1905,7 +2112,9 @@ def _emit_launch_receipt(row: dict, cfg, **options) -> dict:
             f"Existing dispatch capture recovered at {receipt['packet_path']}; this receipt does not "
             "authorize another native launch. Inspect its client binding and execution state with "
             f"`vigil assess agent get {agent_id}`. If no worker was ever launched for it, close it with "
-            f"`vigil assess agent close {agent_id} --status failed --reason \"<observed state>\"` and "
+            "`" + agent_close_command(
+                agent_id, receipt.get("dispatch_id"), ' --status failed --reason "<observed state>"'
+            ) + "` and "
             "register the assignment under a fresh --agent-id."
         )
     return receipt
@@ -2229,6 +2438,21 @@ def _constraints_bundle_lines(
     return [f"constraints: {paths} — assessment_mode {mode}; load this bundle and not the other mode's."]
 
 
+#: The code phase a receipt-bearing code-variant-hunter dispatch works. Its
+#: Variant Receipt Authority block is Phase 3 authority, so this is the one
+#: ``authorized_phase`` the packet can carry beside it.
+_VARIANT_RECEIPT_PHASE = "verify-variant"
+#: The phase of a code-variant-hunter dispatch without --finding-slugs: no
+#: Variant Receipt Authority block renders, which the role prompt reads as Phase 2
+#: historical discovery (additive, non-covering, no receipts).
+_VARIANT_DISCOVERY_PHASE = "hunt"
+
+
+def _carries_variant_receipt_authority(payload: dict) -> bool:
+    """Whether this dispatch's packet renders a Variant Receipt Authority block."""
+    return bool(payload.get("finding_slugs")) and payload.get("agent_role") in IMMUTABLE_FINDING_SCOPE_ROLES
+
+
 def _variant_receipt_authority_lines(payload: dict) -> list[str]:
     """The receipt authority a scoped code-variant-hunter dispatch carries.
 
@@ -2240,7 +2464,7 @@ def _variant_receipt_authority_lines(payload: dict) -> list[str]:
     discovery and carries no receipt authority.
     """
     slugs = payload.get("finding_slugs")
-    if payload.get("agent_role") not in IMMUTABLE_FINDING_SCOPE_ROLES or not slugs:
+    if not _carries_variant_receipt_authority(payload):
         return []
     return [
         "## Variant Receipt Authority",
@@ -2500,6 +2724,48 @@ def _review_supplied_phase(
         )
 
 
+#: Roles only the blue (incident-response) roster renders: the renderer's
+#: BLUE_AGENT_NAMES less the roles it shares with the red roster
+#: (`agent/scripts/render-operator-prompts.sh`; pinned by
+#: test_dispatch_authorized_phase).
+_BLUE_ONLY_ROLES = frozenset({"alert-triage-specialist", "investigator", "incident-verifier", "ir-lead"})
+#: Roles both rosters render, which serve whichever track the engagement holds.
+_SHARED_ROSTER_ROLES = frozenset({"operator", "osint-analyst", "report-writer", "blind-reviewer"})
+
+
+def _require_role_track(payload: dict, *, engagement_dir, verb: str) -> None:
+    """Refuse a role that serves no track scope.json holds.
+
+    A blue incident-response role on a web or code engagement (or a red role on
+    a blue-only one) has no track phase to be authorized for, so it registered
+    with the MISSING marker and a packet its own role gate stops on. Only that
+    mismatch is refused; a role with a track here but an ambiguous phase keeps
+    the existing resolution. An unreadable scope.json is left to it as well.
+    """
+    role = str(payload.get("agent_role") or "")
+    if role in _SHARED_ROSTER_ROLES:
+        return
+    try:
+        scope = json.loads((Path(engagement_dir) / "scope.json").read_text(encoding="utf-8"))
+    except (OSError, TypeError, UnicodeError, json.JSONDecodeError):
+        return
+    phases = track_phases(scope) if isinstance(scope, dict) else {}
+    if not phases:
+        return
+    blue_role = role in _BLUE_ONLY_ROLES
+    if ("blue" in phases) if blue_role else bool(set(phases) - {"blue"}):
+        return
+    held = ", ".join(f"{name} (phase {value or 'unset'})" for name, value in sorted(phases.items()))
+    own = "blue (incident-response)" if blue_role else "red (web/code)"
+    fail(
+        verb,
+        f"role {role!r} is a {own} role, and scope.json holds only the {held} track(s), none of "
+        "which it serves, so no authorized_phase can be established and its role gate would stop "
+        f"on the packet. Nothing was recorded; dispatch a role of the {', '.join(sorted(phases))} "
+        "track, or add the track this role serves to the engagement's scope.",
+    )
+
+
 def _establish_authorized_phase(
     context: dict, *, engagement_dir, payload: dict, verb: str, normalise: bool = True
 ) -> None:
@@ -2515,16 +2781,50 @@ def _establish_authorized_phase(
     before reading source, so the row could never write a receipt. Any other
     dispatch, and an `agent continue` of a packet captured before the refusal,
     carries the marker and a warning: an invented phase would grant authority
-    nobody declared.
+    nobody declared. A role that serves no track scope.json holds is refused
+    first (``_require_role_track``). A code-variant-hunter's mode is fixed by
+    its --finding-slugs instead of scope state: with them it is Phase 3
+    (verify-variant), without them Phase 2 discovery (hunt); an omitted phase is
+    stamped accordingly and a contradicting grant is refused.
     """
+    _require_role_track(payload, engagement_dir=engagement_dir, verb=verb)
     supplied = str(context.get("authorized_phase") or "").strip()
     if supplied and supplied not in _UNRESOLVED_AUTHORIZED_PHASES:
         _review_supplied_phase(
             context, supplied, payload=payload, verb=verb, normalise=normalise,
             engagement_dir=engagement_dir,
         )
+        _require_variant_receipt_phase(context, payload=payload, verb=verb)
         return
     role = str(payload.get("agent_role") or "")
+    if role in IMMUTABLE_FINDING_SCOPE_ROLES and not payload.get("finding_slugs"):
+        # No --finding-slugs means no receipt authority block, so Phase 2
+        # discovery is the only mode the role accepts; scope state's phase (a
+        # campaign at verify-variant or fuzz) would ship a packet it stops on.
+        context["authorized_phase"] = _VARIANT_DISCOVERY_PHASE
+        print(
+            f"{verb}: authorized_phase was not supplied; stamped "
+            f"{_VARIANT_DISCOVERY_PHASE!r} because this {role} dispatch has no "
+            "--finding-slugs, so it is a Phase 2 historical discovery pass (non-covering, no "
+            "variant-check receipts). Pass --finding-slugs frozen for the Phase 3 "
+            "receipt-bearing sweep.",
+            file=sys.stderr,
+        )
+        return
+    if _carries_variant_receipt_authority(payload):
+        # `--finding-slugs` is the operator's Phase 3 grant: the packet renders
+        # receipt authority from it whatever phase the campaign is at (a report
+        # blocker asks for this dispatch long after verify-variant), so scope
+        # state cannot answer for it and the stamp is the phase that block needs.
+        context["authorized_phase"] = _VARIANT_RECEIPT_PHASE
+        print(
+            f"{verb}: authorized_phase was not supplied; stamped "
+            f"{_VARIANT_RECEIPT_PHASE!r} because --finding-slugs gives this {role} "
+            "dispatch a Variant Receipt Authority block, which is Phase 3 authority. "
+            "Drop --finding-slugs for a Phase 2 discovery pass.",
+            file=sys.stderr,
+        )
+        return
     phase, track, reason = _scope_track_resolution(
         engagement_dir,
         assessment_mode=str(payload.get("assessment_mode") or ""),
@@ -2560,6 +2860,65 @@ def _establish_authorized_phase(
         "specialist to ask for it before any phase-gated work. Supply it in "
         "--prompt-context-json; it is an authority grant, so it is never guessed.",
         file=sys.stderr,
+    )
+
+
+def _require_variant_receipt_phase(context: dict, *, payload: dict, verb: str) -> None:
+    """Refuse a grant that contradicts the packet's Variant Receipt Authority block.
+
+    The block is Phase 3 authority; beside any other phase the role gate reads
+    the packet as malformed and the lane stops before reading source (or, worse,
+    picks one half and writes receipts nobody authorized), so the contradiction
+    is refused before anything is recorded and the refusal names both fixes.
+    """
+    if payload.get("agent_role") in IMMUTABLE_FINDING_SCOPE_ROLES and not payload.get("finding_slugs"):
+        _require_variant_discovery_phase(context, payload=payload, verb=verb)
+        return
+    if not _carries_variant_receipt_authority(payload):
+        return
+    granted = str(context.get("authorized_phase") or "")
+    if resolve_track_phase(granted) == _VARIANT_RECEIPT_PHASE:
+        return
+    fix = (
+        "start a fresh dispatch with `vigil assess agent start` instead"
+        if verb == "agent continue" else
+        f"pass --prompt-context-json '{{\"authorized_phase\": \"{_VARIANT_RECEIPT_PHASE}\"}}' "
+        "(or omit authorized_phase and it is stamped), or drop --finding-slugs for a "
+        "Phase 2 discovery pass"
+    )
+    fail(
+        verb,
+        f"authorized_phase {granted!r} contradicts --finding-slugs: the frozen parent set "
+        "renders a Variant Receipt Authority block, which is Phase 3 "
+        f"({_VARIANT_RECEIPT_PHASE}) authority, and the role gate stops on a packet "
+        f"that carries both. Nothing was recorded; {fix}.",
+    )
+
+
+def _require_variant_discovery_phase(context: dict, *, payload: dict, verb: str) -> None:
+    """Refuse a grant a code-variant-hunter without --finding-slugs cannot honour.
+
+    With no frozen parent set the packet carries no Variant Receipt Authority
+    block, and the role reads any phase but Phase 2 (hunt) beside a missing
+    block as a malformed dispatch it stops on before reading source.
+    """
+    granted = str(context.get("authorized_phase") or "")
+    if resolve_track_phase(granted) == _VARIANT_DISCOVERY_PHASE:
+        return
+    role = str(payload.get("agent_role") or "")
+    fix = (
+        "start a fresh dispatch with `vigil assess agent start` instead"
+        if verb == "agent continue" else
+        "pass --finding-slugs frozen for the Phase 3 receipt-bearing sweep, or "
+        f"--prompt-context-json '{{\"authorized_phase\": \"{_VARIANT_DISCOVERY_PHASE}\"}}' "
+        "(or omit authorized_phase and it is stamped) for a Phase 2 discovery pass"
+    )
+    fail(
+        verb,
+        f"authorized_phase {granted!r} needs a frozen parent set: a {role} dispatch without "
+        "--finding-slugs renders no Variant Receipt Authority block, so it is Phase 2 "
+        f"({_VARIANT_DISCOVERY_PHASE}) discovery, and the role gate stops on any other phase "
+        f"beside a missing block. Nothing was recorded; {fix}.",
     )
 
 

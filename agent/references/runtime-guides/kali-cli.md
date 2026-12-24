@@ -143,16 +143,27 @@ in-container PID before the row finalizes.
 | `tool-help` exits non-zero naming a binary | The binary is not on the runtime container's PATH | Look it up with `kali exec` (`command -v <bin>`), or rebuild the image. |
 | Container not running | Manual stop, OOM kill, host restart | `vigil runtime start`. If it keeps OOMing, check `vigil runtime resources` and raise the tier. |
 | `nikto` `-h` confusion | argparse reserves `-h` | Pass the target as `--host <h>`. The wrapper builds `nikto -h <host>`. |
-| Rows stuck at `status=running` | A finalize PATCH failed: backend restart, host crash, runtime OOM kill or a network blip | See `kali sweep-orphans` below. |
+| Rows stuck at `status=running` | A finalize PATCH failed after its retries: backend restart, host crash, runtime OOM kill or a network blip | See `kali sweep-orphans` below. |
 
 ## When to run `kali sweep-orphans`
 
 `vigil assess kali sweep-orphans` reconciles `assessment_command_runs` rows stuck at
 `status=running` past a threshold age (default 3600 s). It probes each wrapper-recorded PID with
-`kill -0`. It leaves live processes alone and finalizes rows whose process or pid file is gone to
-`status=lost`. Run `--dry-run` first, then the real sweep, after any backend restart or host crash,
-or periodically on long engagements. Exit code `7` from a verb (response present, terminal row not
-durable) is reconciled the same way.
+`kill -0` (a `kali job` row through the job's own pid file). It leaves live processes alone and
+finalizes rows whose process or pid file is gone to `status=lost`; a job row whose job published its
+exit code is left for `vigil assess kali job list` to record that code. Run `--dry-run` first, then the real sweep, after any backend restart or host crash,
+or periodically on long engagements.
+
+A run retries its finalize PATCH on 429, 5xx and transport failures. When no attempt lands, it
+saves its true outcome in `scans/kali/<run_uuid>.finalize.json` and says so on stderr (exit code
+`7`: response present, terminal row not durable). The sweep replays that outcome as the row's
+terminal status at any row age, so the real return code survives. If the backend refuses the
+replay, the sweep finalizes the row `lost` with the refusal and the saved outcome at the head of
+its stderr preview. The run's probe row is recorded either way. Running rows younger than
+`--max-age-seconds` are counted as `skipped_young`; one with no live process is listed
+`finalizable` or `unverifiable`. When it is safe, stderr names the `--max-age-seconds N` that
+reconciles the finalizable ones. It names none while a row has no pid file yet, because the sweep
+would finalize a run that is just starting as lost.
 
 ## Verifying the vocabulary
 

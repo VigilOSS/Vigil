@@ -131,7 +131,9 @@ def add_required_kali_flags(parser) -> None:
             "fingerprint | baseline | payload | exploit | replay | cleanup "
             "(case-insensitive). baseline, payload, exploit and replay record a "
             "probe row that can credit the --technique's vuln-class coverage; "
-            "fingerprint and cleanup never do."
+            "fingerprint and cleanup never do. The row covers the class only "
+            "when the run's output shows a measured HTTP status (curl -i, httpx "
+            "-json); with none it is recorded attempted, which covers nothing."
         ),
     )
     parser.add_argument(
@@ -201,9 +203,13 @@ def add_required_kali_flags(parser) -> None:
             "carrier that reaches a SCRIPT FILE (shell or interpreter), where an "
             "appended -H would become the script's argument. Every named identity is recorded in "
             "the row's auth_context (sorted, comma-joined), so a two-identity "
-            "proof is credited as one. Example: --identity-env ADMIN=org2_admin "
-            "--identity-env MEMBER=lowpriv, then "
-            "`curl -H \"Cookie: $VIGIL_COOKIE_ADMIN\" ...`."
+            "proof is credited as one. Send VIGIL_HEADERS_<NAME> whole: "
+            "VIGIL_COOKIE_/VIGIL_AUTH_ alone drop the identity's CSRF token and "
+            "custom headers. Example: --identity-env ADMIN=org2_admin "
+            "--identity-env MEMBER=lowpriv -- bash -c "
+            "'curl -H @<(printf \"%%s\\n\" \"$VIGIL_HEADERS_ADMIN\") ...' (in a "
+            "script: args=(); while IFS= read -r h; do args+=(-H \"$h\"); done "
+            "<<<\"$VIGIL_HEADERS_ADMIN\"; curl \"${args[@]}\" ...)."
         ),
     )
     parser.add_argument(

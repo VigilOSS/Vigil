@@ -358,6 +358,21 @@ def test_corrected_build_and_sync_preserve_historical_v6_artifacts(index_project
     assert old_manifest.stat().st_mode & 0o777 == 0o444
 
 
+def test_a_successful_sync_prints_the_next_code_step(index_project, monkeypatch, capsys) -> None:
+    """Sync is the last step `code-ingest` lists before Code Phase 1, so a
+    successful sync names that step instead of ending on a count."""
+    args, _repo, client_type = index_project
+    code_index.run(args)
+    top_path = Path(args.output_dir) / "structural-index-manifest.json"
+    _record_structural_posts(client_type, monkeypatch)
+    capsys.readouterr()
+    code_index_sync.run(SimpleNamespace(manifest=str(top_path), index_dir=None,
+                                       repo_id=None, repo_key=None, engagement_dir=args.engagement_dir))
+    out = capsys.readouterr().out
+    assert "Next:" in out
+    assert "vigil assess code-coverage --require-transition-ready classify-map" in out
+
+
 @pytest.mark.parametrize("selection", [{"repo_id": 7}, {"repo_key": "demo"}])
 def test_selected_v7_sync_coexists_with_unselected_v6_aggregate_pointer(
     index_project, monkeypatch, tmp_path, request, selection, capsys,

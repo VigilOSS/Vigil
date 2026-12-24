@@ -323,6 +323,31 @@ def test_a_path_code_ingest_excluded_is_reported_as_not_admitted(workspace, caps
     assert "not admitted" in err and "skipped_dir:vendor" in err
 
 
+@pytest.mark.parametrize(
+    ("reason", "readmit"),
+    [
+        ("minified_or_bundle", "--include-minified"),
+        (
+            "skipped_extension:.wasm; include requested by include_skipped but size "
+            "3000000 exceeds max 2000000",
+            "--max-included-skipped-bytes 3000000",
+        ),
+    ],
+)
+def test_an_excluded_path_names_the_flag_that_readmits_it(
+    monkeypatch, tmp_path, reason, readmit
+) -> None:
+    record = {"path": "web/acme.bin", "kind": "file", "reason": reason, "size": 3_000_000}
+    monkeypatch.setattr(code_index_show, "_exclusion_for", lambda source, rel_path: record)
+
+    refusal = code_index_show._not_indexed(
+        "web/acme.bin", row=None, repo={"id": 7, "active_generation": 1},
+        source=tmp_path, indexed_paths=[], repair="",
+    )
+
+    assert f"re-ingest with {readmit} " in str(refusal)
+
+
 def test_a_path_absent_from_the_snapshot_is_refused_with_near_matches(workspace, capsys) -> None:
     code, _out, err = _show(workspace, capsys, "app.py")
 

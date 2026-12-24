@@ -4,7 +4,8 @@ measured + VISIBLE coverage-state projection.
 The ledger is the centerpiece: it makes an uncovered in-scope host obvious at a
 glance. These tests pin the BLUNT route-count heuristic (>=6 live routes), the
 OR-inclusion that catches small high-value APIs under the threshold, the
-parking/redirect/dead exclusion, the WAF "needs_browser_reprobe" surfacing, and
+small-surface exclusion, the zero-route "discovery_incomplete" state, the WAF
+"needs_browser_reprobe" surfacing, and
 the rule that a RECORDED VERDICT (a finding) — not a mere completed dispatch —
 is what flips a host to ``covered``.
 """
@@ -331,6 +332,60 @@ def test_parking_host_excluded():
     assert row["coverage_state"] == "excluded"
 
 
+def test_a_zero_route_host_reads_discovery_incomplete_not_excluded():
+    """No live route recorded is an unmeasured host, not a dead or parking one:
+    the ledger names it with its own state, a count and the listing command."""
+    host = "spa.target.example"
+    ledger = _ledger(per_host_payload=_per_host_payload(hosts=[_host_row(host)]))
+    row = _row_for(ledger, host)
+    assert row["real_app"] is False
+    assert row["coverage_state"] == "discovery_incomplete"
+    assert ledger["summary"]["discovery_incomplete"] == 1
+    assert ledger["summary"]["excluded"] == 0
+    text = "\n".join(cc.render_coverage_ledger_text(ledger))
+    assert "=> DISCOVERY-INCOMPLETE" in text
+    assert "1 discovery-incomplete" in text
+    assert "vigil assess coverage --state discovery_incomplete" in text
+
+
+def test_a_host_whose_recorded_paths_all_answered_dead_is_excluded_not_discovery_incomplete():
+    """An enumerated host whose every recorded path answered a non-live status was
+    measured dead; only a host with no route answered live or dead is unmeasured."""
+    fake = _make_fake()
+    base = "https://gone.target.example"
+    for index, status in enumerate((404, 410, 503)):
+        _insert_work_item(fake, queue_key=f"k{index}", url=f"{base}/p{index}",
+                          url_path=f"/p{index}", response_status=status)
+    stats = cc.load_route_stats_by_host(fake)
+    assert stats["gone.target.example"]["dead_routes"] == 3
+    ledger = _ledger(route_stats_by_host=stats)
+    row = _row_for(ledger, "gone.target.example")
+    assert (row["route_count"], row["dead_routes"]) == (0, 3)
+    assert row["coverage_state"] == "excluded"
+    assert ledger["summary"]["discovery_incomplete"] == 0
+    assert "routes=0 dead=3" in "\n".join(cc.render_coverage_ledger_text(ledger))
+
+
+def test_a_host_whose_paths_never_answered_is_still_discovery_incomplete():
+    """Ingested paths that no probe answered measure nothing: still unmeasured. The
+    backend stores an unprobed path's status as 0 (its column default), never null."""
+    fake = _make_fake()
+    base = "https://spa.target.example"
+    for index, status in enumerate((0, 0, None)):
+        _insert_work_item(fake, queue_key=f"k{index}", url=f"{base}/p{index}",
+                          url_path=f"/p{index}", response_status=status)
+    stats = cc.load_route_stats_by_host(fake)
+    assert stats["spa.target.example"]["dead_routes"] == 0
+    row = _row_for(_ledger(route_stats_by_host=stats), "spa.target.example")
+    assert row["coverage_state"] == "discovery_incomplete"
+
+
+def test_a_zero_route_waf_host_needs_browser_reprobe():
+    host = "waf.target.example"
+    ledger = _ledger(per_host_payload=_per_host_payload(hosts=[_host_row(host, waf=True)]))
+    assert _row_for(ledger, host)["coverage_state"] == "needs_browser_reprobe"
+
+
 def test_waf_host_low_routes_needs_browser_reprobe():
     host = "waf.target.example"
     ledger = _ledger(
@@ -382,6 +437,55 @@ def test_out_of_scope_host_excluded_from_ledger():
                                     "graphql_like": False}},
     )
     assert host not in {r["host"] for r in ledger["hosts"]}
+
+
+def test_a_subdomain_of_a_literal_scope_host_is_listed_and_flagged_not_dropped():
+    """Coverage (and the report gate) counts a literal root's subdomains while
+    the scope oracle admits only the literal: the ledger shows such a host, flags it,
+    and names the out_of_scope remedy instead of hiding it."""
+    host = "cdn.target.example"
+    ledger = _ledger(
+        scope_data={"hosts": ["target.example"]},
+        route_stats_by_host={host: dict(_EIGHT_ROUTES)},
+    )
+    row = _row_for(ledger, host)
+    assert row["coverage_state"] == "uncovered"
+    assert row["execution_scope_refused"] is True
+    assert ledger["summary"]["execution_scope_refused"] == 1
+    text = "\n".join(cc.render_coverage_ledger_text(ledger))
+    assert "exec-refused" in text
+    advisory = text[text.index("EXECUTION SCOPE"):]
+    assert host in advisory and "out_of_scope" in advisory and "scope explain" in advisory
+
+
+def test_units_on_hosts_execution_scope_refuses_are_named_with_the_remedy():
+    units = [
+        {"application_unit_id": 4, "host": "cdn.target.example", "path_prefix": "/"},
+        {"application_unit_id": 5, "host": "target.example", "path_prefix": "/api"},
+        {"application_unit_id": 6, "host": "cdn.target.example", "path_prefix": "/v2"},
+    ]
+    refused = cc.execution_refused_units(units, {"hosts": ["target.example"]})
+    assert refused == [{"host": "cdn.target.example", "application_unit_ids": [4, 6]}]
+    lines = cc.render_execution_refused_advisory(refused)
+    assert "cdn.target.example" in lines[-1] and "4, 6" in lines[-1]
+    assert any("out_of_scope" in line for line in lines)
+    assert cc.execution_refused_units(units, {"hosts": ["*.target.example"]}) == []
+
+
+def test_a_scope_listing_no_hosts_names_that_cause_not_the_literal_subdomain_one():
+    """With no `hosts` allowlist coverage admits every host and the scope oracle none:
+    the advisory says scope.json lists no hosts instead of blaming a literal's subdomains."""
+    host = "app.target.example"
+    ledger = _ledger(scope_data={"hosts": []}, route_stats_by_host={host: dict(_EIGHT_ROUTES)})
+    assert _row_for(ledger, host)["execution_scope_refused"] is True
+    text = "\n".join(cc.render_coverage_ledger_text(ledger))
+    advisory = text[text.index("EXECUTION SCOPE"):]
+    assert "lists no hosts" in advisory and "subdomains" not in advisory
+    units = [{"application_unit_id": 4, "host": host, "path_prefix": "/"}]
+    refused = cc.execution_refused_units(units, {"hosts": []})
+    assert refused == [{"host": host, "application_unit_ids": [4]}]
+    lines = cc.render_execution_refused_advisory(refused, scope_lists_no_hosts=True)
+    assert "lists no hosts" in lines[0] and "subdomains" not in lines[0]
 
 
 def test_a_completeness_deferred_host_reads_deferred_not_uncovered():
@@ -641,6 +745,112 @@ def test_command_text_output_surfaces_uncovered_block(tmp_path, monkeypatch):
     text = out.getvalue()
     assert "app.target.example" in text
     assert "uncovered" in text.lower()
+
+
+def _two_state_fake(eng_dir: Path) -> FakeClient:
+    _write_scope(eng_dir, ["target.example", "*.target.example"])
+    payload = _per_host_payload(
+        hosts=[_host_row("app.target.example"), _host_row("spa.target.example")]
+    )
+    fake = FakeClient(per_host_payload=payload)
+    base = "https://app.target.example"
+    for i in range(7):
+        _insert_work_item(fake, queue_key=f"k{i}", url=f"{base}/p{i}", url_path=f"/p{i}")
+    return fake
+
+
+def test_command_state_filter_lists_only_that_state_and_says_what_it_left_out(
+    tmp_path, monkeypatch
+):
+    eng_dir = tmp_path / "eng"
+    eng_dir.mkdir()
+    fake = _two_state_fake(eng_dir)
+    monkeypatch.setattr(coverage_cmd, "load_config", lambda _flag: _cfg(eng_dir))
+    monkeypatch.setattr(coverage_cmd, "AssessmentClient", lambda *a, **k: fake)
+
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        coverage_cmd.run(SimpleNamespace(
+            engagement_dir=str(eng_dir), route_threshold=6, as_json=True,
+            state="discovery_incomplete",
+        ))
+    data = json.loads(out.getvalue())
+    assert [row["host"] for row in data["hosts"]] == ["spa.target.example"]
+    assert data["state_filter"] == "discovery_incomplete"
+    assert data["summary"]["total"] == 2
+    assert data["summary"]["uncovered"] == 1
+
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        coverage_cmd.run(SimpleNamespace(
+            engagement_dir=str(eng_dir), route_threshold=6, as_json=False,
+            state="discovery_incomplete",
+        ))
+    text = out.getvalue()
+    assert "spa.target.example" in text
+    assert "app.target.example" not in text
+    assert "1 of 2" in text
+
+
+def test_command_state_filter_refused_outside_the_per_host_ledger(tmp_path, monkeypatch):
+    eng_dir = tmp_path / "eng"
+    eng_dir.mkdir()
+    monkeypatch.setattr(coverage_cmd, "load_config", lambda _flag: _cfg(eng_dir))
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        try:
+            coverage_cmd.run(SimpleNamespace(
+                engagement_dir=str(eng_dir), route_threshold=6, as_json=False,
+                by_family=True, state="discovery_incomplete",
+            ))
+        except SystemExit as exc:
+            assert exc.code == 2
+        else:
+            raise AssertionError("--state with --by-family was not refused")
+    assert "--state" in err.getvalue()
+
+
+class _GridClient(FakeClient):
+    def __init__(self, grid):
+        super().__init__(per_host_payload=_per_host_payload())
+        self._grid = grid
+
+    def get(self, endpoint: str):
+        if endpoint.startswith("coverage-readiness/by-family"):
+            return self._grid
+        return super().get(endpoint)
+
+
+def test_by_family_and_for_dispatch_name_units_execution_scope_refuses(tmp_path, monkeypatch):
+    eng_dir = tmp_path / "eng"
+    eng_dir.mkdir()
+    _write_scope(eng_dir, ["target.example"])
+    grid = {"units": [{"application_unit_id": 9, "host": "cdn.target.example",
+                       "port_class": "https", "path_prefix": "/", "deep_required": True,
+                       "families": []}],
+            "totals": {"units": 1, "cells": 0}}
+    monkeypatch.setattr(coverage_cmd, "load_config", lambda _flag: _cfg(eng_dir))
+    monkeypatch.setattr(coverage_cmd, "AssessmentClient", lambda *a, **k: _GridClient(grid))
+
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        coverage_cmd.run(SimpleNamespace(engagement_dir=str(eng_dir), route_threshold=6,
+                                         as_json=False, by_family=True))
+    assert "cdn.target.example (application-unit ids: 9)" in out.getvalue()
+
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        coverage_cmd.run(SimpleNamespace(engagement_dir=str(eng_dir), route_threshold=6,
+                                         as_json=True, by_family=True))
+    assert json.loads(out.getvalue()) == grid
+    assert "out_of_scope" in err.getvalue()
+
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        coverage_cmd.run(SimpleNamespace(engagement_dir=str(eng_dir), route_threshold=6, as_json=False,
+                                         for_dispatch=True, host="cdn.target.example"))
+    assert "EXECUTION SCOPE" not in out.getvalue()
+    assert "cdn.target.example" in err.getvalue()
 
 
 # --------------------------------------------------------------------------- #

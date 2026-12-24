@@ -1600,8 +1600,10 @@ _KALI_VERB_NOTES: dict[str, tuple[str, ...]] = {
     ),
     "sweep-orphans": (
         "Host-side reconciler for `assessment_command_runs` rows stuck in status=running and terminal host-exec rows committed with output cleanup/integrity pending past --max-age-seconds. Run after a backend restart, host crash, or any window where finalize PATCHes may have failed.",
-        "Liveness probe: `docker exec <container> kill -0 <pid>` against the wrapper-recorded pid file at /tmp/vigil-pid-<run_uuid>.pid. run_uuid comes from the row's run_uuid column (stdout_path parsing kept only for older rows).",
-        "PID alive -> left alone (still-running). PID dead OR pid file missing -> finalized to status=lost via PATCH command-runs/{id}.",
+        "Liveness probe: `docker exec <container> kill -0 <pid>` against the wrapper-recorded pid file: /tmp/vigil-pid-<run_uuid>.pid for a kali run, /tmp/vigil-jobs/<run_uuid>.pid for the command-run row of a `kali job` (its stdout_path is under scans/kali/jobs/). run_uuid comes from the row's run_uuid column (stdout_path parsing kept only for older rows).",
+        "PID alive -> left alone (still-running). PID dead OR pid file missing -> finalized to status=lost via PATCH command-runs/{id}, except a `kali job` row whose job published its exit marker: it is skipped (reason=job-exit-marker) so `vigil assess kali job list` or `--scope jobs` records the real exit code.",
+        "A kali run retries its own finalize PATCH on 429, 5xx and transport failures and does not retry a refusal (another 4xx, a malformed receipt); when no attempt lands it saves the true outcome in scans/kali/<run_uuid>.finalize.json and says so on stderr. The sweep replays that saved outcome as the row's terminal status (replayed_finalize) at any row age, before any age or liveness check. A replay that fails transiently keeps the record for the next sweep (skipped_unverifiable); a replay the backend refuses finalizes the row lost at once (counted in finalized, printed reason=finalize-refused) with the refusal and the saved outcome at the head of its stderr_preview, and removes the record. A record whose row is already terminal can never apply: it is removed and named on stderr (stale_finalize_records).",
+        "Running rows younger than --max-age-seconds are not reconciled but are counted (skipped_young) and probed: one whose PID is dead is printed `finalizable` (young_finalizable), one with no readable pid file or whose liveness cannot be read `unverifiable` (young_unverifiable). When it is safe, the stderr note names a `--max-age-seconds N` that reaches the finalizable rows aged 60 s or more and only rows probed dead or live. It names none while any young row has no readable pid file: a run that has just started has not written one yet, and the sweep finalizes such a row lost.",
         "A terminal host-exec row with output_cleanup_status=pending or output_integrity_status=pending is aged only from server-owned output_recovery_observed_at, then receives an idempotent duplicate terminal PATCH. New finalizations stamp that clock with terminal state; migrated pending rows start a recovery baseline when first observed rather than fabricating historical commit time. Recovery counts only when the response proves the same numeric row id and terminal status, recovered_pending_output=true, valid non-pending cleanup/integrity outcomes, and a recognized terminal retention class. Empty, unknown, or transient suppression_pending retention is never accepted as recovery. Unproven recovery remains visible in skipped_unverifiable/pending_recovery_failed; deferred, warning, and integrity_failure outcomes increment recovered_degraded and require operator attention.",
         "Rows are skipped when Docker probing itself fails, since the command cannot distinguish a live job from an unavailable liveness check.",
         "--scope {command-runs|jobs|all} (default command-runs): `jobs` also reconciles stuck assessment_jobs rows (the async dtach-job lifecycle). For jobs the host-readable exit marker is authoritative (marker present -> completed/failed with its real exit code); PID gone with no marker -> lost. This converges any job the agent was killed before it could poll to completion.",
@@ -1837,9 +1839,10 @@ def _kali_verb_contract(verb: str) -> CommandContract | None:
             name="kali sweep-orphans",
             phase=_KALI_VERB_PHASES.get(verb, ()),
             summary=(
-                "Reconcile assessment_command_runs rows stuck in status=running "
-                "past a threshold age by probing the in-container PID and "
-                "finalizing dead rows to status=lost."
+                "Reconcile assessment_command_runs rows stuck in status=running: "
+                "replay a run's saved undelivered finalize at any age, and past a "
+                "threshold age probe the in-container PID and finalize dead rows "
+                "to status=lost."
             ),
             schema_name="argparse + CommandRunFinalize backend model",
             preferred_invocations=(
@@ -2109,6 +2112,21 @@ def _record_intel_contract(intel_type: str) -> CommandContract | None:
                 "waf": {"verdict": "none_detected", "hosts": ["api.example.com", "www.example.com"]},
             },
         })
+    common_mistakes = [
+        ("source", "use source_name"),
+        ("agent_name", "use source_name, or provenance.agent_name when provenance detail is useful"),
+    ]
+    # Keyed off the schema: a type that keeps its evidence path only under
+    # provenance refuses a top-level evidence_ref, the key the other types take.
+    provenance_fields = (
+        provenance_schema.get("properties") or {} if isinstance(provenance_schema, dict) else {}
+    )
+    if (
+        isinstance(properties, dict)
+        and "evidence_ref" not in properties
+        and "artifact_ref" in provenance_fields
+    ):
+        common_mistakes.append(("evidence_ref", "use provenance.artifact_ref"))
     return CommandContract(
         name=f"intel record {intel_type}",
         summary=f"Record one `{intel_type}` intel row via the intel record helper.",
@@ -2118,10 +2136,7 @@ def _record_intel_contract(intel_type: str) -> CommandContract | None:
         ),
         author_supplied_fields=tuple(author_fields),
         notes=tuple(notes),
-        common_mistakes=(
-            ("source", "use source_name"),
-            ("agent_name", "use source_name, or provenance.agent_name when provenance detail is useful"),
-        ),
+        common_mistakes=tuple(common_mistakes),
         examples=tuple(examples),
     )
 
@@ -2264,6 +2279,7 @@ def _dispatch_root_contract() -> CommandContract:
             "into closure and records its decision, while `agent done --status ...` is an "
             "explicit raw lifecycle write for recovery. "
             "`agent render-handoff` assembles the blob the next dispatch prompt pastes verbatim.",
+            "`agent list` prints the backend rows as JSONL on stdout; on stderr it names each listed in-progress dispatch registered at least 15 minutes ago with no command run, queue lease, client binding or handoff attributed to it, the shape of an agent that was never launched (advisory: a lane that has only read files looks the same). `resume-brief` lists the same state as `no-activity` rows.",
             "`agent start` defaults a missing --dispatch-mode from the role and reports it in the receipt's `defaults`, and accepts a newly-coined mode (advisory warn). "
             "--skills is optional: set it when the applicable skill is already known, otherwise the specialist selects one from the surface and names it in its handoff (the receipt reports `skills: self-selected`). The advisory overlap scan is default-on across in-progress and completed rows; it streams paged history, ranks the five displayed rows by relevance/findings produced with deterministic tie-breaks, and prints the total count. Use --allow-duplicate only when the overlap is intentional.",
             f"Verbs with their own contract entries: {', '.join(AGENT_VERBS)}.",
@@ -2429,7 +2445,7 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
                 "A 404 on a finding slug renders inline as 'slug missing (deleted or never recorded)' (distinct from 'fetch error: <reason>') instead of failing the whole render — the operator may have killed the finding between dispatch and handoff.",
                 "The dispatch row is fetched best-effort; when missing, the renderer falls back to the handoff row's metadata.",
                 "Every omission marker (findings, declared slugs, runtime issues, artifacts, the line and character caps) names `vigil assess agent render-handoff <agent-id> --max-lines 0`, which renders the complete record; a cut evidence excerpt names `vigil assess fetch findings/<slug>`.",
-                "**Lane basis:** a code-vuln-hunter states the queue lease it held or that it held none (non-covering); a code-variant-hunter states its frozen parent finding set, or that it had none: Phase 2 discovery, non-covering for Phase 3 assigned-file variant completeness.",
+                "**Lane basis:** a code-vuln-hunter states the files its packet assigned and the queue rows held under its agent_id (counted done and receipted, as `code-dispatch list --agent-id <agent-id>` lists them, so leases the lane fetched for itself count); it is called non-covering only when it held no queue row, and an unreadable queue listing is named instead of read as none. A code-variant-hunter states its frozen parent finding set, or that it had none: Phase 2 discovery, non-covering for Phase 3 assigned-file variant completeness.",
                 "Cross-reference: agent/operator-core.md 'Cross-Dispatch Continuity'.",
             ),
             common_mistakes=(
@@ -2480,7 +2496,7 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
             author_supplied_fields=(
                 "<prior-agent-id>",
                 "--task",
-                "--agent-id (optional replacement identity)",
+                "--agent-id (optional replacement identity; the same characters are refused as on `agent start --agent-id`)",
                 "--assessment-mode code|web (mixed roles only, when the prior dispatch recorded none)",
             ),
             notes=(
@@ -2549,7 +2565,7 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
                 "vigil assess agent start --from-json <payload.json> --dry-run ",
             ),
             author_supplied_fields=(
-                "--agent-id (optional; unique per dispatch; generated as <role>-<8 hex> when omitted)",
+                "--agent-id (optional; unique per dispatch; generated as <role>-<8 hex> when omitted; refused when it contains /, \\, ?, #, %, whitespace or a control character, or is `.`/`..`, because every per-id call addresses the dispatch by it in the URL path; the backend refuses the same ids with a 422, and a row registered under one before then closes with `agent close --dispatch-id <n>`)",
                 "--role (specialist role; operator role is reserved for phase coordination)",
                 "--dispatch-mode (optional; hypothesis-driven|item-iterating|deep-manual|variant-rotation|swarm; default: the role's first declared mode, reported in the receipt's `defaults`)",
                 "--assessment-mode code|web (required for exploit-developer and source-analyzer; proof-work supplies its authoritative route)",
@@ -2585,7 +2601,7 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
                 "captures the backend-derived Code Source Identity block immediately after "
                 "Runtime Identity.",
                 "Every start captures a canonical packet before native launch. Success receipts identify its immutable local path, SHA-256, bytes, lines, short launch_message, the `authorized_phase` the packet shipped (read that back before launching, because it is the authority grant the role gates enforce), `defaults` (each value the dispatch left to a default: dispatch_mode, a stamped hunt_scope or mindset_lens, self-selected skills), `not_recorded` (requested_model / requested_reasoning left unset), and `concurrency`: the in-progress dispatch count, `with_this_dispatch`, how many in-progress rows are past their role's stale threshold, and the client concurrency budget with its source. The budget defaults to 20, Claude Code's concurrent-subagent limit and the only client limit Vigil records, and is set with VIGIL_CLIENT_CONCURRENCY_BUDGET or `client.concurrency_budget`; past it stderr warns once and the dispatch is still recorded (advisory, never a refusal); an unreadable listing is reported as `unavailable`. --dry-run validates without capture or launch permission and prints the same facts followed by the rendered packet. Exact registration retries recover the same dispatch with launch_required=false; changed input under the same ID conflicts (a lane_file's content counts as input). Local materialization failures print no success receipt. The helper does not attest whether a native process started; inspect client bindings and execution before recovering an uncertain launch.",
-                "`authorized_phase` is NOT ordinary optional context — it is the authority grant the code role gates enforce, so it is always established before the packet renders. An explicit value always wins, because a dispatch is routinely authorized for a phase other than the campaign's current one (a proof-route packet is, by contract); a code audit tag (`code-hunt`, `code-verify`, ...) is stored as the code track phase it tags (`hunt`, `verify-variant`, ...) and that is echoed on stderr; any other spelling outside the canonical roster earns an ADVISORY and is recorded as authored, never refused. When the key is omitted — or carries a placeholder like 'not supplied' — `agent start` resolves the engagement's own track phase from scope.json (through the same roster reader `transition-phase` uses), stamps it, and echoes on stderr which track it came from. When scope.json cannot answer unambiguously — it is missing, two tracks are live and the role belongs to neither, or the track sits at unknown/repair-required/complete — a code-track or lease-bearing dispatch is REFUSED before anything is recorded, naming what scope.json held; any other dispatch carries the literal marker \"MISSING (malformed dispatch)\" and a WARN, and its packet's Authority block tells the specialist to ask for the phase before phase-gated work. `agent continue` of a packet captured with the marker keeps it the same way. A phase is never guessed: supply it in --prompt-context-json.",
+                "`authorized_phase` is NOT ordinary optional context — it is the authority grant the code role gates enforce, so it is always established before the packet renders. An explicit value wins (bar the code-variant-hunter cases below), because a dispatch is routinely authorized for a phase other than the campaign's current one (a proof-route packet is, by contract); a code audit tag (`code-hunt`, `code-verify`, ...) is stored as the code track phase it tags (`hunt`, `verify-variant`, ...) and that is echoed on stderr; any other spelling outside the canonical roster earns an ADVISORY and is recorded as authored, never refused. A code-variant-hunter with --finding-slugs renders a Variant Receipt Authority block, which is Phase 3 authority, so an omitted phase is stamped `verify-variant` whatever scope.json holds (echoed on stderr), and any other granted phase is refused before anything is recorded, naming the `--prompt-context-json '{\"authorized_phase\": \"verify-variant\"}'` fix or a Phase 2 pass without --finding-slugs. Without --finding-slugs no such block renders, which the role reads as Phase 2 historical discovery, so an omitted phase is stamped `hunt` whatever scope.json holds (echoed on stderr) and any other granted phase is refused, naming `--finding-slugs frozen` or the `{\"authorized_phase\": \"hunt\"}` fix. For every other dispatch, when the key is omitted — or carries a placeholder like 'not supplied' — `agent start` resolves the engagement's own track phase from scope.json (through the same roster reader `transition-phase` uses), stamps it, and echoes on stderr which track it came from. When scope.json cannot answer unambiguously — it is missing, two tracks are live and the role belongs to neither, or the track sits at unknown/repair-required/complete — a code-track or lease-bearing dispatch is REFUSED before anything is recorded, naming what scope.json held; any other dispatch carries the literal marker \"MISSING (malformed dispatch)\" and a WARN, and its packet's Authority block tells the specialist to ask for the phase before phase-gated work. `agent continue` of a packet captured with the marker keeps it the same way. Before any of this, a role that serves no track scope.json holds — a blue incident-response role (alert-triage-specialist, investigator, incident-verifier, ir-lead) on an engagement without a blue track, or a red role on a blue-only one — is REFUSED, naming the tracks scope.json holds. A phase is never guessed: supply it in --prompt-context-json.",
                 "Traffic classification remains explicit. Optional context fields include authorized_phase, target, hunt_scope, mindset_lens, depth_expectation, oob, auth_context, credential_id, prior_state, coverage, cleanup, human_reach_decision, role_specific_additions. "
                 f"hunt_scope is {' or '.join(HUNT_SCOPES)}: a {', '.join(sorted(HUNT_SCOPE_REQUIRED_ROLES))} dispatch without it (the role has no default breadth), or a breadth-carrying role ({', '.join(sorted(HUNT_SCOPE_ROLES))}) with another value, is refused before registration; an omitted value on a role with a per-role default is stamped (see helper defaults). "
                 f"On {', '.join(sorted(MINDSET_LENS_ROLES))} dispatches mindset_lens leads with a packet path under agent/rules/mindsets/ (`vigil assess list-mindsets`); a name with no packet draws a WARN; only a role whose lens is a constant is stamped one when it is omitted. "
@@ -2760,7 +2776,7 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
         return CommandContract(
             name="agent close",
             summary="Close a final handoff, or record failed-return recovery without losing checkpoint evidence.",
-            schema_name="GET dispatch-handoffs/{agent_id} + PATCH dispatches/{agent_id} + decision-record",
+            schema_name="GET dispatch-handoffs/{agent_id} + PATCH dispatches/{agent_id} (PATCH dispatches/by-id/{dispatch_id} with --dispatch-id) + decision-record",
             preferred_invocations=(
                 "vigil assess agent close <agent-id>",
                 "vigil assess agent close <agent-id> --reason \"ready handoff reviewed\"",
@@ -2768,6 +2784,8 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
                 "vigil assess agent close --all-ready --quiet",
                 'vigil assess agent close <agent-id> --status failed --reason "<observed return and execution state>"',
                 'vigil assess agent close <agent-id> --status blocked --reason "<durable work produced; scope left incomplete>"',
+                "vigil assess agent close --dispatch-id <n>",
+                'vigil assess agent close --dispatch-id <n> --status failed --reason "<observed return and execution state>"',
             ),
             author_supplied_fields=(
                 "<agent-id> (one or more; batch closes each ready/blocked handoff) — omitted with --all-ready",
@@ -2776,14 +2794,17 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
                 "--status (failed|blocked; only for an absent or checkpointed handoff, and only with --reason)",
                 "--all-ready (close every in-progress dispatch whose handoff is ready or blocked; derives the ids from backend state)",
                 "--quiet (drop the per-dispatch JSON; the stderr tally and the audit rows remain)",
+                "--dispatch-id (numeric dispatch id instead of an agent id; closes the way an agent-id close does)",
             ),
             notes=(
                 "Use only after observing the native worker return and checking owned execution ended. Run kali sweep-orphans, inspect command-run list and proof runs/jobs, and wait or stop active execution; proof-work reconcile reports durable proof blockers. Age or chat closure alone does not prove execution ended.",
                 "Normal close consumes ready/blocked handoffs. For absent or checkpointed handoffs, --status requires a nonblank --reason of at most 8192 characters; it records an operator-authored blocked handoff, preserves checkpoint evidence, and closes an in-progress dispatch terminally. Ordinary work may then continue; proof work requires release and a fresh claim.",
+                "A lane that finished its scope but left its handoff checkpointed is closed completed by promoting that checkpoint: write {agent_id, handoff_status: ready, expected_handoff_version} and run `agent handoff --from-json` (a partial update that keeps every checkpointed field), then `agent close`. The checkpointed refusal, a batch skip and an `--all-ready` that closes nothing print that exact payload with the version read.",
                 "--status failed means the lane returned NO usable output; --status blocked means it produced durable work (receipts, released leases, a checkpoint) but could not finish its scope. The operator_recovery stamp, the --reason requirement and the preserved checkpoint are identical for both — only the recorded terminal status differs, so a lane that did work is not filed as if it had done none.",
                 "Batch: list several agent-ids to close each in a resilient loop; a non-closable/checkpointed dispatch is reported and skipped, not fatal. --all-ready runs the same loop over the ids it selects.",
                 "--all-ready applies `reconcile-stale`'s closable predicate with NO age threshold — every in-progress dispatch whose handoff reads ready or blocked, so a wave that just returned is closable immediately. It cannot be combined with explicit agent ids (the ids come from backend state), with --status (that records a return which has no final handoff; close those by id), or with --completed-at (one time cannot be each selected dispatch's observed completion; list the ids instead). The selected ids print to stderr before the loop.",
                 "Close PATCHes the stable UNION of the dispatch row's slug list (the input/related scope `agent start --finding-slugs` recorded) and the handoff's own (what the specialist produced), because the raw route replaces the column — sending the handoff's list alone would drop an input slug its author did not repeat. A code-variant-hunter dispatch is exempt — its scope is the immutable parent-finding set the backend 409s any change to, so its produced slugs stay on the handoff.",
+                "--dispatch-id N closes the one dispatch with that numeric id (the `id` `agent list` prints) exactly as an agent-id close does: without --status it consumes a ready or blocked handoff (closed_dispatch_status, the slug union and the dispatch_closed_from_handoff decision); with --status and --reason it records an observed return. It refuses agent ids and --all-ready. It is the form every remedy prints for a row whose agent_id holds a character no URL path segment can carry (/, \\, ?, #, %, whitespace or control characters), which `agent start` and the backend refuse for new rows; such a row also closes by its agent id, read by listing and written by dispatch id. Its handoff cannot be written (handoff writes key on the agent_id), so its observed return writes no recovery handoff and records the reason on a dispatch_closed_by_id decision row, a final handoff is still closed without --status, and a checkpointed one cannot be promoted.",
                 "Records a dispatch_closed_from_handoff decision row so automated/stale closure stays auditable. Failed-return checkpoint updates compare the observed handoff version and refuse a concurrent newer return. Retrying the same failed recovery can complete a missing audit write without changing its completion timestamp.",
             ),
         )
@@ -2802,7 +2823,7 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
             ),
             notes=(
                 "Dry-run is the review surface: it groups stale rows by handoff availability/status.",
-                "Without --dry-run, only ready/blocked handoffs are closable; checkpointed or missing handoffs remain in-progress.",
+                "Without --dry-run, only ready/blocked handoffs are closable; checkpointed or missing handoffs remain in-progress, and a checkpointed row's skip_reason names the promotion that closes it (see `agent close`).",
                 "Terminal completed/blocked/failed/aborted dispatches without handoffs are also reported. Record an `agent decision --kind dispatch_reconciliation` carrying payload.agent_id to adjudicate an honest no-output terminal row without fabricating a handoff.",
             ),
         )
@@ -2842,7 +2863,7 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
                 ("finding_slugs", "array of string", "Slug strings only. The rich data stays on the findings; `render-handoff` fetches title and severity per slug."),
                 ("coverage_gaps", "array of object", "What this dispatch did NOT cover. Each entry: {area, reason, recommended_followup}."),
                 ("next_steps", "array of object", "What the next dispatch should do. Each entry: {action, target, recommended_agent, rationale}."),
-                ("runtime_issues", "array of object", "Tool/runtime problems that shaped the result. Each entry: {kind, tool_or_target, detail, severity}."),
+                ("runtime_issues", "array of object", "Tool/runtime problems that shaped the result. Each entry: {kind, tool_or_target, detail, severity}, all text; kind is required and any other key is refused before the write, because render-handoff shows each entry by its kind."),
                 ("working_artifacts", "array of object", "Files this dispatch produced. Each entry: {path, description, kind}, where `path` should be ENGAGEMENT-RELATIVE (`scans/acme_billing.txt`). Every path is stat'd against the engagement root: one that resolves INSIDE it reads `present` when the file exists (an absolute path inside the engagement is accepted) and `missing` when it does not; a path resolving outside the root, or a non-file URL, reads `out-of-engagement` because no artifact row can exist for it. Each in-engagement path is indexed as an artifact with this `kind` and, when the handoff names exactly one finding, linked to it; a path already indexed keeps its stored kind and finding link."),
                 ("open_questions", "array of string", "Free-text questions only the operator or human can answer (vendor-SaaS in/out, scope ambiguity, a missing credential)."),
                 ("recommended_next_agent", "string", "The role you would hand off to, from this dispatch's own perspective."),
@@ -2863,6 +2884,7 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
                 "An unknown key is rejected BY NAME before the request, on the create and the update path alike, so a misspelling fails loudly instead of being dropped behind a success receipt. The keys most often copied back out of a prior row are backend-managed and belong to nobody else: `handoff_version` (pass expected_handoff_version to guard instead), `last_checkpoint_at`, `created_at`, `id` (--agent-id addresses the row) and `engagement_id` (resolved from the engagement, never sent).",
                 "A payload carrying `expected_handoff_version` always takes the UPDATE route, even when it also carries a summary — the guard is a statement about an existing row, so it is refused when the agent_id has no handoff yet. Without the guard, a payload with a summary is an idempotent upsert (POST, then PATCH on a duplicate agent_id). Anything less is a partial update.",
                 "The receipt lists every `working_artifacts` path with its state (`present` / `missing` / `out-of-engagement`) and warns per unverifiable path. `checkpointed` and `blocked` keep that a warning — an aborted write legitimately names a file it never finished. A `ready` write that claims an absent path exits NON-ZERO, and the row is stored first: the exit reports an unsubstantiated artifact claim, not a failed write, so re-run the same command once the files exist rather than re-authoring the handoff.",
+                "Each in-engagement `working_artifacts` path is indexed after the row commits. A path the artifact index refuses, or one that meets database write contention, is named on the response's `advisories` (`artifact_index_refused`, `artifact_index_contention`), printed on stderr as `agent handoff: advisory [<kind>] ...`; the handoff already landed, so do not repeat it — register the named paths with `artifact register`.",
                 "`render-handoff <agent-id>` reads this row, fetches each named finding, and emits the bounded markdown blob the next dispatch pastes.",
                 "ADVISORY: for a `blocked` handoff, and for any `blocker`-severity runtime issue, each `tool_or_target` is looked up as a command-run `tool_bin` attributed to this dispatch; runs that exist are named on stderr (count, ids, the `command-run list --agent-id <id> --tool-bin <bin>` that lists them), because a tool that executed is slow, dry or failing, not blocked. The handoff is written either way and nothing is refused.",
                 "JSON payload schema: agent/references/runtime-guides/handoff-schema.md.",
@@ -2919,7 +2941,7 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
                             "kind": "tool-degraded",
                             "tool_or_target": "app.acme.example",
                             "detail": "edge returned 429 above ~4 rps, so enumeration depth was capped",
-                            "severity": "medium",
+                            "severity": "warning",
                         }
                     ],
                     "working_artifacts": [
@@ -2995,7 +3017,7 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
                 "Preflight step 2 — the REACHES-A-REAL-THIRD-PARTY test. Ask whether success OR failure lands in a real inbox, queue, or audit trail, or notifies a real person who is not the researcher. POSITIVE (examples, not exhaustive): a live support/ticket queue a real agent reads and actions; an email, SMS, or push delivered to a non-researcher-owned address; a role/access request routed to a real approver; a pager/on-call alert; a post to a customer-visible channel (public comment, shared workspace, forum). NEGATIVE (examples, not exhaustive): a researcher-owned test identity — account, mailbox, or phone number the researcher provisioned and controls; a documented sandbox/staging environment with no live inbox behind it; a mock/stub queue that accepts the request but has no delivery path; a self-directed notification to the researcher's own test account. A proven-NEGATIVE endpoint is ORDINARY SURFACE — hunt it fully, it carries no side-effect risk. Step 1 should aim to reach one of these two answers; only genuine ambiguity after a thorough static pass proceeds.",
                 "Preflight step 3 — a HARD 1-3 LIVE-FIRE BUDGET, per endpoint/action, for the WHOLE ENGAGEMENT. If step 2 resolves POSITIVE, or static characterization leaves it genuinely unknown, you may spend 1-3 live requests to resolve the ambiguity, and you stop the instant either condition is met: the probe CONFIRMS the endpoint reaches a real third party, or the budget is exhausted. This is a prompt-enforced discipline and a WARN backstop — nothing in the CLI counts or blocks it — so hold yourself to it with the discipline of a hard cap anyway: it exists to bound the harm of a wrong 'unknown' call, not to license routine live-fire against notify-shaped endpoints. 1-3 is the GLOBAL CEILING; ENGAGEMENT.md may only TIGHTEN it for a program (cap at 1, or reinstate zero-fire for a named endpoint), never loosen it.",
                 "CROSS-DISPATCH RULE — check before every fire, and never re-spend. The budget is per endpoint/action for the whole engagement, NOT per dispatch and NOT per specialist: a fresh dispatch does not get a fresh budget, and two specialists must not each independently spend 3 against the same target. Before ANY live human-reach fire, query the authoritative kind-filtered log — `vigil assess fetch \"dispatch-decisions?kind=human_reach_decision\"` (it pages at 100 rows by default; grep the returned JSON for the target host/endpoint) — and if a row on that exact endpoint/action already carries a `payload.choice` of `pending` or `denied`, treat it as BLOCKED and do not fire, regardless of what your own dispatch has spent. The operator is expected to inject any open gate into the dispatch context before sending a specialist at the surface, so the state is inherited rather than rediscovered; check directly anyway.",
-                "RECORDING AND CONTINUATION GATE. Any specialist records the decision itself (same pattern as scope_decision) — see the human_reach_decision invocation above for the payload shape — and then does NOT continue live-firing that endpoint/action until the operator resolves it. Four resolution values, recorded on the decision row: `approved_continue` (proceed with further live-fire; rare — the operator has independent grounds the destination is safe), `approved_limited` (proceed under a named, narrower constraint), `denied` (do not fire again; permanently blocked for this endpoint/action), and `not_real_recipient` (the destination was confirmed NOT a real third party — this RETROACTIVELY LIFTS the cap for that endpoint and its siblings, reverting it to ordinary surface per the step-2 negative list). Irreversible and notifying side-effects are not proved by triggering them past this bounded, gated budget; firing past the budget, or past an open pending/denied gate, is the exact harm the preflight exists to prevent. This gate survives every exploit_policy value, `full_send` included, and applies per-action.",
+                "RECORDING AND CONTINUATION GATE. Any specialist records the decision itself (same pattern as scope_decision) — see the human_reach_decision invocation above for the payload shape — and then does NOT continue live-firing that endpoint/action until the operator resolves it. The operator records the resolution as a NEW row that supersedes the pending one, naming the same endpoint/action: `vigil assess agent decision --kind human_reach_decision --supersedes <pending row id> --choice <resolution> --payload-json '{\"endpoint\": \"<same>\", \"action\": \"<same>\"}' --surfaced-to-user`. The superseded pending row drops out of the default `dispatch-decisions?kind=human_reach_decision` listing, so the cross-dispatch check reads the resolution. Every row needs `choice`: `pending` or one of four resolution values (a missing or other value is refused at record time): `approved_continue` (proceed with further live-fire; rare — the operator has independent grounds the destination is safe), `approved_limited` (proceed under a named, narrower constraint), `denied` (do not fire again; permanently blocked for this endpoint/action), and `not_real_recipient` (the destination was confirmed NOT a real third party — this RETROACTIVELY LIFTS the cap for that endpoint and its siblings, reverting it to ordinary surface per the step-2 negative list). Irreversible and notifying side-effects are not proved by triggering them past this bounded, gated budget; firing past the budget, or past an open pending/denied gate, is the exact harm the preflight exists to prevent. This gate survives every exploit_policy value, `full_send` included, and applies per-action.",
                 "A malformed repro_rehearsal or blind_triage_verdict payload is refused naming each `payload.<field>` and what it accepts; an unknown QC-verdict field is named with a did-you-mean. `verdict` (both kinds) and `proof_mode` fold case (`accept@p2` -> `Accept@P2`, `Followed` -> `followed`).",
             ),
             common_mistakes=(

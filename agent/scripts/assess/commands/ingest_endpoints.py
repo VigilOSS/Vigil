@@ -6,6 +6,10 @@ coverage candidates; the backend derives the request-variant, coverage items,
 and the ``assessment_work_items`` row in a single transaction (ADR 0013 — no
 dual write). Out-of-scope / egress-blocked URLs are recorded directly in the
 backend work buffer as skipped/deferred rows via ``work-items/bulk``.
+
+The method is carried from the source: a ``METHOD URL`` line or a JSON row's
+``method``. A line or row that names no verb takes ``--method`` (the verb the
+producing tool actually sent) and otherwise records ``UNKNOWN``, never GET.
 """
 from __future__ import annotations
 
@@ -36,13 +40,18 @@ from assess.lib.classify_buckets import (
 from assess.lib.client import AssessError, AssessmentClient
 from assess.lib.config import input_path, load_config
 from assess.lib.params import (
+    UNKNOWN_HTTP_METHOD,
     extract_url_path,
     extract_query_params,
     extract_path_params,
     generate_params_sig,
     header_schema_from_headers,
+    recorded_method,
 )
 from assess.lib.scope import host_admitted, ingest_scope_filter
+
+# The verbs a `METHOD URL` line may name; `--method` stamps verb-less rows with one of the same.
+LINE_METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE")
 
 
 _EMPTY_ASSIGNMENT = {
@@ -144,9 +153,29 @@ def _gf_coverage_candidates(
 
 
 def register(subparsers) -> None:
-    p = subparsers.add_parser("endpoints", help="Ingest endpoint lines into assessment state")
+    p = subparsers.add_parser(
+        "endpoints",
+        help=(
+            "Ingest endpoint lines into assessment state: one URL, `METHOD URL`, or a "
+            "JSON row per line. A line that names no verb records method UNKNOWN "
+            "unless --method names the verb the producing tool sent."
+        ),
+    )
     p.add_argument("source", help="Source name (e.g. recon, katana)")
     p.add_argument("--file", type=input_path, dest="input_file", default=None, help="Read endpoints from file instead of stdin")
+    p.add_argument(
+        "--method",
+        dest="method",
+        default="",
+        type=str.upper,
+        choices=LINE_METHODS,
+        help=(
+            "Verb for lines and JSON rows that name none: the verb the producing tool "
+            "actually sent (e.g. GET for a crawler or fuzzer that issued GETs). Without "
+            "it such rows record method UNKNOWN; a route list extracted from an app, a "
+            "bundle or source code has no verb to claim."
+        ),
+    )
     p.add_argument(
         "--egress-blocked-hosts",
         type=input_path,
@@ -280,6 +309,9 @@ def run(args) -> dict:
     out_of_scope_count = 0
     out_of_scope_warned_hosts: set[str] = set()
 
+    default_method = recorded_method(getattr(args, "method", ""))
+    method_unknown = 0
+
     input_path = getattr(args, "input_file", None)
     input_stream = open(input_path, "r", encoding="utf-8") if input_path else sys.stdin
     count = 0
@@ -376,7 +408,7 @@ def run(args) -> dict:
                         file=sys.stderr,
                     )
                     continue
-                method = row.get("method") or "GET"
+                method = row.get("method") or default_method
                 url = row.get("url") or ""
                 url_path = row.get("url_path") or ""
                 override_type = row.get("type") or ""
@@ -406,17 +438,15 @@ def run(args) -> dict:
                     continue
             else:
                 parts = line.split(None, 1)
-                if len(parts) == 2 and parts[0].upper() in (
-                    "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE"
-                ):
+                if len(parts) == 2 and parts[0].upper() in LINE_METHODS:
                     method = parts[0].upper()
                     url = parts[1]
                 else:
-                    method = "GET"
+                    method = default_method
                     url = line
 
             url = url.split()[0] if url.split() else ""
-            method = method.upper()
+            method = recorded_method(method)
 
             if not url:
                 skipped_template += 1
@@ -457,6 +487,9 @@ def run(args) -> dict:
                     file=sys.stderr,
                 )
                 continue
+
+            if method == UNKNOWN_HTTP_METHOD:
+                method_unknown += 1
 
             if not url_path or url_path == "null":
                 url_path = extract_url_path(url)
@@ -683,6 +716,14 @@ def run(args) -> dict:
             f"`vigil assess work-buffer stats --by reason`.",
             file=sys.stderr,
         )
+    if method_unknown:
+        print(
+            f"[ingest] {method_unknown} row(s) named no verb and were recorded with method "
+            f"{UNKNOWN_HTTP_METHOD}, not GET. Record the verb as `METHOD URL` lines (or JSON rows "
+            f"with `method`) once it is known, or pass --method <VERB> when the producing "
+            f"tool actually sent that verb.",
+            file=sys.stderr,
+        )
     if backend_refused:
         print(
             f"[ingest] {backend_refused} row(s) the backend refused are not in the work "
@@ -699,6 +740,7 @@ def run(args) -> dict:
         )
     return {
         "ingested": count,
+        "method_unknown": method_unknown,
         "backend_refused": backend_refused,
         "write_uncertain": write_uncertain,
         "skipped": {

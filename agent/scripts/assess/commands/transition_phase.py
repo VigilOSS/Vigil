@@ -751,9 +751,9 @@ def _scope_gate_advisory(
 ) -> dict[str, str] | None:
     """Scope entries whose stage evidence is missing, on the edge that leaves the stage.
 
-    The per-scope-entry gate is advisory (ADR 0001 decision 2, ADR 0046
-    decision 3): it never refuses a transition, so the edge prints it rather
-    than leaving it to a separate `check-phase-readiness` run.
+    The per-scope-entry gate is advisory (ADR 0001 decision 2): it never
+    refuses a transition, so the edge prints it rather than leaving it to a
+    separate `check-phase-readiness` run.
     """
     report = coverage_checks.build_scope_gate_report(
         client, engagement_dir=engagement_dir, engagement_key=engagement_key, stage=stage,

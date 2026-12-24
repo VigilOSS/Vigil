@@ -42,6 +42,11 @@ from . import _common
 from ._common import _fetch_all, _parse_url
 from ..sql_like import escape_like
 
+#: The method a request variant or work item carries when its producer named no
+#: verb (a route list from an app or a bundle, a bare URL line). It is unknown:
+#: never GET and never read-only. Mirror of the CLI ``params.UNKNOWN_HTTP_METHOD``.
+UNKNOWN_HTTP_METHOD = "UNKNOWN"
+
 
 # ---------------------------------------------------------------------------
 # Enums / routing constants (ported verbatim from the former agent-side
@@ -294,9 +299,9 @@ def _upsert_work_item(connection, engagement_id: int, *, fields: dict[str, Any])
     if not queue_key:
         return None
 
-    method = str(fields.get("method") or "GET")
-    if method == "null":
-        method = "GET"
+    method = str(fields.get("method") or "").strip().upper()
+    if not method or method == "NULL":
+        method = UNKNOWN_HTTP_METHOD
     url_path = str(fields.get("url_path") or "")
     host = str(fields.get("host") or "")
     if not host:
@@ -389,11 +394,18 @@ def _upsert_work_item(connection, engagement_id: int, *, fields: dict[str, Any])
             content_type = excluded.content_type,
             content_length = excluded.content_length,
             request_body_truncated = excluded.request_body_truncated,
-            response_status = excluded.response_status,
-            response_headers = excluded.response_headers,
-            response_size = excluded.response_size,
-            response_snippet = excluded.response_snippet,
-            response_truncated = excluded.response_truncated,
+            -- An observation that carries no response (a verb-less re-ingest of a
+            -- crawled route) keeps the recorded response snapshot instead of erasing it.
+            response_status = CASE WHEN (excluded.response_status = 0 AND COALESCE(excluded.response_snippet, '') = '')
+                                 THEN assessment_work_items.response_status ELSE excluded.response_status END,
+            response_headers = CASE WHEN (excluded.response_status = 0 AND COALESCE(excluded.response_snippet, '') = '')
+                                  THEN assessment_work_items.response_headers ELSE excluded.response_headers END,
+            response_size = CASE WHEN (excluded.response_status = 0 AND COALESCE(excluded.response_snippet, '') = '')
+                               THEN assessment_work_items.response_size ELSE excluded.response_size END,
+            response_snippet = CASE WHEN (excluded.response_status = 0 AND COALESCE(excluded.response_snippet, '') = '')
+                                  THEN assessment_work_items.response_snippet ELSE excluded.response_snippet END,
+            response_truncated = CASE WHEN (excluded.response_status = 0 AND COALESCE(excluded.response_snippet, '') = '')
+                                    THEN assessment_work_items.response_truncated ELSE excluded.response_truncated END,
             type = excluded.type,
             source = excluded.source,
             params_key_sig = excluded.params_key_sig,

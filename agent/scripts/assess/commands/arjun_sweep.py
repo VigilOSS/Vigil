@@ -154,6 +154,9 @@ def run(args: argparse.Namespace) -> None:
         param_poor_only=bool(args.param_poor_only),
         stats=drop_stats,
     )
+    notice = arjun_select.unknown_method_notice(drop_stats)
+    if notice:
+        print(f"arjun-sweep: {notice}", file=sys.stderr)
     if not targets:
         msg = "arjun-sweep: 0 targets after gating."
         if rows and not args.include_unknown:

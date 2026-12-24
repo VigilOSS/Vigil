@@ -3,8 +3,8 @@
 - Status: Accepted — implemented in the verification route, the CLI, report readiness, the
   operator frontend and the exported report
 - Date: 2026-11-07
-- Amends: [ADR 0028](0028-producer-provenance-binds-proof-to-work.md), whose
-  terminal-verification rule assumed every verdict is reached by a dispatch.
+- Relates to: [ADR 0028](0028-producer-provenance-binds-proof-to-work.md), whose
+  receipt-backed terminal verification this decision leaves unchanged for every dispatch.
 
 ## Context
 

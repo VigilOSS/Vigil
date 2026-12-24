@@ -106,3 +106,13 @@ def test_merge_prints_the_target_verdict_effect(tmp_path, monkeypatch, capsys):
     err = capsys.readouterr().err
     assert "finding merge: VA-001 verdict effect claim_review (summary, workflow_status)" in err
     assert "claim_equivalence" in err
+
+
+def test_merge_prints_each_advisory_the_backend_returns(tmp_path, monkeypatch, capsys):
+    advisory = {"kind": "finding_anchor_lapsed",
+                "detail": "VA-002 is merged, so 1 admitted file(s) ... src/acme.py."}
+    _run(monkeypatch, tmp_path,
+         {"target": {"slug": "VA-001"}, "warnings": [], "advisories": [advisory]})
+
+    err = capsys.readouterr().err
+    assert f"finding merge: advisory [finding_anchor_lapsed] {advisory['detail']}" in err

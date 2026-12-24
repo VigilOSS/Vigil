@@ -12,14 +12,16 @@ import difflib
 import json
 import sys
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlencode
 
-from assess.lib.client import AssessmentClient, AssessError
+from assess.lib.client import AssessmentClient, AssessError, addressable_agent_id_problem
 from assess.lib.code_record_input import fail, refuse_duplicates
 from assess.lib.config import load_config
 from assess.lib.contract_registry import HANDOFF_SUMMARY_MAX_CHARS as _HANDOFF_SUMMARY_MAX_CHARS
 from assess.lib.render_containment import contain_separators
+from assess.lib.write_envelope import print_write_envelope_notes
 from assess.lib.contracts import (
     MIXED_ASSESSMENT_ROLES,
     current_dispatch_role,
@@ -30,11 +32,14 @@ from assess.lib.contracts import (
 from assess.commands.dispatch._shared import (
     ARTIFACT_PRESENT,
     IMMUTABLE_FINDING_SCOPE_ROLES,
+    OBSERVED_FAILED_CLOSE_TAIL,
+    agent_close_command,
     _utcnow_iso,
     _split_csv,
     _load_json_arg,
     resolve_engagement_artifact_path,
 )
+from assess.commands.dispatch.handoff_renderer import RUNTIME_ISSUE_FIELDS
 
 
 # Backend dispatch actions. The operator-facing CLI maps these to
@@ -170,6 +175,7 @@ def _build_register_payload(args) -> dict:
             args.agent_id = payload["agent_id"]
         else:
             fail("agent start", "--agent-id is required (or include 'agent_id' in --from-json)")
+    require_addressable_agent_id(str(payload["agent_id"]), verb="agent start")
     has_traffic_contract = (
         hasattr(args, "rate_budget")
         or hasattr(args, "no_target_traffic")
@@ -238,6 +244,26 @@ def _build_register_payload(args) -> dict:
     if isinstance(skills_value, list):
         payload["skills"] = ",".join(str(skill).strip() for skill in skills_value)
     return payload
+
+
+def require_addressable_agent_id(agent_id: str, *, verb: str) -> None:
+    """Refuse an agent_id that no per-id call could address once registered.
+
+    Every handoff, continuation and client-binding call addresses the dispatch
+    by its agent_id in the URL path, so a dispatch registered under one could
+    never be handed off or continued; only a by-id close reaches it. Refused
+    before the row exists. The character rule is the client's
+    ``addressable_agent_id_problem``, which mirrors the backend's.
+    """
+    what = addressable_agent_id_problem(agent_id)
+    if what:
+        fail(
+            verb,
+            f"agent_id {agent_id!r} {what}; every per-id call addresses the dispatch by its "
+            "agent_id in the URL path, so a dispatch registered under it could never be "
+            "handed off or continued. Nothing was recorded; pass an --agent-id without "
+            "/, \\, ?, #, %, whitespace or control characters (e.g. acme-recon-1).",
+        )
 
 
 def _non_canonical_vuln_classes(value: Any) -> list[str]:
@@ -578,10 +604,75 @@ def _list_dispatches(args) -> None:
     client, _ = _client_for(args)
     try:
         rows = client.list_dispatches(**filters)
+        advisories = _no_activity_advisories(client, rows)
     finally:
         client.close()
     for row in rows:
         print(json.dumps(row, ensure_ascii=False))
+    for line in advisories:
+        print(line, file=sys.stderr)
+
+
+#: Mirrors orchestrator/backend/app/services/assessment_memory.py
+#: `_NO_ACTIVITY_GRACE_MINUTES`, so `agent list` and `resume-brief` name the same
+#: dispatches as having no attributed activity; pinned by
+#: orchestrator/backend/tests/test_no_activity_grace_mirror.py.
+_NO_ACTIVITY_GRACE_MINUTES = 15
+
+
+def _minutes_since(value: Any) -> float | None:
+    try:
+        started = datetime.fromisoformat(str(value or "").strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - started).total_seconds() / 60.0
+
+
+def _no_activity_advisories(client: AssessmentClient, rows: list[dict]) -> list[str]:
+    """Name each listed in-progress dispatch nothing durable is attributed to yet.
+
+    `agent start` records the row; launching the agent is a separate act, and a
+    row whose agent never launched reads `in-progress` like a working lane until
+    the stale threshold a day or more later. Activity is what the resume brief
+    reads: a client binding, a handoff, a command run under the agent_id, or a
+    queue row leased to it. Advisory only — a launched lane that has only read
+    files looks the same — and a check that cannot be read says so instead of
+    calling the row idle.
+    """
+    lines: list[str] = []
+    for row in rows:
+        if str(row.get("status") or "") != "in-progress" or row.get("client_binding_count"):
+            continue
+        minutes = _minutes_since(row.get("dispatched_at"))
+        if minutes is None or minutes < _NO_ACTIVITY_GRACE_MINUTES:
+            continue
+        agent_id = str(row.get("agent_id") or "")
+        query = urlencode({"agent_name": agent_id, "limit": 1})
+        try:
+            active = (
+                client.get_handoff(agent_id) is not None
+                or bool(client.get(f"command-runs?{query}"))
+                or bool((client.get(f"code/analysis-queue?{query}") or {}).get("total"))
+            )
+        except AssessError as exc:
+            lines.append(
+                f"agent list: activity of in-progress dispatch {agent_id} could not be checked "
+                f"({str(exc).splitlines()[0]}); `vigil assess resume-brief` lists dispatches "
+                "with no attributed activity."
+            )
+            continue
+        if active:
+            continue
+        lines.append(
+            f"ADVISORY agent list: {agent_id} ({row.get('agent_role')}) was registered "
+            f"{int(minutes)} min ago and has no attributed command run, queue lease, client "
+            "binding or handoff. If its agent was never launched, close it with "
+            f"`{agent_close_command(agent_id, row.get('id'), OBSERVED_FAILED_CLOSE_TAIL)}` "
+            "and register the assignment under a fresh --agent-id."
+        )
+    return lines
 
 
 def _get_dispatch(args, extra: list[str]) -> None:
@@ -700,6 +791,15 @@ def _build_handoff_payload(args) -> dict:
             + ". Read `vigil assess contract agent handoff` or "
             "agent/references/runtime-guides/handoff-schema.md for the field set.",
         )
+    issue_problems = _runtime_issue_problems(loaded.get("runtime_issues"))
+    if issue_problems:
+        fail(
+            "agent handoff --from-json",
+            "; ".join(issue_problems)
+            + f". Each runtime_issues entry is an object with a non-empty kind and "
+            f"optional text keys, out of {{{', '.join(RUNTIME_ISSUE_FIELDS)}}} "
+            "(`vigil assess contract agent handoff`). Nothing was written.",
+        )
     expected_version = loaded.get("expected_handoff_version")
     if expected_version is not None and (
         type(expected_version) is not int or expected_version < 1
@@ -723,6 +823,37 @@ def _build_handoff_payload(args) -> dict:
             "coverage_gaps, next_steps, runtime_issues.",
         )
     return loaded
+
+
+def _runtime_issue_problems(entries: object) -> list[str]:
+    """Why each ``runtime_issues`` entry cannot be rendered as written, if it cannot.
+
+    `agent render-handoff` shows an entry by its ``kind``, and the backend
+    stores whatever objects arrive, so an entry written under other key names
+    reached the next dispatch as a bare placeholder with its content dropped.
+    Checked here, at the one point every create payload and patch passes
+    through, so the author fixes it while the text is still in hand.
+    """
+    if entries is None:
+        return []
+    if not isinstance(entries, list):
+        return ["runtime_issues must be an array of objects"]
+    problems: list[str] = []
+    for index, entry in enumerate(entries):
+        label = f"runtime_issues[{index}]"
+        if not isinstance(entry, dict):
+            problems.append(f"{label} is not an object")
+            continue
+        unknown = sorted(set(entry) - set(RUNTIME_ISSUE_FIELDS))
+        if unknown:
+            problems.append(f"{label} has unknown key(s) {', '.join(unknown)}")
+        kind = entry.get("kind")
+        if not isinstance(kind, str) or not kind.strip():
+            problems.append(f"{label} has no kind")
+        for key in RUNTIME_ISSUE_FIELDS[1:]:
+            if key in entry and not isinstance(entry[key], str):
+                problems.append(f"{label}.{key} must be text")
+    return problems
 
 
 def _record_handoff(args) -> None:
@@ -780,9 +911,7 @@ def _record_handoff(args) -> None:
             {"path": path, "state": state} for path, state in artifact_states
         ],
     }, ensure_ascii=False))
-    for entry in row.get("derived") or []:
-        if isinstance(entry, dict):
-            print(f"agent handoff: derived {entry.get('field')} — {entry.get('detail')}", file=sys.stderr)
+    print_write_envelope_notes("agent handoff", row)
     for note in tool_notes:
         print(note, file=sys.stderr)
     _report_handoff_artifact_states(

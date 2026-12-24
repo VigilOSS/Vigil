@@ -218,6 +218,19 @@ const detail: CoverageItemDetail = {
     created_at: "2026-09-21 10:00:00",
     updated_at: "2026-09-21 10:00:00",
     relation: "endpoint",
+  }, {
+    id: 4,
+    technique_key: "sqli-orders",
+    technique: "SQLI",
+    target_kind: "host",
+    target_ref: "shop.acme.example",
+    reason: "Spent; the orders chain answered it.",
+    retry_state: "settled",
+    evidence_ref: "",
+    notes: "",
+    created_at: "2026-09-22 10:00:00",
+    updated_at: "2026-09-22 10:00:00",
+    relation: "host",
   }],
 };
 
@@ -365,6 +378,8 @@ describe("CoverageTab", () => {
     expect(within(record).getByText("scans/orders-idor.txt")).toBeTruthy();
     fireEvent.click(within(record).getByRole("button", { name: /^Blocked techniques/ }));
     expect(within(record).getByText("Waiting on a dependency")).toBeTruthy();
+    expect(within(record).getByText("Settled, not an open wall")).toBeTruthy();
+    expect(within(record).getByText(/1 open wall · 1 settled/)).toBeTruthy();
     expect(within(record).getByText("This endpoint")).toBeTruthy();
     fireEvent.click(within(record).getByRole("button", { name: /^Request/ }));
     expect(within(record).getByRole("link", { name: "Open request variant #44" }).getAttribute("href")).toBe(

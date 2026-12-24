@@ -17,6 +17,7 @@ from assess.lib.code_record_input import fail
 from assess.lib.config import load_config
 from assess.lib.contracts import render_contract_epilog
 from assess.lib.json_inputs import parse_optional_inline_json
+from assess.lib.write_envelope import print_write_envelope_notes
 
 
 # The backend rejects link_kind=root_cause on the generic /links route (it must
@@ -496,6 +497,7 @@ def run(args) -> None:
             effect = verdict_effect_line("finding link", slug, result)
             if effect:
                 print(effect, file=sys.stderr)
+            print_write_envelope_notes(f"finding link: {slug}", result)
 
     if len(slugs) == 1 and results:
         print(json.dumps(results[0], indent=2, ensure_ascii=False))

@@ -468,6 +468,23 @@ def test_a_network_finding_with_no_evidence_is_still_warned(
     assert "no evidence_ref set" in err
 
 
+def test_a_directory_evidence_ref_records_with_a_final_export_warning(
+    tmp_path, monkeypatch, capsys
+):
+    """The index takes a directory, so the record proceeds; final submission
+    export needs one file, so the author hears that now rather than at export."""
+    (tmp_path / "scans" / "acme-capture").mkdir(parents=True)
+    fake = _run_record(
+        tmp_path, monkeypatch, _network_payload(evidence_ref="scans/acme-capture")
+    )
+    err = capsys.readouterr().err
+
+    assert len(fake.posts) == 1
+    assert fake.posts[0][1]["evidence_ref"] == "scans/acme-capture"
+    assert "finding record: warning — evidence_ref 'scans/acme-capture' is a directory" in err
+    assert "final submission export needs one file" in err
+
+
 # -- Defect: the record door refused provenance the update door accepted ------
 
 

@@ -14,11 +14,14 @@ later satisfies the wall, link it with
 ``vigil assess finding link <unblocking-finding-slug> --link-kind unblocks
 --target-kind blocked_technique --target-ref <technique_key>`` so the unblock
 path is first-class (the finding points AT the blocked-technique key this verb
-emits/derives).
+emits/derives). The link only records the relationship; nothing reads it to
+close the wall. Then re-record the row under its ``--technique-key`` with
+``--retry-state settled``, which is what takes it off the open walls.
 """
 from __future__ import annotations
 
 import argparse
+import difflib
 import hashlib
 import json
 import re
@@ -40,16 +43,78 @@ RETRY_STATES: tuple[str, ...] = (
     "blocked",
     "blocked_on_dependency",
     "needs_authorization",
+    "settled",
 )
+
+# Mirrors the backend's app/retry_state.py: ``settled`` means the technique was
+# spent and its question answered, so the row is not an open wall. Every other
+# state, no_retry included, is a wall that still stands.
+SETTLED_RETRY_STATES: frozenset[str] = frozenset({"settled"})
+
+
+def is_open_wall(retry_state: object) -> bool:
+    return str(retry_state or "") not in SETTLED_RETRY_STATES
+
+
+# Spellings callers reach for that difflib would rank under a sibling flag
+# (``--technique-id`` is nearer ``--technique-key`` than ``--technique``).
+_FLAG_ALIASES: dict[str, str] = {
+    "--technique-id": "--technique",
+    "--status": "--retry-state",
+    "--state": "--retry-state",
+}
+
+
+class _BlockTechniqueParser(argparse.ArgumentParser):
+    """Answer a misspelled long option at ``block-technique``'s own scope.
+
+    argparse reports an unknown flag only after the required arguments are
+    satisfied, and then from the ROOT parser with the whole-tree usage. The check
+    runs before delegating, so the flag the caller meant is named even while
+    required arguments are still missing.
+    """
+
+    def parse_known_args(self, args=None, namespace=None):  # noqa: D102 - argparse override
+        from assess.cli import _ROOT_FLAGS_WITH_VALUE
+        from assess.commands.record_intel import _unknown_long_options
+
+        tokens = list(args or [])
+        unknown = [
+            name for name in _unknown_long_options(self, tokens)
+            if name not in _ROOT_FLAGS_WITH_VALUE
+        ]
+        if unknown:
+            options = sorted(opt for opt in self._option_string_actions if opt.startswith("--"))
+            named = []
+            for name in unknown:
+                near = _FLAG_ALIASES.get(name) or next(
+                    iter(difflib.get_close_matches(name, options, n=1, cutoff=0.6)), ""
+                )
+                named.append(f"{name} (did you mean {near}?)" if near else name)
+            print(
+                f"block-technique: unrecognized option(s): {', '.join(named)}\n"
+                "See: vigil assess contract block-technique (or block-technique --help)",
+                file=sys.stderr,
+            )
+            self.exit(2)
+        return super().parse_known_args(args, namespace)
 
 
 def register(subparsers) -> None:
-    block = subparsers.add_parser(
-        "block-technique",
-        help="Record a technique blocked on a target (account/device/credential/policy wall, WAF).",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=render_contract_epilog("block-technique"),
-    )
+    # argparse binds the parser class at `add_subparsers(parser_class=...)` time,
+    # so this leaf opts into its own class through a temporary factory swap (the
+    # mechanism `intel record` uses).
+    saved_parser_class = subparsers._parser_class
+    subparsers._parser_class = _BlockTechniqueParser
+    try:
+        block = subparsers.add_parser(
+            "block-technique",
+            help="Record a technique blocked on a target (account/device/credential/policy wall, WAF).",
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+            epilog=render_contract_epilog("block-technique"),
+        )
+    finally:
+        subparsers._parser_class = saved_parser_class
     block.add_argument(
         "--technique",
         required=True,
@@ -79,7 +144,9 @@ def register(subparsers) -> None:
         help=(
             "Stable upsert key (UNIQUE per engagement). Omit to derive "
             "'<technique>:<target_kind>:<target_ref>' so re-recording the same "
-            "block updates the row instead of duplicating it."
+            "block updates the row instead of duplicating it. One technique on "
+            "one target has one row: a write under another key is refused (409) "
+            "naming the existing row's key; pass that key to update it."
         ),
     )
     block.add_argument(
@@ -89,7 +156,11 @@ def register(subparsers) -> None:
         choices=RETRY_STATES,
         help=(
             "Reviewed state: pending | no_retry | retryable | blocked | "
-            "blocked_on_dependency | needs_authorization. Default: pending."
+            "blocked_on_dependency | needs_authorization | settled. Default: pending. "
+            "settled = the technique was spent and its question answered (not an "
+            "open wall); every other state is a standing wall. Change an existing "
+            "row's state by re-recording it under its --technique-key; settled "
+            "reopens the same way."
         ),
     )
     block.add_argument("--evidence-ref", dest="evidence_ref", default="", help="Optional engagement-relative evidence path.")
@@ -117,7 +188,7 @@ def register(subparsers) -> None:
 
     listing = subparsers.add_parser(
         "list-blocked-techniques",
-        help="List recorded blocked techniques for this engagement.",
+        help="List recorded blocked techniques: open walls first, settled rows apart.",
     )
     listing.add_argument("--json", dest="as_json", action="store_true", help="Emit raw JSON rows.")
     listing.add_argument(
@@ -276,26 +347,103 @@ def run_list(args) -> None:
     if not rows:
         print("# Blocked Techniques\n\n- none")
         return
-    lines = ["# Blocked Technique History" if history else "# Blocked Techniques", ""]
-    for row in rows:
-        if history:
+    if history:
+        lines = ["# Blocked Technique History", ""]
+        for row in rows:
             lines.append(
                 f"- #{row.get('id')} {row.get('technique_key') or '-'} "
                 f"[{row.get('event_kind') or '-'}] "
                 f"{row.get('from_retry_state') or '-'} -> "
                 f"{row.get('to_retry_state') or '-'}"
             )
-            reason = str(row.get("reason") or "").replace("\n", " ").strip()
-            if reason:
-                lines.append(f"  - reason: {reason[:200]}")
-            continue
-        target = f"{row.get('target_kind') or '-'}:{row.get('target_ref') or '-'}"
-        lines.append(
-            f"- #{row.get('id')} {row.get('technique') or '-'} "
-            f"[{row.get('retry_state') or '-'}] {target} "
-            f"(key={row.get('technique_key') or '-'})"
+            _append_reason(lines, row, full_read="list-blocked-techniques --history --json")
+        print("\n".join(lines))
+        return
+    open_rows = [row for row in rows if is_open_wall(row.get("retry_state"))]
+    settled_rows = [row for row in rows if not is_open_wall(row.get("retry_state"))]
+    lines = ["# Blocked Techniques", ""]
+    if not open_rows:
+        lines.append("- none open")
+    for row in open_rows:
+        _append_row(lines, row)
+    if settled_rows:
+        lines.extend(
+            [
+                "",
+                f"## Settled ({len(settled_rows)}): question answered, not an open wall. "
+                "Reopen one by re-recording its --technique-key with another --retry-state.",
+                "",
+            ]
         )
-        reason = str(row.get("reason") or "").replace("\n", " ").strip()
-        if reason:
-            lines.append(f"  - reason: {reason[:200]}")
+        for row in settled_rows:
+            _append_row(lines, row)
+    lines.extend(_shared_target_lines(rows))
     print("\n".join(lines))
+
+
+def _append_row(lines: list[str], row: dict) -> None:
+    target = f"{row.get('target_kind') or '-'}:{row.get('target_ref') or '-'}"
+    lines.append(
+        f"- #{row.get('id')} {row.get('technique') or '-'} "
+        f"[{row.get('retry_state') or '-'}] {target} "
+        f"(key={row.get('technique_key') or '-'})"
+    )
+    _append_reason(lines, row)
+
+
+_REASON_RENDER_LIMIT = 200
+
+
+def _append_reason(
+    lines: list[str], row: dict, *, full_read: str = "list-blocked-techniques --json"
+) -> None:
+    reason = str(row.get("reason") or "").replace("\n", " ").strip()
+    if not reason:
+        return
+    line = f"  - reason: {reason[:_REASON_RENDER_LIMIT]}"
+    hidden = len(reason) - _REASON_RENDER_LIMIT
+    if hidden > 0:
+        line += f" … [{hidden} more characters; full reason: `vigil assess {full_read}`]"
+    lines.append(line)
+
+
+def _shared_target_lines(rows: list) -> list[str]:
+    """Flag one technique on one target recorded under more than one key.
+
+    The backend refuses a new row for a technique and target that already has
+    one, but rows written before that check can still share a target, and their
+    retry states can disagree.
+    """
+    groups: dict[tuple[str, str, str], list[dict]] = {}
+    for row in rows:
+        target = (
+            str(row.get("technique") or "").strip().upper(),
+            str(row.get("target_kind") or "").strip().lower(),
+            str(row.get("target_ref") or "").strip().lower(),
+        )
+        groups.setdefault(target, []).append(row)
+    shared = [group for group in groups.values() if len(group) > 1]
+    if not shared:
+        return []
+    lines = [
+        "",
+        f"## {len(shared)} technique and target pair(s) recorded under more than one "
+        "technique_key (their retry states can disagree)",
+        "",
+    ]
+    for group in shared:
+        first = group[0]
+        keyed = ", ".join(
+            f"#{row.get('id')} {row.get('technique_key') or '-'} [{row.get('retry_state') or '-'}]"
+            for row in group
+        )
+        lines.append(
+            f"- {first.get('technique') or '-'} on {first.get('target_kind') or '-'} "
+            f"{first.get('target_ref') or '-'}: {keyed}"
+        )
+    lines.append(
+        "Reconcile by re-recording each stale row under its own key: "
+        "`vigil assess block-technique --technique-key <key> --technique <technique> "
+        "--target-kind <kind> --target-ref <ref> --reason \"...\" --retry-state <state>`."
+    )
+    return lines

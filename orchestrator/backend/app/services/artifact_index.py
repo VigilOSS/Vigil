@@ -409,7 +409,8 @@ def malformed_path_problem(value: str) -> str:
 
     Applied only when nothing exists at the path: a real file whose name holds a
     comma or `` - `` is still that file. KEEP IN SYNC with the CLI mirror
-    ``assess.lib.evidence_ref.malformed_path_problem``.
+    ``assess.lib.evidence_ref.malformed_path_problem``; pinned by
+    test_evidence_ref_malformed_path_mirror.
     """
     stripped = str(value or "").strip()
     if any(char in stripped for char in "*?[]"):
@@ -519,9 +520,11 @@ def _store_artifact(
         ):
             # A side-effect registration asserts no producer over a row that
             # already has one (or that a receipt cites): it neither re-attributes
-            # the bytes nor meets the immutable-attribution refusal after the
-            # write it rides on has committed.
+            # the bytes, nor relabels the stored producer's role, nor meets the
+            # immutable-attribution refusal after the write it rides on has
+            # committed.
             producer_agent_id = None
+            producer_agent_role = None
             producer_command_run_id = None
         if (
             not command_capture
@@ -1747,6 +1750,7 @@ def search_artifacts(
     *,
     query: str = "",
     finding: str = "",
+    linked_finding: str = "",
     kind: str = "",
     path: str = "",
     limit: int = 50,
@@ -1780,6 +1784,11 @@ def search_artifacts(
             "OR a.relative_path LIKE ? ESCAPE '\\')"
         )
         params.extend([canonical_finding, f"%{escaped_slug}%", f"%{escaped_slug}%"])
+    # ``linked_finding`` is the exact stored link (``related_finding_slug``), for
+    # callers that need a finding's linked rows rather than a ranked text match.
+    if linked_finding:
+        where.append("a.related_finding_slug = ?")
+        params.append(_normalize_related_finding_slug(linked_finding))
     # Optional ``kind`` filter (e.g. ``note``, ``ir-alert``, ``scan-report``).
     # No new index — v1 query volumes are small enough that a WHERE on ``kind``
     # is fine even with a full scan per engagement.

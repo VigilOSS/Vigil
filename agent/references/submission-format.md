@@ -245,7 +245,8 @@ pointers. It does not cross-reference other findings: a shared root cause is one
   analysis supports the description but does not replace proof.
 - **Hygiene warnings block; advisories do not.** A `hygiene_warnings` entry is a fact about the
   document (a leaked internal UUID, an absolute engagement path, a `cases.db` reference) and fails the
-  publish render closed. An `advisories` entry (step count, for example) is editorial: weigh it
+  publish render closed. An `advisories` entry (step count, or a command-run id or relative
+  engagement path such as `scans/...` in the body, which can also be target data) is editorial: weigh it
   against the checklist row it names and fix it at the finding if you agree. Both appear in
   `submission-context.json`, the `--json` summary, and OPERATOR DETAILS.
 

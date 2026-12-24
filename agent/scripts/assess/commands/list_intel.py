@@ -69,7 +69,15 @@ def register(subparsers) -> None:
         ),
     )
     p.add_argument("intel_type", nargs="?", default=None, help=f"Optional intel type ({types_list})")
-    p.add_argument("--q", dest="q", default="", help="FTS search query (uses /intel/search)")
+    p.add_argument(
+        "--q",
+        dest="q",
+        default="",
+        help=(
+            "FTS search query (uses /intel/search): a whole-word token match, so "
+            "'cable' matches 'cable channel' and '/api/v3/cable' but not 'applicable'"
+        ),
+    )
     p.add_argument(
         "--lead-status",
         choices=_LEAD_STATUSES,

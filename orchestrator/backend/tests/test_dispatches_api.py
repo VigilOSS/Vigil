@@ -711,3 +711,51 @@ def test_dispatch_rejects_continuation_parent_from_another_engagement(
     )
     assert response.status_code == 400, response.text
     assert "this engagement" in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "agent_id",
+    ["acme/recon-1", "acme\\recon", "recon?1", "recon#1", "recon%2F1", "acme recon", "recon\t1",
+     "recon\x07", ".", ".."],
+)
+def test_dispatch_create_refuses_an_agent_id_no_per_id_route_can_address(
+    client, isolate_settings, agent_id
+) -> None:
+    """Every per-id route keys on the agent_id in the URL path, so a row registered
+    under one of these could never be closed, read or handed off."""
+    _seed(client, isolate_settings)
+
+    response = _dispatch(client, agent_id=agent_id, agent_role="recon-specialist")
+
+    assert response.status_code == 422, response.text
+    assert "agent_id" in response.text
+    listed = client.get(f"{BASE}/dispatches", params={"role": "recon-specialist"}).json()
+    assert [row["agent_id"] for row in listed] == []
+
+
+def test_a_dispatch_whose_agent_id_holds_a_slash_closes_by_its_numeric_id(
+    client, isolate_settings
+) -> None:
+    """A row registered before the agent_id refusal stays closable: the by-id route
+    addresses it by the numeric dispatch id every receipt prints."""
+    engagement_id = _seed(client, isolate_settings)
+    created = _dispatch(client, agent_id="ACME-RECON-1", agent_role="recon-specialist")
+    assert created.status_code == 201, created.text
+    dispatch_id = int(created.json()["id"])
+    with db_module.get_connection() as connection:
+        connection.execute(
+            "UPDATE assessment_dispatches SET agent_id = ? WHERE engagement_id = ? AND id = ?",
+            ("acme/recon-1", engagement_id, dispatch_id),
+        )
+
+    closed = client.patch(
+        f"{BASE}/dispatches/by-id/{dispatch_id}", json={"status": "failed"}
+    )
+
+    assert closed.status_code == 200, closed.text
+    row = closed.json()
+    assert (row["id"], row["agent_id"], row["status"]) == (dispatch_id, "acme/recon-1", "failed")
+    assert row["completed_at"]
+    missing = client.patch(f"{BASE}/dispatches/by-id/{dispatch_id + 1000}", json={"status": "failed"})
+    assert missing.status_code == 404, missing.text
+    assert str(dispatch_id + 1000) in missing.json()["detail"]

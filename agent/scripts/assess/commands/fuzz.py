@@ -41,10 +41,11 @@ DEFAULT_TIMEOUT_SECONDS = 600
 DEADLINE_MARGIN_SECONDS = 15
 # What `campaign --job` adds to the config's run budget when --timeout is omitted.
 JOB_MARGIN_SECONDS = 300
-# The audit row's statement for a program with required attribution headers: the
-# attribution check cannot read a script run as `python3 -I <script>` (isolated
-# mode keeps a planted module in the writable staging directory off sys.path),
-# and the driver builds and fuzzes sealed source inside the runtime.
+# The audit row's statement for a program with required attribution headers,
+# used when the attribution check cannot classify the staged driver's requests
+# from its text: the driver builds and fuzzes sealed source inside the runtime.
+# It runs as `python3 -I <script>` so isolated mode keeps a planted module in the
+# writable staging directory off sys.path.
 NO_TARGET_REQUESTS = (
     "fuzz runtime driver: builds, fuzzes and replays sealed source inside the runtime; "
     "it sends no request to a declared target"

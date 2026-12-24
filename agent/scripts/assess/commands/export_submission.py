@@ -148,6 +148,7 @@ from assess.lib.finding_render import (
     details_object,
     engagement_relative as _engagement_relative,
     hygiene_warnings as _hygiene_warnings,
+    internal_reference_advisories,
     operator_authority_citation,
     operator_authority_reason,
     operator_authority_stamp,
@@ -501,10 +502,20 @@ def _durable_evidence(
 
     indexed = artifact is not None
     indexed_present = bool(artifact and artifact.get("present"))
-    live_present = bool(
-        relative_path
-        and (Path(engagement_dir).expanduser().resolve() / relative_path).is_file()
+    live_path = (
+        Path(engagement_dir).expanduser().resolve() / relative_path if relative_path else None
     )
+    live_present = bool(live_path and live_path.is_file())
+    # The index and report readiness accept a directory of captured evidence, but
+    # a submission's durable proof is one file. Named first: registering or
+    # re-indexing a directory would never satisfy this gate.
+    if not reason and live_path is not None and live_path.is_dir():
+        reason = (
+            f"evidence_ref {relative_path!r} is a directory; final export needs one file. "
+            "Point evidence_ref at the captured file inside it with `vigil assess finding "
+            f"update {_nonempty(finding.get('slug')) or '<slug>'} --evidence-ref "
+            f"{relative_path}/<file>`"
+        )
     related_slug = _nonempty(artifact.get("related_finding_slug")) if artifact else ""
     linked = bool(
         artifact
@@ -585,6 +596,12 @@ def _target_readiness(client, slug: str) -> tuple[list[dict], list[str], str]:
     return target, advisories, ""
 
 
+def _evidence_missing_item(durable_evidence: dict) -> str:
+    """The durable-evidence gap, with the reason ``_durable_evidence`` found."""
+    reason = _nonempty(durable_evidence.get("reason"))
+    return "indexed, present evidence artifact" + (f" ({reason})" if reason else "")
+
+
 def _evaluate(
     finding: dict,
     platform: str,
@@ -659,7 +676,7 @@ def _evaluate(
     if not impact:
         missing.append("attacker-impact statement")
     if not durable_evidence["has_durable_proof"]:
-        missing.append("indexed, present evidence artifact")
+        missing.append(_evidence_missing_item(durable_evidence))
 
     workflow_status = _nonempty(finding.get("workflow_status")).lower()
     verification_status = _nonempty(finding.get("verification_status")).lower()
@@ -1269,8 +1286,10 @@ def _operator_details_block(ctx: _Render) -> list[str]:
             "",
         ]
     if ctx.draft and not ctx.resolved["has_durable_proof"]:
+        reason = _nonempty(ctx.resolved["durable_evidence"].get("reason"))
         lines += [
-            "[NEEDS: indexed, present evidence artifact inside this engagement]",
+            "[NEEDS: indexed, present evidence artifact inside this engagement"
+            + (f" — {reason}" if reason else "") + "]",
             "",
         ]
 
@@ -1941,6 +1960,18 @@ def run(args) -> None:
                 ),
                 attached,
             )
+        # Run ids and engagement paths the checklist bans, scanned on the same
+        # body the hygiene gate reads. Advisories: either can collide with target
+        # data, so they never fail the export.
+        declared_runs = detail_value(finding, "repro_runs", [])
+        advisories += internal_reference_advisories(
+            authored_body.decode("utf-8") if authored_body is not None else scan_markdown,
+            run_ids=[
+                *(row.get("id") for row in linked_runs),
+                *(declared_runs if isinstance(declared_runs, list) else []),
+            ],
+            engagement_dir=engagement_dir,
+        )
         if not draft and hygiene_warnings:
             raise AssessError(
                 f"export submission: cannot render a FINAL {platform} submission for {slug!r} "

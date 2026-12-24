@@ -1,6 +1,7 @@
 # ADR 0023 — Source and live proof enrich one finding
 
-- Status: Accepted — implemented; file/live merge into a verified target amended by [ADR 0039](0039-one-change-policy-decides-finding-verdict-effects.md)
+- Status: Accepted — implemented
+- Relates to: [ADR 0039](0039-one-change-policy-decides-finding-verdict-effects.md)
 - Date: 2026-09-12
 
 ## Context
@@ -19,6 +20,9 @@ other proof attach to that finding as first-class evidence.
 
 A file/live merge is allowed only when the file side has an unambiguous current
 source identity, and it preserves both source rows, evidence links, and history.
+Merge never resets the target's verdict (ADR 0039): into a verified live target a
+file/live merge would be a location change, so it is refused, and the operator merges
+the live finding into the file finding or reopens the target first.
 Materially different behavior, preconditions, affected components, or attacker
 outcomes are recorded as a linked variant rather than forced into the same claim.
 

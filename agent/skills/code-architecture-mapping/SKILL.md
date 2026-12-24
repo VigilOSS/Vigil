@@ -243,7 +243,9 @@ excludes: keep a well-evidenced low scorer and drop a high scorer the code does 
 
 `vigil assess contract code-record classify`, `... code-record modules`, `... code-record
 threat-model`, and `... code-dispatch queue` own the machine shapes; cite them in the handoff
-instead of copying templates. The architecture map holds:
+instead of copying templates. The architecture map holds the items below; its on-disk artifacts
+live under `tools/analysis-state/architecture/<repo-id>/<generation>/` (the Code Source Identity's `repo_id` and `repo_generation`), so
+each repository's architect writes its own and never another repository's:
 
 1. Module map (name, files, description, primary slot types).
 2. Product surface and entry catalog (surface evidence; per entry: location, type, reachability
@@ -251,18 +253,18 @@ instead of copying templates. The architecture map holds:
 3. Trust boundary map with `actor_capabilities`.
 4. File classification keyed by backend `file_id` (never path-only): tier, slot types, context
    tags, role, and the `entry_point_hops` / `security_history` facts.
-5. File analysis queue, `tools/analysis-state/file-analysis-queue.json`: one flat object per
+5. File analysis queue, `file-analysis-queue.json`: one flat object per
    admitted file (`file_id`, `file_path`), grouped by `batch_theme`, `priority` omitted (the
    backend queues each file at its stored `analysis_priority` and refuses a supplied value that differs),
    skip-classified files included so closeout records a reason; no batch wrappers, globs, or
    `context_id`.
-6. Call graph, `tools/analysis-state/call-graph.json` — advisory and unchecked, so downstream roles
+6. Call graph, `call-graph.json` — advisory and unchecked, so downstream roles
    confirm load-bearing edges in source.
 7. Ranked entry-point chains.
-8. Attack hypotheses, `tools/analysis-state/attack-hypotheses.json` — advisory; a wrong one costs
+8. Attack hypotheses, `attack-hypotheses.json` — advisory; a wrong one costs
    ordering, not coverage.
 9. Structural index integration: graph and chains build on the identity-bound index.
-10. Optional historical bug shapes, `tools/analysis-state/cve-bug-shapes.jsonl`, only when
+10. Optional historical bug shapes, `cve-bug-shapes.jsonl`, only when
     `code-history diff` shows a concrete vulnerable-to-fixed delta; the artifacts reference owns
     the field rules, the `check-shapes` run, and when to omit the file. Phase 2 reads absence as
     not applicable.

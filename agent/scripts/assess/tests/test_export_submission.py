@@ -40,7 +40,7 @@ from _fake_client import StubClient
 
 from assess.commands import export_submission
 from assess.lib.client import AssessError
-from assess.lib.finding_render import UNTRUSTED_DATA_NOTICE
+from assess.lib.finding_render import UNTRUSTED_DATA_NOTICE, internal_reference_advisories
 
 # An INTERNAL agent UUID (known from a command-run row) that must be FLAGGED (not
 # rewritten) when it leaks into the output.
@@ -3133,3 +3133,87 @@ def test_a_cited_file_shipped_as_an_attachment_is_not_advised(tmp_path, monkeypa
             "--attachment-id", "9")
 
     assert not any("negative-control" in a for a in _context(tmp_path)["advisories"])
+
+
+def test_final_refusal_and_draft_marker_name_the_evidence_reason(tmp_path, monkeypatch, capsys):
+    """The refusal carries the reason _durable_evidence already computed, not only
+    the bare item name, and so does the draft's [NEEDS] marker."""
+    fake = _FakeClient(
+        _finding(details=_complete_details(), evidence_ref="scans/idor-orders.txt"),
+        artifacts=[],
+    )
+    _install(monkeypatch, tmp_path, fake)
+    with pytest.raises(AssessError) as exc:
+        export_submission.run(_parse(["submission", "VA-047", "--platform", "bugcrowd"], str(tmp_path)))
+    assert "evidence artifact 'scans/idor-orders.txt' is not indexed" in str(exc.value)
+
+    export_submission.run(
+        _parse(["submission", "VA-047", "--platform", "bugcrowd", "--draft"], str(tmp_path))
+    )
+    capsys.readouterr()
+    marker = next(
+        line for line in _submission_path(tmp_path).read_text().splitlines()
+        if line.startswith("[NEEDS: indexed, present evidence artifact")
+    )
+    assert "is not indexed" in marker
+
+
+def test_final_names_a_directory_evidence_ref_as_a_directory(tmp_path, monkeypatch):
+    """A directory that exists is not 'no longer present on disk': final export
+    needs one file, and the refusal says so."""
+    (tmp_path / "scans" / "acme-capture").mkdir(parents=True)
+    fake = _FakeClient(
+        _finding(details=_complete_details(), evidence_ref="scans/acme-capture"),
+        artifacts=[
+            {
+                "id": 7,
+                "relative_path": "scans/acme-capture",
+                "present": True,
+                "related_finding_slug": "VA-047",
+            }
+        ],
+    )
+    _install(monkeypatch, tmp_path, fake)
+    with pytest.raises(AssessError) as exc:
+        export_submission.run(_parse(["submission", "VA-047", "--platform", "bugcrowd"], str(tmp_path)))
+    message = str(exc.value)
+    assert "'scans/acme-capture' is a directory" in message
+    assert "needs one file" in message
+
+
+def test_run_ids_and_engagement_paths_in_body_are_advisories(tmp_path, monkeypatch, capsys):
+    """A command-run id of this finding and a relative engagement path in the
+    pasteable body are named as advisories; they never fail a final export."""
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "scans").mkdir()
+    links = [{"finding_slug": "VA-047", "target_kind": "command_run", "target_id": 48213}]
+    command_runs = {48213: {"id": 48213, "command": "curl https://app.example.com/orders/1001",
+                            "intent": "reproduce", "return_code": 0}}
+    details = _complete_details(
+        evidence="Replayed in run 48213; the raw capture is in scans/acme-orders.out and "
+                 "the helper is tools/replay.sh.",
+    )
+    fake = _FakeClient(_finding(details=details), links=links, command_runs=command_runs)
+    _export(monkeypatch, tmp_path, fake, "submission", "VA-047", "--platform", "bugcrowd")
+    capsys.readouterr()
+
+    context = _context(tmp_path)
+    assert context["hygiene_warnings"] == []
+    advisories = "\n".join(context["advisories"])
+    assert "48213" in advisories
+    assert "scans/acme-orders.out" in advisories
+    assert "tools/replay.sh" in advisories
+
+
+def test_internal_reference_advisories_skip_step_numbering_urls_and_shipped_files(tmp_path):
+    """The renderer's own step numbers, a URL path and an existing engagement file
+    (left to the cited-but-unshipped advisory) are not internal references."""
+    (tmp_path / "scans").mkdir()
+    (tmp_path / "scans" / "acme.out").write_text("capture\n", encoding="utf-8")
+    body = (
+        "### Steps to Reproduce\n"
+        "2. Request https://app.example.com/scans/2 as member A\n"
+        "#### Step 3 — observe\n"
+        "The capture is scans/acme.out.\n"
+    )
+    assert internal_reference_advisories(body, run_ids=[2, 3], engagement_dir=str(tmp_path)) == []

@@ -226,8 +226,21 @@ def _database_needs_retry_state_migration(db_path: Path) -> bool:
         ).fetchone()
     if row is None:
         return False
-    table_sql = str(row[0] or "").lower()
-    return "check" not in table_sql or "retry_state in" not in table_sql
+    table_sql = str(row[0] or "")
+    return not _retry_state_check_present(table_sql) or bool(
+        _retry_states_missing_from_check(table_sql)
+    )
+
+
+def _retry_state_check_present(table_sql: str) -> bool:
+    lowered = table_sql.lower()
+    return "check" in lowered and "retry_state in" in lowered
+
+
+def _retry_states_missing_from_check(table_sql: str) -> tuple[str, ...]:
+    """Reviewed states a constrained table's CHECK does not yet accept."""
+
+    return tuple(state for state in RETRY_STATES if f"'{state}'" not in table_sql)
 
 
 def _database_needs_rate_lease_retirement(db_path: Path) -> bool:
@@ -642,6 +655,52 @@ def _migrate_blocked_technique_retry_state(
         warning_count=warning_count,
         backup_path=backup_path,
         report={"backup_path": str(backup_path), "mappings": mappings},
+    )
+
+
+def _widen_blocked_technique_retry_state_check(
+    connection: sqlite3.Connection, *, backup_path: Path
+) -> None:
+    """Rebuild a constrained table so its CHECK accepts every reviewed state.
+
+    Rows already hold reviewed states, so they are copied unchanged and no
+    history event is written; only the constraint moves.
+    """
+
+    _create_migration_history_tables(connection)
+    table_sql = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' "
+        "AND name = 'assessment_blocked_techniques'"
+    ).fetchone()[0]
+    added = _retry_states_missing_from_check(str(table_sql or ""))
+    if not added:
+        return
+    columns = (
+        "id, engagement_id, technique_key, technique, target_kind, target_ref, "
+        "reason, retry_state, evidence_ref, notes, provenance_json, created_at, "
+        "updated_at"
+    )
+    _create_blocked_techniques_table(
+        connection, table_name="assessment_blocked_techniques__retry_v1"
+    )
+    migrated_rows = connection.execute(
+        f"INSERT INTO assessment_blocked_techniques__retry_v1 ({columns}) "
+        f"SELECT {columns} FROM assessment_blocked_techniques"
+    ).rowcount
+    connection.execute("DROP TABLE assessment_blocked_techniques")
+    connection.execute(
+        "ALTER TABLE assessment_blocked_techniques__retry_v1 "
+        "RENAME TO assessment_blocked_techniques"
+    )
+    _record_schema_migration(
+        connection,
+        "blocked-technique-retry-state-add-" + "-".join(added),
+        from_version="retry-state-check",
+        to_version="retry-state-check+" + "+".join(added),
+        migrated_rows=migrated_rows,
+        warning_count=0,
+        backup_path=backup_path,
+        report={"backup_path": str(backup_path), "added_retry_states": list(added)},
     )
 
 
@@ -6236,9 +6295,18 @@ def init_db() -> None:
                 _migrate_dispatch_schema(connection, backup_path=dispatch_backup)
         if retry_state_backup is not None:
             with _protected_migration(connection):
-                _migrate_blocked_technique_retry_state(
-                    connection, backup_path=retry_state_backup
-                )
+                blocked_table_sql = connection.execute(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'assessment_blocked_techniques'"
+                ).fetchone()[0]
+                if _retry_state_check_present(str(blocked_table_sql or "")):
+                    _widen_blocked_technique_retry_state_check(
+                        connection, backup_path=retry_state_backup
+                    )
+                else:
+                    _migrate_blocked_technique_retry_state(
+                        connection, backup_path=retry_state_backup
+                    )
         if rate_lease_retirement_backup is not None:
             with _protected_migration(connection):
                 _migrate_rate_lease_history(

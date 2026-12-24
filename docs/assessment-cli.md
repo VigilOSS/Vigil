@@ -70,7 +70,8 @@ vigil assess resume-brief [--finding <slug>] [--q <text>] [--agent-id <id>] \
 
 One bounded JSON + markdown operating picture: your current operator checkpoint,
 finding queues, a recent-decisions ledger, surface and work-buffer rollups, stale
-dispatches, handoff gaps, the newest dispatch and handoff rows, command-history
+dispatches, handoff gaps, dispatches with no attributed activity since registration,
+the newest dispatch and handoff rows, command-history
 matches, indexed artifacts, and an intel section. A capped list prints
 `… showing N of M` and the command that returns the complete list; read the M before
 assuming the list is complete. `--all-cells` prints every input cell.
@@ -275,6 +276,13 @@ This records a blocked operator recovery handoff without losing checkpoint evide
 the dispatch as failed, and allows ordinary `agent continue`. Proof ownership instead requires
 release and a fresh claim after execution has ended. A timestamp alone is never evidence of return.
 
+A dispatch whose agent_id holds a character no URL path segment can carry (such as `/`) is
+unreachable by agent id in a URL; new ids like that are refused. `agent close '<agent_id>'` still
+finds such a row by listing, and close hints name it by its quoted agent id or by numeric id:
+`vigil assess agent close --dispatch-id <n>` consumes a ready or blocked handoff like any close,
+and `--status failed --reason "<observed state>"` records an observed return. That observed
+return writes no recovery handoff and records the reason on a `dispatch_closed_by_id` decision row.
+
 `reconcile-stale` lists in-progress dispatches older than the threshold and closes
 the ones whose handoff is `ready`/`blocked`. It always prints every candidate with
 `closed=true|false` and a `skip_reason`.
@@ -403,7 +411,7 @@ by an operator:
 | Command | Purpose |
 |---|---|
 | `vigil oob mint` | Mint a unique OAST nonce callback URL and record a probe row. |
-| `vigil oob poll --client <name>` | Parse the interactsh log and correlate callbacks to recorded probes; tags private/loopback/link-local callback sources as likely self-resolution (`source_class` in `--json`). |
+| `vigil oob poll --client <name>` | Parse the interactsh log and correlate callbacks to recorded probes; classifies each callback's source (`source_class` in `--json`): an HTTP source is the client the relay edge forwarded, a private/loopback/link-local HTTP source is tagged likely self-resolution, and a DNS hit through the relay is `relay_hop` (true source unknown). |
 | `vigil auth quarantine --identity <name>` | Quarantine a specific stored identity. |
 | `vigil auth keepalive --anchor-cookie <name>` | Fire one read-only authed GET per identity per interval to defeat an enterprise **idle** timeout, teeing a LIVE/DEAD verdict to a log. Anchor cookie names are engagement-specific and required. |
 | `vigil email <mailbox>` | Read recent messages from a local Mail.app mailbox — primarily to retrieve a short-lived email-verification code during authenticated testing. |

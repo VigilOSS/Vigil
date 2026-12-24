@@ -1,20 +1,25 @@
 # ADR 0038 — Live proof approval and verification history
 
-- Status: Accepted — implemented; finding-edit verdict effects amended by [ADR 0039](0039-one-change-policy-decides-finding-verdict-effects.md), protected approval added by [ADR 0048](0048-webauthn-confirms-exact-live-proof-approvals.md)
+- Status: Accepted — implemented
+- Relates to: [ADR 0036](0036-targeted-proof-does-not-create-a-web-campaign.md),
+  [ADR 0039](0039-one-change-policy-decides-finding-verdict-effects.md),
+  [ADR 0048](0048-webauthn-confirms-exact-live-proof-approvals.md)
 - Date: 2026-10-19
 
 ## Context
 
-ADR 0036 bound proof context to approval posture. Policy changes consequently made an
-otherwise unchanged task stale, while combining exact-work approval with `full_send` left
-revocation ambiguous. Finding edits also need to distinguish documentation enrichment from
-a changed claim without erasing the history of completed proof.
+Proof work (ADR 0036) needs live authority that is precise about what was approved. If
+approval posture were part of the work binding, a policy change would make an otherwise
+unchanged task stale; if exact-work approval and `full_send` were not ordered, revocation
+would be ambiguous. Finding edits after proof also need to be judged without erasing the
+history of completed proof.
 
 ## Decision
 
 Keep source, claim, parking transition, route, objective and admitted scope in the work binding.
-Evaluate live authority separately on every claim/progress/attachment. Ignore approval posture
-when comparing historical bindings; retain historical events unchanged.
+Approval posture is not part of it: evaluate live authority separately on every
+claim/progress/attachment, and ignore approval posture when comparing older bindings that
+recorded it; retain historical events unchanged.
 
 For web work, an exact-work revoke denies authority under every policy until exact-work
 re-approval. A stop follows successor preparations of the same finding and route, including
@@ -35,14 +40,13 @@ recorded authority without another human conversation.
 This is an audit assertion, not authenticated human identity. Revocation blocks authorized
 progress; canonical execution controls are still needed to stop an active command.
 
-Keep terminal proof-work history. Derive a separate renewed-verification obligation when a
-material edit invalidates prior runtime-backed verification. Same-verifier, evidence-preserving
-reproduction enrichment is attributed by dispatch identity resolved against canonical proof
-producers. It permits appending steps and reproduction runs while retaining each original list
-as an exact prefix, and filling empty evidence-reference or evidence-type fields. Replacing
-existing values requires review even when attributed to the same verifier. It preserves the
-original author and records claim digests in the edit audit. Other
-changes retain conservative verification/equivalence review; a receipt supports one verdict.
+Keep terminal proof-work history. Derive a separate renewed-verification obligation
+(`reverification_required`) when a material edit invalidates prior runtime-backed verification;
+the work item reads as stale while its lifecycle history stays intact. Which edits keep a
+verdict, need claim review or invalidate it is decided by the single change policy of
+ADR 0039, including same-verifier reproduction enrichment, which is attributed by dispatch
+identity resolved against canonical proof producers and may append steps and runs as exact
+prefixes. A receipt supports one verdict.
 
 ## Consequences
 

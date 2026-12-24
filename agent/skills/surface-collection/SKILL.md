@@ -28,6 +28,10 @@ cat "$ENGAGEMENT_DIR/scans/endpoints.txt" | vigil assess ingest endpoints recon
 cat "$ENGAGEMENT_DIR/scans/source-endpoints.txt" | vigil assess ingest endpoints source-analysis   # if source-analyzer wrote one
 ```
 
+Both files mix sources, so they carry no blanket verb: a `METHOD URL` line keeps the verb it
+names, and a bare URL records method `UNKNOWN`. Pass `--method GET` only for a file whose every
+URL a tool fetched with GET, such as a crawler's output.
+
 ### Step 2: Live Crawl via Katana
 
 Crawl depth, headless escalation, rate, exclusions and version-specific `--extra-args` are in
@@ -39,7 +43,7 @@ vigil assess kali katana \
   -o /engagements/$ENGAGEMENT_KEY/scans/katana_output.txt \
   --technique DISCOVERY --intent "live crawl of target.example" \
   --probe-kind fingerprint --phase collect --timeout 600
-cat "$ENGAGEMENT_DIR/scans/katana_output.txt" | vigil assess ingest endpoints katana
+cat "$ENGAGEMENT_DIR/scans/katana_output.txt" | vigil assess ingest endpoints katana --method GET
 ```
 
 - **Auth-aware.** When `vigil auth status` shows a usable credential with `use_for_requests: true`,

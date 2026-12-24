@@ -738,3 +738,29 @@ def test_legacy_sent_reply_is_unavailable_instead_of_rerendered(
 
     assert not _reply_path(tmp_path, 1).exists()
     assert fake.binary_gets == []
+
+
+def test_run_ids_and_engagement_paths_in_reply_body_are_advisories(tmp_path, monkeypatch, capsys):
+    """A run id of this finding and an engagement path in the pasteable reply body
+    reach the reply's advisory channel (stderr, THREAD HISTORY, --json) and never
+    fail a FINAL render, exactly as `export submission` treats them."""
+    (tmp_path / "scans").mkdir()
+    links = [{"finding_slug": "VA-047", "target_kind": "command_run", "target_id": 48213}]
+    command_runs = {48213: {"id": 48213, "command": "curl https://app.example.com/orders/1001",
+                            "intent": "retest", "return_code": 0}}
+    replies = [_reply(1, body="Retested in run 48213; capture in scans/acme-retest.out.", ask="Retest?")]
+    fake = _FakeClient(_finding(replies=replies), links=links, command_runs=command_runs)
+    _install(monkeypatch, tmp_path, fake)
+    args = _parse(["reply", "VA-047", "--seq", "1", "--json"], str(tmp_path))
+
+    export_reply.run(args)
+    captured = capsys.readouterr()
+
+    summary = json.loads(captured.out)
+    assert summary["hygiene_warnings"] == []
+    advisories = "\n".join(summary["advisories"])
+    assert "48213" in advisories
+    assert "scans/acme-retest.out" in advisories
+    assert "ADVISORY export-reply:" in captured.err
+    text = _reply_path(tmp_path, 1).read_text()
+    assert "48213" in _thread_history(text).split("**Advisories**", 1)[1]

@@ -189,3 +189,48 @@ def test_list_view_block_reason_equals_the_full_row_for_lenient_json(
     expected = full["VA-007"]["details"]["block_reason"]
     assert expected
     assert projected["VA-007"]["block_reason"] == expected
+
+
+def _link_command_run(client, slug: str) -> None:
+    linked = client.post(
+        f"{_base()}/findings/{slug}/links",
+        json={"link_kind": "related", "target_kind": "finding", "target_ref": "VA-002"},
+    )
+    assert linked.status_code in (200, 201), linked.text
+
+
+def test_list_view_relations_carry_provenance_and_links_of_the_full_rows(client, isolate_settings):
+    """``relations=true`` adds each row's provenance (as the full row has it) and
+    its recorded links (as `finding get` returns them), in a bounded number of
+    queries."""
+    _seed_ledger(client, isolate_settings)
+    _link_command_run(client, "VA-001")
+    full = {row["slug"]: row for row in client.get(f"{_base()}/findings").json()}
+
+    rows = _list(client, relations="true")
+
+    for row in rows:
+        assert set(row) == set(findings_module.FINDING_LIST_VIEW_FIELDS) | {"provenance", "links"}
+        assert row["provenance"] == full[row["slug"]]["provenance"]
+        assert row["links"] == client.get(f"{_base()}/findings/{row['slug']}").json()["links"]
+    by_slug = {row["slug"]: row for row in rows}
+    assert [link["target_ref"] for link in by_slug["VA-001"]["links"] if link["link_kind"] == "related"] == ["VA-002"]
+
+    engagement_id = _engagement_id()
+    queries: list[str] = []
+    with db_module.get_connection() as connection:
+        connection.set_trace_callback(queries.append)
+        try:
+            findings_module.list_finding_list_rows(engagement_id, relations=True)
+        finally:
+            connection.set_trace_callback(None)
+    assert len(queries) <= 4, queries
+
+
+def test_list_view_relations_need_the_list_view(client, isolate_settings):
+    _seed_ledger(client, isolate_settings)
+
+    response = client.get(f"{_base()}/findings", params={"relations": "true"})
+
+    assert response.status_code == 400
+    assert "view=list" in response.json()["detail"]

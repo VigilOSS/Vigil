@@ -141,6 +141,9 @@ def _prompt_source_checkout(application: Path) -> Path:
     (application / "orchestrator").mkdir(parents=True)
     (agent / "scripts").mkdir(parents=True)
     shutil.copy2(REPO_ROOT / "agent/scripts/render-operator-prompts.sh", agent / "scripts")
+    # The renderer embeds the specialist compaction contract in each Codex role.
+    (agent / "scripts" / "hooks").mkdir()
+    shutil.copy2(REPO_ROOT / "agent/scripts/hooks/pre-compact.sh", agent / "scripts" / "hooks")
     for name in ("operator-core.md", "operator-core-blue.md"):
         shutil.copy2(REPO_ROOT / "agent" / name, agent / name)
     for name in ("agents", "commands"):

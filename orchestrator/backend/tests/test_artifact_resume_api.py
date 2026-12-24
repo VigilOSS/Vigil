@@ -1947,6 +1947,70 @@ def test_terminal_no_handoff_count_is_the_true_total_past_the_scan_cap(
     assert len(dispatches["terminal_no_handoff"]) == 10
 
 
+def test_a_registered_dispatch_with_no_attributed_activity_is_its_own_state(
+    client, isolate_settings
+) -> None:
+    """`agent start` records a row and a packet; launching the agent is a separate act.
+
+    A dispatch whose agent was never launched sat `in-progress` beside working
+    lanes and was flagged only once it crossed the 24-48 h stale threshold. The
+    brief names it as soon as it has been idle past the grace window, by the
+    absence of everything a launched lane leaves: a command run, a queue lease,
+    a client binding, a handoff.
+    """
+    _write_engagement(isolate_settings["engagements_dir"])
+    assert client.get(f"/engagements/{ENGAGEMENT_KEY}").status_code == 200
+    base = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    idle_since = _minutes_before(base, 40)
+    lanes = ("idle", "fresh", "ran", "leased", "bound", "checkpointed", "done")
+    with sqlite3.connect(str(db_module.database_path())) as connection:
+        engagement_id = _engagement_row_id(connection)
+        for lane in lanes:
+            connection.execute(
+                "INSERT INTO assessment_dispatches "
+                "(engagement_id, agent_id, agent_role, task, dispatched_at, status) "
+                "VALUES (?, ?, 'code-vuln-hunter', 'review the acme batch', ?, ?)",
+                (engagement_id, f"acme-{lane}",
+                 _minutes_before(base, 1) if lane == "fresh" else idle_since,
+                 "completed" if lane == "done" else "in-progress"),
+            )
+        dispatch_ids = dict(connection.execute(
+            "SELECT agent_id, id FROM assessment_dispatches WHERE engagement_id = ?",
+            (engagement_id,),
+        ).fetchall())
+        connection.execute(
+            "INSERT INTO assessment_command_runs (engagement_id, run_uuid, command, tool_name, "
+            "agent_name, phase, started_at, completed_at, command_hash) "
+            "VALUES (?, 'acme-run', 'rg acme', 'rg', 'acme-ran', 'code-hunt', ?, ?, 'h')",
+            (engagement_id, idle_since, idle_since),
+        )
+        connection.execute(
+            "INSERT INTO code_analysis_queue (engagement_id, file_id, repo_generation, status, "
+            "assigned_agent) VALUES (?, 1, 1, 'processing', 'acme-leased')",
+            (engagement_id,),
+        )
+        connection.execute(
+            "INSERT INTO assessment_dispatch_client_bindings (engagement_id, dispatch_id, "
+            "binding_version, asserted_client, asserted_session_namespace, "
+            "asserted_client_handle, bound_at) VALUES (?, ?, 1, 'claude', 'acme', 'h-1', ?)",
+            (engagement_id, dispatch_ids["acme-bound"], idle_since),
+        )
+        connection.execute(
+            "INSERT INTO assessment_dispatch_handoffs (engagement_id, agent_id, agent_role, "
+            "summary, handoff_status, created_at, last_checkpoint_at) "
+            "VALUES (?, 'acme-checkpointed', 'code-vuln-hunter', 'acme progress', "
+            "'checkpointed', ?, ?)",
+            (engagement_id, idle_since, idle_since),
+        )
+
+    dispatches = client.get(f"{BASE}/resume-brief").json()["dispatches"]
+
+    assert [row["agent_id"] for row in dispatches["no_activity_dispatches"]] == ["acme-idle"]
+    assert dispatches["no_activity_dispatches_count"] == 1
+    assert dispatches["no_activity_dispatches"][0]["age_minutes"] >= 40
+    assert dispatches["no_activity_grace_minutes"] > 1
+
+
 def test_recommended_actions_keep_lifecycle_items_before_inspect_cap() -> None:
     actions = _recommended_actions(
         finding="VA-047",

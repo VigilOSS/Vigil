@@ -130,7 +130,7 @@ def test_finding_list_json_bounds_rows_and_points_to_complete_records(
 
     captured = capsys.readouterr()
     rows = json.loads(captured.out)
-    assert calls == ["findings?view=list&limit=3&offset=0", "findings/count"]
+    assert calls == ["findings?view=list&relations=true&limit=3&offset=0", "findings/count"]
     assert [row["slug"] for row in rows] == ["VA-001", "VA-002"]
     assert all("details" not in row and "notes" not in row for row in rows)
     assert rows[0]["_point_read"] == "vigil assess finding get VA-001"

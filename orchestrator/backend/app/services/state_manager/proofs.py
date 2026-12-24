@@ -35,7 +35,7 @@ VERIFICATION_AUDIT_RECORD_LIMIT = 100
 # dispatch could not record a correction at all — and a fact that settles a
 # finding while sitting OUTSIDE the sealed snapshot (a deployment config, a
 # vendor statement) has no receipt in this engagement that could carry it. ADR
-# 0019 lets the operator weaken a gate over their own engagement; what it does
+# 0043 lets the operator weaken this gate over their own engagement; what it does
 # not permit is doing so SILENTLY, so the waiver is a durable stamp naming the
 # intel row it rests on, and every verdict projection carries it. The superseded
 # key keeps the record when a later dispatch-verified verdict replaces it,

@@ -1223,10 +1223,15 @@ def list_repos(engagement_key: str) -> list[dict[str, Any]]:
 
 
 @router.get("/repos/review-progress")
-def list_repo_review_progress(engagement_key: str) -> list[dict[str, Any]]:
+def list_repo_review_progress(
+    engagement_key: str,
+    repo_id: int | None = Query(default=None, ge=1, description="Only this repository's row."),
+) -> list[dict[str, Any]]:
     engagement = get_engagement_or_404(engagement_key)
     with get_connection() as connection:
-        return code_analysis_support.repo_review_progress(connection, engagement.id)
+        return code_analysis_support.repo_review_progress(
+            connection, engagement.id, repo_id=repo_id
+        )
 
 
 @router.get("/repos/{repo_id}")
@@ -1339,6 +1344,14 @@ def list_files(
             "admitted_files_unqueued, admitted_files_unaccounted)."
         ),
     ),
+    structural_debt: Literal["unreviewed", "reviewed"] | None = Query(
+        default=None,
+        description=(
+            "Files whose structural index is degraded, unsupported or a truncated "
+            "artifact: unreviewed is the structural debt readiness counts; reviewed "
+            "is coverage's reviewed_structural_debt."
+        ),
+    ),
 ) -> dict[str, Any]:
     engagement = get_engagement_or_404(engagement_key)
     return code_analysis.list_code_files(
@@ -1360,6 +1373,7 @@ def list_files(
         context_tag=context_tag,
         client_bundle_conflict=client_bundle_conflict,
         accounting=accounting,
+        structural_debt=structural_debt,
     )
 
 
@@ -1611,9 +1625,14 @@ def list_queue_items(
 
 
 @router.get("/analysis-queue/stats")
-def get_queue_stats(engagement_key: str) -> dict[str, Any]:
+def get_queue_stats(
+    engagement_key: str,
+    repo_id: int | None = Query(
+        default=None, ge=1, description="Count only this published repository's queue rows."
+    ),
+) -> dict[str, Any]:
     engagement = get_engagement_or_404(engagement_key)
-    return code_analysis.queue_stats(engagement.id)
+    return code_analysis.queue_stats(engagement.id, repo_id=repo_id)
 
 
 @router.post("/analysis-queue/fetch")

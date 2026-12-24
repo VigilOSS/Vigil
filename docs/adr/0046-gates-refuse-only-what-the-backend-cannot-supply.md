@@ -4,38 +4,37 @@
   closeout and code readiness, the submission export, and the finding, handoff and
   client-binding write paths
 - Date: 2026-11-14
-- Amends: [ADR 0033](0033-verify-before-exploit-with-gated-sibling-and-chain-passes.md), whose
-  chain pass is now an advisory.
+- Relates to: [ADR 0033](0033-verify-before-exploit-with-a-gated-sibling-pass.md)
 
 ## Context
 
-An engagement review counted the refusals an operator or specialist hit on the way to a
-report. Several refused something the backend could have filled in itself, or a judgment
-no record could settle, and each cost a round trip that changed nothing:
+A refusal earns its round trip only when the caller can supply something the backend cannot.
+An engagement review counted the refusals an operator or specialist hit on the way to a report;
+several refused something the backend could fill in itself, or a judgment no record could
+settle, and each cost a round trip that changed nothing:
 
-- A severity that departs from its CVSS band blocked report readiness until a fresh
-  verification carried a five-field `severity_variance`, four of whose fields (the band,
-  the chosen severity, the verifier and a decision receipt) the verification already
-  determines. Only the reason is a human judgment.
-- The chain-construction gate refused `report` until any `exploit-developer` dispatch had
-  completed. Any dispatch satisfied it, so it proved nothing about chains, and an
-  engagement whose confirmed findings are genuinely independent had to force through it.
+- A severity that departs from its CVSS band, refused until a fresh verification carries a
+  five-field `severity_variance`, four of whose fields (the band, the chosen severity, the
+  verifier and a decision receipt) the verification already determines. Only the reason is a
+  human judgment.
+- A chain-construction gate that any completed `exploit-developer` dispatch satisfies, so it
+  proves nothing about chains, while an engagement whose confirmed findings are genuinely
+  independent has to force through it.
 - `collect`, `consume-test` and `verify` refused on an empty state (no services, an empty
   work buffer, no active findings). Each is a fact worth reading, never a reason to stop:
   the next phase is where the operator acts on it.
-- A critical or high code closeout that named fewer `cwe_coverage` families than the file
-  owes was refused, so lanes padded the payload with hand-written `effort: 0` entries that
-  carried no more information than the refusal.
-- The terminal `complete` edge reported a bare `report_not_ready` instead of the readiness
-  blockers, a walk across `report` and `complete` ran the terminal checks twice, and an
-  ungraded reportable finding was listed twice in readiness.
-- Report readiness, code readiness and `agent handoff` judged agent-written notes and handoff
-  summaries with a phrase detector: a severity word beside a vuln class or CWE, with no
-  recorded slug on the line or in the heading above, was reported as an unrecorded finding.
-- Finding and handoff writes refused values the rest of the write already stated: a verify
-  reason its structured check states, a kill or block reason the verify reason states, a
-  CVSS score its vector computes to, a handoff role its dispatch registered, and a client
-  binding identical to the current one.
+- A critical or high code closeout refused for naming fewer `cwe_coverage` families than the
+  file owes, which teaches lanes to pad the payload with hand-written `effort: 0` entries that
+  carry no more information than the refusal.
+- A terminal `complete` edge that reports a bare `report_not_ready` instead of the readiness
+  blockers, a walk across `report` and `complete` that runs the terminal checks twice, and an
+  ungraded reportable finding listed twice in readiness.
+- Agent-written notes and handoff summaries judged with a phrase detector (a severity word
+  beside a vuln class or CWE, with no recorded slug nearby, reported as an unrecorded finding).
+- Finding and handoff writes that refuse values the rest of the write already states: a verify
+  reason its structured check states, a kill or block reason the verify reason states, a CVSS
+  score its vector computes to, a handoff role its dispatch registered, and a client binding
+  identical to the current one.
 
 ## Decision
 
@@ -58,13 +57,9 @@ no record could settle, and each cost a round trip that changed nothing:
    receipt-backed confirmed or downgraded verification, refuses an authored value that
    contradicts them, and refuses a finding with no band departure or with a variance already on
    its current verification. `finding update` has no path that attaches one.
-2. **The chain pass is an advisory.** With two or more confirmed high or critical active
-   findings, the `report` and `complete` transitions name each one that no recorded attack
-   chain links (`chain_construction_unchained`), count the completed `exploit-developer`
-   dispatches, and point at `vigil assess chain list`. Whether a chain exists is an operator
-   and exploit-developer judgment; the advisory keeps it in view at the edge where it matters.
-   The sibling (variant) pass of ADR 0033 stays a blocker, because it reads which findings a
-   variant-rotation dispatch listed, a structured record of the pass that ran.
+2. **The chain pass is an advisory.** ADR 0033 decision 3 states it. The sibling (variant)
+   pass of ADR 0033 stays a blocker, because it reads which findings a variant-rotation
+   dispatch listed, a structured record of the pass that ran.
 3. **Empty-state edges are advisories.** `no_services`, `empty_work_buffer` and
    `no_active_findings` print the count and the command that inspects it, and the phase
    advances. A read that fails behind one of these checks, behind the verify edge's
@@ -106,13 +101,12 @@ no record could settle, and each cost a round trip that changed nothing:
    (`depth_floor_triggers`, overrideable like `pending_triggers`) name them until then.
    A family the closeout marks not applicable never raises one, and settles a pending one,
    whatever a receipt scored for it: the review has said the family cannot occur in that file
-   (a server-side family on a browser bundle). A close recorded before the backend raised
-   these triggers is not given them retroactively. Doing so once at startup raised several
-   hundred blocking triggers on one engagement's history, mostly server-side families on
-   browser bundles that the old review could not mark not applicable, and the operator
-   re-reviewed all of them. Those families are named instead as `untriggered_depth_shortfalls`
-   on the coverage gate and code readiness, grouped by tier and family with sample paths and
-   the verbs that act on one, and they never block.
+   (a server-side family on a browser bundle). A closeout stored without depth-floor triggers
+   is not given them retroactively: raising them in bulk puts hundreds of blocking triggers on
+   reviews that could not mark a family not applicable, mostly server-side families on browser
+   bundles. Those families are named instead as `untriggered_depth_shortfalls` on the coverage
+   gate and code readiness, grouped by tier and family with sample paths and the verbs that act
+   on one, and they never block.
    The effort warnings themselves stay advisory, and a number that overstates the review
    is not detected: the trigger routes the shortfall a closeout
    admits, it does not measure depth. `transition-phase --track code complete` still cannot
@@ -123,18 +117,17 @@ no record could settle, and each cost a round trip that changed nothing:
    crosses `report` and `complete` runs the terminal checks once, under `complete`, and an
    identical item is printed once. An ungraded reportable finding on a web engagement is one
    `unreviewed_findings` item, the one that says how to grade it.
-6. **Agent prose is not judged by phrase matching.** The notes and hunter-handoff
-   finding-prose advisories, the `agent handoff` summary warning and the scan-status
-   advisories that reported when the detector could not load are removed. A keyword shape on
-   free text missed rewordings and flagged lines that were not findings, so neither its
-   presence nor its silence was evidence. Whether notes or handoffs hold a finding nobody
+6. **Agent prose is not judged by phrase matching.** No readiness item, handoff warning or
+   advisory is raised from a keyword shape in agent notes or handoff summaries. A
+   keyword shape on free text misses rewordings and flags lines that are not findings, so
+   neither its presence nor its silence is evidence. Whether notes or handoffs hold a finding nobody
    recorded is a judgment the report-boundary `phase-qc` pass makes by reading them.
    Structured signals stay: a suspicious queue result blocks `verify-variant`, and a handoff
    names what it found in `finding_slugs`. The same holds for code-file obligations: the
    families a file's job adds beyond its slot types come from the architect's structured
    `context_tags`, never from words in its free-text `role` label. A classification that
-   records no tags (every file classified before tags existed, or one that omits the field
-   on a file that records none) is not read as "no tag applies": coverage and code readiness name each such file as
+   records no tags (one that predates tags, or one that omits the field on a file that
+   records none) is not read as "no tag applies": coverage and code readiness name each such file as
    `context_tags_unrecorded`, with the read that lists them all and the re-classify that
    records the tags, and an explicit empty list records that none apply. The read is the
    pointer's own set, scoped to the same repository, so its count and the files it lists
@@ -171,19 +164,13 @@ no record could settle, and each cost a round trip that changed nothing:
      `details.required_followup` is repeated by report readiness as
      `killed_finding_settling_test_outstanding`, because a `false_positive` leaves every
      report projection.
-   - The phrase-matched `kill_reason_reads_untestable` advisory, added on 2026-08-28
-     because verifiers killed findings whose experiment could not run (no second
-     organization for a cross-tenant check), is removed, and nothing structural replaces
-     it. The requirement that `false_positive` carry a counter_check with `completed: true`
-     and proof receipts from completed runs, and the `blocked` status for an experiment
-     that could not run, predate this decision; they were in force while the advisory
-     fired. Removing the phrase list is therefore a net removal of a check. It is accepted
-     because the list both missed rewordings and flagged kills that had run, so neither
-     its presence nor its silence was evidence. The backstops are the verifier's
-     independence (the backend refuses the dispatch that originated the finding as its
-     verifier) and the operator's and QC's reading of the kill reason and counter-check; a
-     kill recorded as `false_positive` whose experiment never ran is not caught by any
-     structural check.
+   - No phrase-matched check reads a kill reason. A `false_positive` verdict needs a
+     counter_check with `completed: true` and proof receipts from completed runs, and an
+     experiment that could not run (no second organization for a cross-tenant check) is
+     recorded as `blocked`. Beyond those, the backstops are the verifier's independence (the
+     backend refuses the dispatch that originated the finding as its verifier) and the
+     operator's and QC's reading of the kill reason and counter-check; a kill recorded as
+     `false_positive` whose experiment never ran is not caught by any structural check.
    - `confirmed` with a `new_severity` below the current band is recorded as `downgraded`,
      so the band movement lands on a `verified_downgraded` transition; it still needs the
      confirm_check every confirmed or downgraded verdict needs, and the refusal names it.
@@ -210,8 +197,6 @@ reporter's claim, never a measurement the backend confirms.
 - A report can be exported with a severity that departs from its CVSS band and no recorded
   reason. The divergence is still named in readiness and reaches submission QC, which judges
   whether the stated severity is defensible.
-- A report can be entered without any exploit-developer pass. The advisory names the
-  findings no chain links, which is a sharper prompt than the dispatch count it replaces.
 - A code file can close with families nobody reviewed. They are recorded as zero-effort gaps
   rather than hidden, the `--cwe-matrix` view lists every one, and on a critical or high
   file each is a depth-floor trigger the phase exit names until a directed pass that
@@ -229,6 +214,5 @@ reporter's claim, never a measurement the backend confirms.
   round trip for a value the backend already holds.
 - **Derive the variance reason as well.** Rejected: why a severity departs from its band is
   the one part of the record that is a human judgment; a generated reason would read as one.
-- **Satisfy the chain pass from recorded chains instead of dispatches.** Rejected as a gate:
-  an engagement with independent findings records no chain, so the gate would still have to
-  be forced; as an advisory the same signal steers without refusing.
+- **Judge kill reasons by phrase.** Rejected: a phrase list misses rewordings and flags kills
+  whose experiment ran, so neither its presence nor its silence is evidence.

@@ -30,11 +30,13 @@ from pathlib import Path
 
 __all__ = [
     "classify_evidence_ref",
+    "evidence_ref_directory_warning",
     "evidence_ref_exists",
     "evidence_ref_warning",
     "is_single_path_shaped",
     "malformed_path_problem",
     "warn_evidence_ref",
+    "warn_evidence_ref_directory",
 ]
 
 # Composite/prose separators — mirrors ``_COMPOSITE_REF_CHARS`` in the backend
@@ -71,7 +73,8 @@ def malformed_path_problem(ref: str) -> str:
     """What makes ``ref`` a pattern, a list or prose rather than one path, or ``""``.
 
     Mirrors ``artifact_index.malformed_path_problem`` (authoritative), which
-    refuses such a path at registration when nothing exists there.
+    refuses such a path at registration when nothing exists there; pinned by
+    test_evidence_ref_malformed_path_mirror.
     """
     stripped = (ref or "").strip()
     if any(char in stripped for char in "*?[]"):
@@ -90,24 +93,30 @@ def malformed_path_problem(ref: str) -> str:
     return ""
 
 
-def evidence_ref_exists(ref: str, engagement_dir: str, engagement_key: str) -> bool:
-    """True when ``ref`` resolves to something real on disk.
-
-    EXISTENCE, not file-ness: a directory holding a whole capture set is a valid
-    evidence_ref. Checks the ref as-is, relative to the engagement dir, and the
-    container-path form ``/engagements/<key>/…`` mapped back to the host — the three
-    forms an engagement-owned path legitimately arrives in.
-    """
-    ref = (ref or "").strip()
-    if not ref:
-        return False
+def _ref_candidates(ref: str, engagement_dir: str, engagement_key: str) -> list[Path]:
+    """The host paths ``ref`` may name: as-is, relative to the engagement dir, and
+    the container form ``/engagements/<key>/…`` mapped back to the host — the three
+    forms an engagement-owned path legitimately arrives in."""
     candidates = [Path(ref)]
     if engagement_dir and not Path(ref).is_absolute():
         candidates.append(Path(engagement_dir) / ref)
     prefix = f"/engagements/{engagement_key}/"
     if engagement_key and engagement_dir and ref.startswith(prefix):
         candidates.append(Path(engagement_dir) / ref[len(prefix):])
-    for candidate in candidates:
+    return candidates
+
+
+def evidence_ref_exists(ref: str, engagement_dir: str, engagement_key: str) -> bool:
+    """True when ``ref`` resolves to something real on disk.
+
+    EXISTENCE, not file-ness: the index and report readiness accept a directory
+    holding a whole capture set; final submission export needs one file, which
+    :func:`evidence_ref_directory_warning` says at write time.
+    """
+    ref = (ref or "").strip()
+    if not ref:
+        return False
+    for candidate in _ref_candidates(ref, engagement_dir, engagement_key):
         try:
             if candidate.exists():
                 return True
@@ -167,8 +176,8 @@ def evidence_ref_warning(
     return (
         f"evidence_ref '{ref}' is not a single engagement-local path (it reads as prose "
         "or joins several references), so NO artifact row is created for it; recording "
-        "anyway. Point evidence_ref at ONE captured path — a directory of captured "
-        "evidence is fine — put external links in details.references, and use `vigil "
+        "anyway. Point evidence_ref at ONE captured file (final submission export needs a "
+        "file, not a directory), put external links in details.references, and use `vigil "
         "assess finding link` / details.evidence for the rest."
     )
 
@@ -187,6 +196,51 @@ def warn_evidence_ref(
     stderr. NEVER raises and NEVER exits: the write proceeds either way.
     """
     warning = evidence_ref_warning(
+        ref, engagement_dir=engagement_dir, engagement_key=engagement_key
+    )
+    if warning:
+        print(f"{verb}: warning — {warning}", file=stream or sys.stderr)
+    return warning
+
+
+def evidence_ref_directory_warning(
+    ref: str, *, engagement_dir: str = "", engagement_key: str = ""
+) -> str:
+    """The final-export warning for a ref naming a directory, or ``""``.
+
+    Kept apart from the shape classification above: a directory is a valid ref
+    (the backend indexes it and report readiness accepts it), so this is not a
+    malformed shape. It only says what the one later gate that needs a file,
+    `export submission` in final mode, will refuse.
+    """
+    ref = (ref or "").strip()
+    if not ref or "://" in ref:
+        return ""
+    for candidate in _ref_candidates(ref, engagement_dir, engagement_key):
+        try:
+            if candidate.is_dir():
+                break
+        except OSError:
+            continue
+    else:
+        return ""
+    return (
+        f"evidence_ref '{ref}' is a directory; writing it anyway (the index and report "
+        "readiness accept a directory), but final submission export needs one file. "
+        "Point evidence_ref at the captured file inside it before exporting."
+    )
+
+
+def warn_evidence_ref_directory(
+    ref: str,
+    *,
+    verb: str,
+    engagement_dir: str = "",
+    engagement_key: str = "",
+    stream=None,
+) -> str:
+    """Print the directory warning for ``ref`` (if any) and return it. Never blocks."""
+    warning = evidence_ref_directory_warning(
         ref, engagement_dir=engagement_dir, engagement_key=engagement_key
     )
     if warning:

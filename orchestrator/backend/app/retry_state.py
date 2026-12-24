@@ -10,7 +10,20 @@ RETRY_STATES: tuple[str, ...] = (
     "blocked",
     "blocked_on_dependency",
     "needs_authorization",
+    "settled",
 )
+
+# ``settled``: the technique was spent and its question answered, so the row is
+# no longer an open wall. Every other state, ``no_retry`` included, is a wall that
+# still stands. Re-recording the row under its technique_key with another state
+# reopens it; history keeps both events.
+SETTLED_RETRY_STATES: frozenset[str] = frozenset({"settled"})
+
+
+def is_open_wall(retry_state: str) -> bool:
+    """Return whether a blocked-technique row still reads as a standing wall."""
+
+    return retry_state not in SETTLED_RETRY_STATES
 
 
 def map_legacy_retry_state(value: object) -> tuple[str, str]:

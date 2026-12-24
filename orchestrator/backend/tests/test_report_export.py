@@ -157,12 +157,14 @@ def _verify_finding(
     *,
     disposition: str = "confirmed",
     attempt: str = "",
+    runtime: bool = False,
 ) -> None:
     """Independently verify ``slug``, standing a real proof receipt behind it.
 
     ``attempt`` disambiguates a SECOND verification of the same finding: a
     material relationship change (a root-cause link) invalidates the standing
     confirmation, and re-confirming needs its own dispatch, run and receipt.
+    ``runtime`` stands a command receipt behind it instead of a source read.
     """
     suffix = f"-{attempt}" if attempt else ""
     verifier_id = f"VERIFY-{slug}{suffix}"
@@ -179,7 +181,7 @@ def _verify_finding(
         f"/engagements/{ENGAGEMENT_KEY}/assessment/assessment-runs",
         json={
             "run_uuid": f"report-export-{slug}{suffix}",
-            "run_kind": "code",
+            "run_kind": "shared" if runtime else "code",
             "producer_dispatch_agent_id": verifier_id,
         },
     )
@@ -193,16 +195,38 @@ def _verify_finding(
         },
     )
     assert linked.status_code == 200, linked.text
-    receipt = post_artifact_backed_source_observation(
-        client,
-        f"/engagements/{ENGAGEMENT_KEY}/assessment/proof-receipts",
-        json={
-            "run_id": run.json()["id"],
-            "evidence_kind": "source_observation",
-            "expected_result": "the report finding survives independent review",
-            "observed_result": "the report finding was independently reproduced",
-        },
-    )
+    if runtime:
+        command = client.post(
+            f"/engagements/{ENGAGEMENT_KEY}/assessment/command-runs",
+            json={
+                "run_uuid": f"report-export-verify-{slug}{suffix}",
+                "command": f"curl https://acme.example/{slug.lower()}",
+                "tool_name": "curl", "agent_name": verifier_id, "phase": "verify",
+                "status": "completed", "return_code": 0,
+                "started_at": "2026-09-25T12:00:00Z", "completed_at": "2026-09-25T12:00:01Z",
+                "stdout": "the report finding was independently reproduced",
+            },
+        )
+        assert command.status_code == 201, command.text
+        receipt = client.post(
+            f"/engagements/{ENGAGEMENT_KEY}/assessment/proof-receipts",
+            json={
+                "run_id": run.json()["id"], "evidence_kind": "command",
+                "command_run_id": command.json()["id"],
+                "observed_result": "the report finding was independently reproduced",
+            },
+        )
+    else:
+        receipt = post_artifact_backed_source_observation(
+            client,
+            f"/engagements/{ENGAGEMENT_KEY}/assessment/proof-receipts",
+            json={
+                "run_id": run.json()["id"],
+                "evidence_kind": "source_observation",
+                "expected_result": "the report finding survives independent review",
+                "observed_result": "the report finding was independently reproduced",
+            },
+        )
     assert receipt.status_code == 201, receipt.text
     completed = client.patch(
         f"/engagements/{ENGAGEMENT_KEY}/assessment/assessment-runs/{run.json()['id']}",
@@ -248,9 +272,9 @@ def _export(client, **body):
     )
 
 
-def _add_finding(client, payload: dict) -> None:
+def _add_finding(client, payload: dict, *, runtime: bool = False) -> None:
     _record_finding(client, payload)
-    _verify_finding(client, str(payload["slug"]))
+    _verify_finding(client, str(payload["slug"]), runtime=runtime)
 
 
 def test_report_export_writes_injected_report_and_registers_artifact(
@@ -440,11 +464,12 @@ def test_readiness_advises_on_steps_with_no_repro_runs(client, isolate_settings)
     }
     unbacked = _finding("VA-060", "Steps with nothing behind them", severity="critical")
     unbacked["details"].update(critical_cvss)
-    _add_finding(client, unbacked)
+    # Runtime-verified: a verdict resting only on source reads owes no run.
+    _add_finding(client, unbacked, runtime=True)
     backed = _finding("VA-061", "Steps with runs behind them", severity="critical")
     backed["details"].update(critical_cvss)
     backed["details"]["repro_runs"] = [_command_run(client, "readiness")]
-    _add_finding(client, backed)
+    _add_finding(client, backed, runtime=True)
 
     resp = client.get(f"/engagements/{ENGAGEMENT_KEY}/assessment/report-readiness")
     assert resp.status_code == 200, resp.text

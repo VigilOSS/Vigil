@@ -390,3 +390,15 @@ def test_a_real_group_action_still_dispatches() -> None:
 
     assert code == 0
     assert "--json" in out
+
+
+def test_intel_contract_names_provenance_artifact_ref_where_the_schema_has_no_evidence_ref():
+    """A type whose schema carries the evidence path only as provenance.artifact_ref
+    lists `evidence_ref` as a common mistake pointing there; a type that has a
+    top-level evidence_ref does not."""
+    from assess.lib.contracts import get_contract
+
+    note = dict(get_contract("intel record note").common_mistakes)
+    assert note["evidence_ref"] == "use provenance.artifact_ref"
+    tech = dict(get_contract("intel record tech-component").common_mistakes)
+    assert "evidence_ref" not in tech

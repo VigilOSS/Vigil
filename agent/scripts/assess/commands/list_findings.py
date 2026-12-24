@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import shlex
 import sys
@@ -68,6 +69,11 @@ _JSON_LIST_FIELDS = (
     "created_at",
     "updated_at",
 )
+# What --json rows carry beyond the list fields: the parsed provenance and the
+# links recorded on the finding, in `finding get`'s `links` shape (retired rows
+# included). The ledger serves both with ``relations=true`` in one batched read.
+_JSON_RELATION_FIELDS = ("provenance", "links")
+FINDING_LIST_RELATIONS = ("relations", "true")
 
 
 def register(subparsers) -> None:
@@ -276,12 +282,13 @@ def _json_omitted_notice(*, root_cause_group: bool) -> str:
     ]
     return (
         "finding list --json: each row carries only "
-        + ", ".join(fields)
-        + " and _point_read; every other finding field is omitted, including summary, "
-        "details (block_reason, chain_required, poc_request, poc_response, ...), notes, "
-        "provenance, evidence_ref, proof_receipts, reproduction_basis, next_test and "
-        "verification_audit. Read the complete record with "
-        "`vigil assess finding get <slug>` (each row's _point_read)."
+        + ", ".join([*fields, *_JSON_RELATION_FIELDS])
+        + " and _point_read (links are the relationships recorded on the finding, "
+        "retired rows included, so check retired_at); every other finding field is "
+        "omitted, including summary, details (block_reason, chain_required, poc_request, "
+        "poc_response, ...), notes, inbound_links, corroboration, evidence_ref, "
+        "proof_receipts, reproduction_basis, next_test and verification_audit. Read the "
+        "complete record with `vigil assess finding get <slug>` (each row's _point_read)."
     )
 
 
@@ -291,6 +298,40 @@ def compact_finding_list_row(item: dict) -> dict:
     if slug:
         row["_point_read"] = f"vigil assess finding get {shlex.quote(slug)}"
     return row
+
+
+def _json_finding_row(item: dict) -> dict:
+    """One --json row: the compact index row plus provenance and links."""
+    row = compact_finding_list_row(item)
+    for key in _JSON_RELATION_FIELDS:
+        if key in item:
+            row[key] = item[key]
+    return row
+
+
+def _attach_group_links(client, rows: list[dict]) -> list[dict]:
+    """A root-cause group page's links, read per finding on the page.
+
+    The group route carries each finding's provenance but not its links; the page
+    is bounded, so one `finding-links` read per row keeps the --json row shape the
+    same as the ledger listing's.
+    """
+    attached = []
+    for item in rows:
+        slug = str(item.get("slug") or "")
+        links = client.get_all_pages(f"finding-links?{urlencode({'finding_slug': slug})}")
+        if not isinstance(links, list):
+            raise AssessError(f"finding list: finding-links for {slug} did not return a JSON array")
+        # `finding-links` lists newest first; `finding get` and the ledger's
+        # relations list in recorded (id) order.
+        attached.append({
+            **item,
+            "links": sorted(
+                links,
+                key=lambda link: int(link.get("id") or 0) if isinstance(link, dict) else 0,
+            ),
+        })
+    return attached
 
 
 def _has_filter(args) -> bool:
@@ -452,6 +493,7 @@ def run(args) -> None:
                 limit=_effective_limit(args),
                 offset=int(getattr(args, "offset", 0)),
             )
+            page = dataclasses.replace(page, rows=_attach_group_links(client, page.rows))
         else:
             limit = _effective_limit(args)
             offset = int(getattr(args, "offset", 0))
@@ -463,6 +505,7 @@ def run(args) -> None:
                     "findings",
                     [
                         FINDING_LIST_VIEW,
+                        *([FINDING_LIST_RELATIONS] if args.json else []),
                         *_filter_params(args),
                         ("limit", str(request_limit)),
                         ("offset", str(offset)),
@@ -508,7 +551,7 @@ def run(args) -> None:
             warn_untrusted_data()
         print(
             json.dumps(
-                [compact_finding_list_row(item) for item in rows],
+                [_json_finding_row(item) for item in rows],
                 indent=2,
                 ensure_ascii=False,
             )

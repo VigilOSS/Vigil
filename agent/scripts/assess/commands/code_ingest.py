@@ -613,8 +613,8 @@ def register(subparsers) -> None:
         action="store_true",
         help=(
             "Include minified or bundled JavaScript/CSS (.min.*, .bundle.*, hashed *.chunk.*, "
-            "or a file whose line shape is minified) instead of only listing it in the "
-            "skipped manifest."
+            "or a file whose line shape is minified) at any size instead of only listing it "
+            "in the skipped manifest."
         ),
     )
     p.add_argument(
@@ -650,7 +650,12 @@ def register(subparsers) -> None:
         "--max-included-skipped-bytes",
         type=int,
         default=DEFAULT_MAX_INCLUDED_SKIPPED_BYTES,
-        help=f"Maximum size for an explicitly included skipped artifact (default {DEFAULT_MAX_INCLUDED_SKIPPED_BYTES}).",
+        help=(
+            "Maximum size for an explicitly included generated, binary-extension or "
+            f"skipped-directory file (default {DEFAULT_MAX_INCLUDED_SKIPPED_BYTES}). Minified "
+            "or bundled JavaScript/CSS is never capped. Each file the cap keeps out is named "
+            "on stderr with the value that admits it."
+        ),
     )
     p.add_argument(
         "--skipped-manifest",
@@ -785,7 +790,6 @@ class _SkipPolicy:
         self.args = args
         self.skip_dirs = _effective_skip_dirs(args)
         self._tool_output: dict[str, bool] = {}
-        self._minified_by_content: set[str] = set()
 
     def directory_reason(self, rel_dir: str, dirname: str) -> str | None:
         named = _named_skip_dir_reason(dirname, self.skip_dirs)
@@ -911,18 +915,18 @@ class _SkipPolicy:
         self.tree.capture(rel_path, retain_spool=False, chunk_consumer=shape.feed).close()
         if not shape.is_minified():
             return None
-        self._minified_by_content.add(rel_path)
         return 'minified_or_bundle'
 
-    def included_size_cap(self, rel_path: str) -> int | None:
+    def included_size_cap(self, skip_reason: str) -> int | None:
         """Byte cap on an explicitly included skipped file, or None for no cap.
 
-        The cap bounds artifacts a name rule skipped. A file skipped only for
-        its line shape is admitted source under every name rule, and a shipped
-        bundle repository consists of multi-megabyte chunks, so capping it would
-        leave `--include-minified` unable to restore the repository.
+        The cap bounds generated, binary-extension and skipped-directory
+        artifacts. Minified or bundled JavaScript/CSS is executed product code
+        whether a name rule or its line shape flagged it, and a shipped bundle
+        repository consists of multi-megabyte chunks, so capping it would leave
+        `--include-minified` unable to restore the repository.
         """
-        if rel_path in self._minified_by_content:
+        if skip_reason == 'minified_or_bundle':
             return None
         return _max_included_skipped_bytes(self.args)
 
@@ -984,21 +988,60 @@ def _expand_directory_include_patterns(repo_path: str, args) -> None:
     args.include_path = expanded
 
 
+_SIZE_CAPPED_INCLUDE_MARKER = "; include requested by "
+
+
+def _size_capped_includes(records: list[dict[str, object]]) -> list[tuple[str, str, int]]:
+    """(path, include reason, size) of each included file the size cap kept out."""
+    capped: list[tuple[str, str, int]] = []
+    for record in records:
+        reason = str(record.get("reason", ""))
+        if _SIZE_CAPPED_INCLUDE_MARKER not in reason:
+            continue
+        include_reason = reason.split(_SIZE_CAPPED_INCLUDE_MARKER, 1)[1].split(" but ", 1)[0]
+        capped.append((str(record["path"]), include_reason, int(record.get("size") or 0)))
+    return capped
+
+
 def _size_capped_include_patterns(records: list[dict[str, object]]) -> set[str]:
     """Patterns that DID match, but whose file exceeded the include size cap.
 
     Reporting those as "matched 0 files" would send the operator after a glob
     bug that is not there; the real remedy is --max-included-skipped-bytes.
     """
-    capped: set[str] = set()
-    for record in records:
-        reason = str(record.get("reason", ""))
-        marker = "include requested by include_path:"
-        if marker not in reason:
-            continue
-        remainder = reason.split(marker, 1)[1]
-        capped.add(remainder.split(" but ", 1)[0])
-    return capped
+    return {
+        include_reason.removeprefix("include_path:")
+        for _, include_reason, _ in _size_capped_includes(records)
+        if include_reason.startswith("include_path:")
+    }
+
+
+def _warn_size_capped_includes(records: list[dict[str, object]], args) -> None:
+    """Name every file an include asked for that the size cap kept out.
+
+    The census row alone reads like any other skip, so a run that dropped a
+    file the operator explicitly requested would otherwise look complete.
+    """
+    capped = _size_capped_includes(records)
+    if not capped:
+        return
+    count = len(capped)
+    print(
+        f"WARN code-ingest: {count} explicitly included file{' was' if count == 1 else 's were'} "
+        f"not ingested: {'it exceeds' if count == 1 else 'each exceeds'} "
+        f"--max-included-skipped-bytes {_max_included_skipped_bytes(args)} and is recorded "
+        "in the exclusion manifest only.",
+        file=sys.stderr,
+    )
+    for path, include_reason, size in capped:
+        print(f"  {path} ({size:,} bytes, requested by {include_reason})", file=sys.stderr)
+    largest = max(size for _, _, size in capped)
+    print(
+        f"  Re-run with --max-included-skipped-bytes {largest} to ingest "
+        f"{'it' if count == 1 else 'all of them'}. A changed admitted set advances the "
+        "repository generation.",
+        file=sys.stderr,
+    )
 
 
 def _report_unmatched_include_patterns(
@@ -1287,7 +1330,7 @@ def _admitted_source_paths(
                     raise SourceSnapshotRaceError(
                         f"{rel_path} changed while verifying the sealed source"
                     ) from exc
-                cap = policy.included_size_cap(rel_path)
+                cap = policy.included_size_cap(skip_reason)
                 if cap is not None and size > cap:
                     continue
                 if included_skip_reasons is not None:
@@ -1458,15 +1501,13 @@ def _collect_excluded_records(
                     _captured_skipped_record(rel_path, skip_reason, captured)
                 )
                 continue
-            max_bytes = policy.included_size_cap(rel_path)
+            max_bytes = policy.included_size_cap(skip_reason)
             if max_bytes is not None and captured.size > max_bytes:
                 records.append(
                     _captured_skipped_record(
                         rel_path,
-                        (
-                            f"{skip_reason}; include requested by {include_reason} but "
-                            f"size {captured.size} exceeds max {max_bytes}"
-                        ),
+                        f"{skip_reason}{_SIZE_CAPPED_INCLUDE_MARKER}{include_reason} but "
+                        f"size {captured.size} exceeds max {max_bytes}",
                         captured,
                     )
                 )
@@ -2087,6 +2128,7 @@ def run(args) -> None:
         print(f"WARN code-ingest: {warning}", file=sys.stderr)
     # A --dry-run must produce the same warnings as a real run, or the warning
     # is untestable by the operator before the generation is committed.
+    _warn_size_capped_includes(skipped_records, args)
     if _report_unmatched_include_patterns(
         matched_include_patterns,
         _size_capped_include_patterns(skipped_records),
@@ -2193,6 +2235,7 @@ def run(args) -> None:
             _REFRESH_SECONDS_PER_FILE * (len(files) + len(skipped_records))
             + captured_bytes / _REFRESH_BYTES_PER_SECOND,
         )
+        commit: object = None
         try:
             commit = client.post(
                 f'code/repos/{repo_id}/refresh/commit',
@@ -2215,6 +2258,17 @@ def run(args) -> None:
             repo_generation, committed_digest, committed_role = (
                 _require_refresh_commit_receipt(commit, requested_repo_id=repo_id)
             )
+        identical: list[dict[str, object]] | str = []
+        if committed_role == "analysis":
+            if commit is None:
+                identical = _identical_content_repos(client, repo_id)
+            else:
+                reported = commit.get("identical_content_repos") if isinstance(commit, dict) else None
+                identical = (
+                    [other for other in reported if isinstance(other, dict)]
+                    if isinstance(reported, list)
+                    else "the commit receipt carried no identical_content_repos"
+                )
 
         ctags_output = (
             engagement_dir
@@ -2349,6 +2403,59 @@ def run(args) -> None:
 
     if not lsp_ctags.get('available'):
         print("\nSymbol index: ctags not available", file=sys.stderr)
+    _warn_identical_content(
+        identical, repo_id=repo_id, repo_key=repo_key, repo_path=repo_path, admitted=len(files)
+    )
+
+
+def _identical_content_repos(client, repo_id: int) -> list[dict[str, object]] | str:
+    """The other active repositories holding this one's file hashes, or the read's error.
+
+    The commit receipt carries this list; a commit confirmed after a lost
+    response has no receipt, so the list is read back instead.
+    """
+    try:
+        rows = client.get(f"code/repos/review-progress?repo_id={int(repo_id)}")
+    except AssessError as exc:
+        return str(exc)
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict) and row.get("repo_id") == repo_id:
+            return [other for other in row.get("identical_content_repos") or [] if isinstance(other, dict)]
+    return f"code/repos/review-progress returned no row for repo {repo_id}"
+
+
+def _warn_identical_content(
+    identical: list[dict[str, object]] | str,
+    *,
+    repo_id: int,
+    repo_key: str,
+    repo_path: str,
+    admitted: int,
+) -> None:
+    """Say when a byte-identical copy of another repository was just ingested.
+
+    A copy under a new repo key owes the whole review again, so readiness reads
+    blocked on work already done elsewhere; `--role reference` keeps the copy
+    indexed and citable and drops the obligation.
+    """
+    if isinstance(identical, str):
+        print(
+            "NOTE code-ingest: could not check whether another repository holds the same "
+            f"files ({identical}); `vigil assess code-coverage` names identical repositories "
+            "under Repository Progress.",
+            file=sys.stderr,
+        )
+        return
+    for other in identical:
+        print(
+            f"WARN code-ingest: repo {repo_id} holds the same file hashes as repo "
+            f"{other.get('repo_id')} {other.get('repo_key')} ({other.get('repo_role')}), so "
+            f"its {admitted} admitted file(s) owe review a second time. If this copy is not "
+            "the one under review, re-ingest it as reference (indexed and citable, no "
+            f"coverage obligation): vigil assess code-ingest {shlex.quote(repo_path)} "
+            f"--repo-key {shlex.quote(repo_key)} --role reference",
+            file=sys.stderr,
+        )
 
 
 _LONG_LINE_FILES_NAMED = 5

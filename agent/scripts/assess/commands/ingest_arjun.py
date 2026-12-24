@@ -41,7 +41,7 @@ from assess.lib.bulk_ingest import DEFAULT_BULK_WRITE_SIZE, bounded_queue_key
 from assess.lib.classify_buckets import CLASSIFIER_VERSION, classify_from_fields
 from assess.lib.client import AssessmentClient
 from assess.lib.config import anchor_engagement_relative, load_config
-from assess.lib.params import extract_url_path, generate_params_sig
+from assess.lib.params import UNKNOWN_HTTP_METHOD, extract_url_path, generate_params_sig
 
 
 def register(subparsers: argparse._SubParsersAction) -> None:
@@ -83,6 +83,9 @@ def _match_existing_row(rows: list[dict], *, method: str, url_path: str, url: st
          URL is tried first. Method is part of this match because the SAME url
          can exist as both a GET and a POST work item.
       2. method + url_path, constrained to the SAME host.
+      Each of those tiers then tries an UNKNOWN-method row: the same route with
+      its verb unrecorded (ingest upgrades it in place once the verb is known),
+      before a row of another verb.
       3. url_path alone, constrained to the SAME host.
 
     Host equality on the fallbacks is checked on the parsed hostname (not a
@@ -92,14 +95,16 @@ def _match_existing_row(rows: list[dict], *, method: str, url_path: str, url: st
     """
     target_host = _host_of(url)
 
-    for row in rows:
-        if row.get("method") == method and row.get("url") == url:
-            return row
+    for candidate in (method, UNKNOWN_HTTP_METHOD):
+        for row in rows:
+            if row.get("method") == candidate and row.get("url") == url:
+                return row
 
-    for row in rows:
-        if row.get("method") == method and row.get("url_path") == url_path \
-                and _host_of(row.get("url") or "") == target_host:
-            return row
+    for candidate in (method, UNKNOWN_HTTP_METHOD):
+        for row in rows:
+            if row.get("method") == candidate and row.get("url_path") == url_path \
+                    and _host_of(row.get("url") or "") == target_host:
+                return row
 
     for row in rows:
         if row.get("url_path") == url_path and _host_of(row.get("url") or "") == target_host:
@@ -211,7 +216,8 @@ def _enrich_existing(row: dict, record: dict) -> tuple[dict, dict]:
         "service_id": row.get("service_id"),
         "coverage_item_id": row.get("coverage_item_id"),
         "auth_context": row.get("auth_context") or "anonymous",
-        "method": row.get("method") or method,
+        # arjun measured the row under a known verb; a verb-less row takes it.
+        "method": method if row.get("method") in (None, "", UNKNOWN_HTTP_METHOD) else row["method"],
         "url": row.get("url"),
         "url_path": row.get("url_path") or "",
         "host": row.get("host") or "",

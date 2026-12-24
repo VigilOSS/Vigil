@@ -40,6 +40,7 @@ from assess.lib.client import AssessmentClient
 from assess.lib.config import anchor_engagement_relative, load_config
 from assess.lib.discovery import denoise_hosts
 from assess.lib.kali import kali_exec, resolve_crawl_rate_limit
+from assess.lib.kali_cli import CRAWL_RATE_HARD_CAP
 from assess.lib.kali_output import (
     _apply_required_headers,
     _required_headers,
@@ -109,7 +110,8 @@ def register(subparsers) -> None:
                    help="katana -d crawl depth (default 4; the fleet crawl fans the whole live "
                         "set through one blocking call — raise to 5 for a focused re-crawl).")
     p.add_argument("--katana-rate", dest="katana_rate", default="",
-                   help="katana -rl req/s for the crawl. Default 10, hard-capped at 20, clamped "
+                   help="katana -rl req/s for the crawl. Default 10, hard-capped at 20 (no "
+                        "override here; `kali katana --allow-fast-crawl` crawls faster), clamped "
                         "DOWN to the program rate ceiling — so a deep crawl never rides katana's "
                         "built-in 150 req/s.")
     p.add_argument(
@@ -168,6 +170,28 @@ def _run_paths(cfg, run_uuid: str, name: str) -> tuple[Path, str]:
 
 def _warn(message: str) -> None:
     print(f"WARN: {message}", file=sys.stderr)
+
+
+def _katana_rate(requested, rate_cap) -> int:
+    """The crawl's -rl: ``resolve_crawl_rate_limit`` after this verb's own safety-cap clamp.
+
+    web-discovery has no ``--allow-fast-crawl``, so a value over the cap is clamped here
+    with a notice naming the overrides this verb does have; the resolver still applies the
+    default and the program ceiling.
+    """
+    try:
+        value = int(requested) if requested not in (None, "") else None
+    except (TypeError, ValueError):
+        value = None
+    if value is not None and value > CRAWL_RATE_HARD_CAP:
+        _warn(
+            f"--katana-rate {value} exceeds the {CRAWL_RATE_HARD_CAP} req/s safety cap; "
+            f"clamping to {CRAWL_RATE_HARD_CAP}. web-discovery always caps its crawl: lower "
+            "--katana-rate, or crawl the host with `vigil assess kali katana --allow-fast-crawl` "
+            "for a faster crawl."
+        )
+        requested = CRAWL_RATE_HARD_CAP
+    return resolve_crawl_rate_limit(requested, rate_cap=rate_cap, warn=_warn)
 
 
 def _host_dispatch(cmd, *, intent, tool_name, timeout, engagement_dir):
@@ -986,9 +1010,7 @@ def run(args) -> None:
             # program ceiling (rate_cap) when configured — so an uncapped fleet
             # crawl never rides katana's built-in 150 req/s. -rl is req/s and -rlm
             # is req/min (both single global token buckets); set both.
-            katana_rl = resolve_crawl_rate_limit(
-                args.katana_rate, rate_cap=rate_cap, warn=_warn,
-            )
+            katana_rl = _katana_rate(args.katana_rate, rate_cap)
             katana_cmd.extend(["-rl", str(katana_rl), "-rlm", str(katana_rl * 60)])
             extra_argv = shlex.split(args.katana_extra_args) if args.katana_extra_args else []
             katana_cmd.extend(_crawl_fence(scope_doc, live_urls, extra_argv))
@@ -1085,7 +1107,7 @@ def run(args) -> None:
 def _katana_records(katana_jsonl: Path) -> list[dict]:
     """Crawled, typed work-item rows from a katana JSONL file.
 
-    Emits ``{url, content_type}`` JSON rows (plus ``response_status``/``tech``
+    Emits ``{url, method, content_type}`` JSON rows (plus ``response_status``/``tech``
     when the crawl stored the response) so ingest-endpoints can thread the
     crawled Content-Type into `classify_type` — the typer was
     extension/path-shape-only without it. Dedups on URL, enriching the first
@@ -1095,7 +1117,9 @@ def _katana_records(katana_jsonl: Path) -> list[dict]:
     Metadata is OPTIONAL by construction: the crawl runs with `-or -ob` (omit
     response + body) so the response block is usually absent and only ``url`` is
     emitted — that bare-shape row still parses downstream. When a crawl IS run
-    with response storage, `content_type`/`status`/`tech` flow through."""
+    with response storage, `content_type`/`status`/`tech` flow through.
+    ``method`` is the verb katana's request record says it sent; a legacy shape
+    with no request record names none, so ingest records it UNKNOWN."""
     records: dict[str, dict] = {}
     with katana_jsonl.open("r", encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -1110,9 +1134,11 @@ def _katana_records(katana_jsonl: Path) -> list[dict]:
                 continue
             # katana -jsonl: {"request": {"endpoint": "..."}} or {"endpoint": "..."}.
             endpoint = ""
+            method = ""
             req = obj.get("request")
             if isinstance(req, dict):
                 endpoint = req.get("endpoint") or req.get("url") or ""
+                method = str(req.get("method") or "").strip().upper()
             endpoint = endpoint or obj.get("endpoint") or obj.get("url") or ""
             if not endpoint:
                 continue
@@ -1144,6 +1170,8 @@ def _katana_records(katana_jsonl: Path) -> list[dict]:
             if rec is None:
                 rec = {"url": endpoint}
                 records[endpoint] = rec
+            if method and not rec.get("method"):
+                rec["method"] = method
             if content_type and not rec.get("content_type"):
                 rec["content_type"] = str(content_type)
             if status is not None and rec.get("response_status") is None:

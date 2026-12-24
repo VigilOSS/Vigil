@@ -9,10 +9,13 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import os
+import shlex
 import sys
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+
+from assess.lib.client import addressable_agent_id_problem
 
 
 def _utcnow_iso() -> str:
@@ -134,6 +137,28 @@ LEASE_BEARING_ROLES = frozenset({"code-vuln-hunter"})
 #: Roles whose dispatch ``finding_slugs`` is an immutable scope the backend
 #: stores sorted and unique (a code-variant-hunter's parent finding set).
 IMMUTABLE_FINDING_SCOPE_ROLES = frozenset({"code-variant-hunter"})
+
+
+#: The observed-return tail of the close offered for a dispatch that never launched.
+OBSERVED_FAILED_CLOSE_TAIL = ' --status failed --reason "<observed state>"'
+
+
+def agent_close_command(agent_id: str, dispatch_id: object = None, tail: str = "") -> str:
+    """The `agent close` command that reaches this dispatch, ``tail`` appended.
+
+    An agent_id no URL path segment can carry is named by its numeric dispatch
+    id instead, the form that needs no shell quoting; when that id is not in
+    hand the agent_id is shell-quoted (the close then finds the row by listing).
+    The backend builds the same text (`state_manager/dispatches.py`); pinned by
+    orchestrator/backend/tests/test_addressable_agent_id_mirror.py.
+    """
+    if not addressable_agent_id_problem(agent_id):
+        target = agent_id
+    elif type(dispatch_id) is int and dispatch_id > 0:
+        target = f"--dispatch-id {dispatch_id}"
+    else:
+        target = shlex.quote(agent_id)
+    return f"vigil assess agent close {target}{tail}"
 
 
 def lane_coverage_basis(context: object) -> str:

@@ -180,7 +180,7 @@ def _work_row(url, path, **over):
     """A work-item row as every selection fixture writes it: a live, pending,
     param-less form. Each case overrides only the columns it exercises, so a
     row that deliberately carries an unusual column still spells it out."""
-    base = {"url": url, "url_path": path, "type": "form", "status": "pending",
+    base = {"url": url, "url_path": path, "method": "GET", "type": "form", "status": "pending",
             "live_status": "live", "query_params": "{}", "body_params": "{}", "path_params": "{}"}
     base.update(over)
     return base
@@ -194,6 +194,21 @@ def test_select_targets_live_only_by_default():
     ]
     out = arjun_select.select_targets(rows)
     assert out == [("GET", "http://h/a")]
+
+
+def test_select_targets_never_aims_arjun_at_an_unknown_verb():
+    """A route whose source named no verb is not swept under a guessed one;
+    the drop is counted and the notice says how to include it."""
+    rows = [
+        _work_row("http://h/a", "/a", method="GET"),
+        _work_row("http://h/x/mark-deleted", "/x/mark-deleted", method="UNKNOWN"),
+    ]
+    stats: dict = {}
+    assert arjun_select.select_targets(rows, stats=stats) == [("GET", "http://h/a")]
+    assert stats["dropped_unknown_method"] == 1
+    notice = arjun_select.unknown_method_notice(stats)
+    assert notice and "1 " in notice and "ingest endpoints" in notice
+    assert arjun_select.unknown_method_notice({"dropped_unknown_method": 0}) is None
 
 
 def test_select_targets_include_unknown_opts_in_blank_status():
@@ -720,6 +735,21 @@ def test_match_existing_row_distinguishes_same_url_different_method():
     assert get["id"] == 1, "GET run must still match the GET row"
 
 
+def test_match_existing_row_prefers_the_verb_less_row_over_another_verb():
+    """An UNKNOWN row is the same route with its verb unrecorded: a GET run
+    enriches it before falling back to a same-path row of another verb."""
+    from assess.commands import ingest_arjun
+
+    rows = [
+        {"id": 1, "method": "POST", "url": "https://h.example/api/item", "url_path": "/api/item"},
+        {"id": 2, "method": "UNKNOWN", "url": "https://h.example/api/item", "url_path": "/api/item"},
+    ]
+    found = ingest_arjun._match_existing_row(
+        rows, method="GET", url_path="/api/item", url="https://h.example/api/item"
+    )
+    assert found["id"] == 2
+
+
 def test_ingest_arjun_post_enriches_post_row_not_get_row(tmp_path, monkeypatch, capsys):
     # End-to-end: a url present as BOTH a GET and a POST work item, with the GET
     # row at the LOWER id. A POST Arjun enrichment for that url must write the
@@ -988,3 +1018,25 @@ def test_kali_arjun_silent_when_single_url_completes(captured_cmd, capsys):
     # the default -u (single target) run that does NOT time out emits no incomplete warning
     kali_arjun.run(_arjun_ns())
     assert "INCOMPLETE" not in capsys.readouterr().err
+
+
+def test_ingest_arjun_records_its_verb_on_an_unknown_row_it_enriches(tmp_path, monkeypatch, capsys):
+    """arjun sent a known verb, so the verb-less row it enriches takes that verb;
+    left UNKNOWN, arjun-select would keep excluding the parameters it found."""
+    from assess.commands import ingest_arjun
+
+    fake = FakeAssessmentClient()
+    _seed_row(fake, "seed:UNKNOWN:/api/item", "UNKNOWN", "https://h.example/api/item", "/api/item",
+              type="unknown", source="js-mining")
+    jf = tmp_path / "arjun.json"
+    jf.write_text(json.dumps({"https://h.example/api/item": {"params": ["id"], "method": "GET"}}),
+                  encoding="utf-8")
+    monkeypatch.setattr(ingest_arjun, "load_config", lambda *a, **k: _Cfg(str(tmp_path)))
+    monkeypatch.setattr(ingest_arjun, "auth_active_context", lambda *a, **k: "anonymous")
+    monkeypatch.setattr(ingest_arjun, "AssessmentClient", lambda *a, **k: fake)
+
+    ingest_arjun.run(_ingest_ns(str(jf), str(tmp_path), default_method="GET"))
+    assert json.loads(capsys.readouterr().out)["enriched"] == 1
+    row = next(r for r in fake.rows if r["url"] == "https://h.example/api/item")
+    assert row["method"] == "GET"
+    assert "id" in json.loads(row["query_params"])

@@ -571,6 +571,8 @@ source_stamp_sha() {
             cat "$SOURCE_DIR/agents/$agent_name.md"
           fi
         done
+        # The specialist compaction contract is rendered into every Codex role.
+        cat "$SOURCE_DIR/scripts/hooks/pre-compact.sh"
         # Commands are part of what this renderer produces, so an edit to one
         # must move the digest that engagement mirrors compare themselves to.
         local command_name
@@ -953,6 +955,30 @@ toml_literal_prompt_body() {
   agent_prompt_body "$agent_name" | perl -0pe "s/'''/''\\\\''/g"
 }
 
+# The specialist compaction contract pre-compact.sh emits for this role. Codex reads
+# no PreCompact output and sends no agent_type on SessionStart, but a role file is a
+# config layer over the session's config, so its `compact_prompt` replaces the
+# engagement's operator contract for that specialist's own summaries. Rendered
+# without VIGIL_CLI so the output does not depend on the rendering shell. The hook
+# reads agent_type with jq; output that does not name this specialist is the
+# operator contract (no jq, or a payload the hook could not read), so the render
+# fails rather than bake it into the role.
+codex_specialist_compact_prompt() {
+  local agent_name="$1" prompt triple="'''" named
+  named="specialist \`$agent_name\`"
+  prompt=$(printf '{"hook_event_name":"PreCompact","trigger":"manual-or-auto","agent_type":"%s","include_engagement_additions":false}' "$agent_name" |
+    env -u VIGIL_CLI bash "$SOURCE_DIR/scripts/hooks/pre-compact.sh")
+  if [[ -z "$prompt" || "$prompt" == *"$triple"* ]]; then
+    echo "render-operator-prompts: pre-compact.sh gave no TOML-literal specialist contract for $agent_name" >&2
+    return 1
+  fi
+  if [[ "$prompt" != *"$named"* ]]; then
+    echo "render-operator-prompts: pre-compact.sh did not give the specialist contract for $agent_name (its output does not name $named); the hook reads agent_type with jq, so install jq and render again" >&2
+    return 1
+  fi
+  printf '%s\n' "$prompt"
+}
+
 render_codex_wrapper() {
   local agent_name="$1"
   local description
@@ -997,6 +1023,12 @@ description = "$description"
 developer_instructions = '''
 EOF
     toml_literal_prompt_body "$agent_name"
+    cat <<'EOF'
+'''
+
+compact_prompt = '''
+EOF
+    codex_specialist_compact_prompt "$agent_name"
     cat <<'EOF'
 '''
 EOF

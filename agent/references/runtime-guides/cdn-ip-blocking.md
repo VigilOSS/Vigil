@@ -43,7 +43,7 @@ emitted file to later ingestion so URLs to those hosts defer with
 
 ```bash
 vigil assess ingest endpoints --egress-blocked-hosts "$ENGAGEMENT_DIR/scans/egress_blocked_hosts.txt" \
-  katana < "$ENGAGEMENT_DIR/scans/katana.txt"
+  --method GET katana < "$ENGAGEMENT_DIR/scans/katana.txt"
 ```
 
 Record the operator's choice with its evidence-backed percentage:

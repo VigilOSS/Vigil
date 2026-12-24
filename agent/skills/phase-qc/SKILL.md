@@ -41,7 +41,8 @@ phase's full dispatch transcripts:
 
 1. **The coverage ledger (the baseline):** `vigil assess coverage --json` — per
    in-scope host: `route_count`, `real_app?`, `dedicated_lane?`, the host's verdict,
-   coverage-state, and the `needs_browser_reprobe` flag. A real-application host is cleared by a
+   coverage-state, and the `needs_browser_reprobe` flag. A `discovery_incomplete` host has no route
+   recorded as live or dead: unmeasured, not dead, so a miss when it is a named or high-value asset. A real-application host is cleared by a
    finding on it verified `confirmed`, `downgraded`, `false_positive` or `blocked`; by a
    tested-clean verdict (`vigil assess host-verdict record --host <host> --probe-run-id <id> …
    --reason … --agent-id …`, citing the probe runs); or, for a host not tested, by a

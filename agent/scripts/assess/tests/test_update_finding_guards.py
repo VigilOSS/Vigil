@@ -205,11 +205,12 @@ def test_existing_engagement_file_evidence_ref_is_silent(tmp_path, monkeypatch, 
     assert len(fake.patches) == 1
 
 
-def test_directory_evidence_ref_is_accepted_not_warned(tmp_path, monkeypatch, capsys):
-    """A directory of captured evidence is a valid ref — existence, not file-ness.
-
-    Keeps this path in lock-step with `finding record` and the backend indexer,
-    which both accept a directory (`vigil assess artifact register <dir>`).
+def test_directory_evidence_ref_is_written_with_a_final_export_warning(
+    tmp_path, monkeypatch, capsys
+):
+    """The backend indexer accepts a directory (`vigil assess artifact register
+    <dir>`), so the update proceeds; final submission export needs one file, so
+    the same warning `finding record` prints is printed here.
     """
     (tmp_path / "scans" / "burp-capture").mkdir(parents=True)
     fake = _FakeClient()
@@ -220,7 +221,9 @@ def test_directory_evidence_ref_is_accepted_not_warned(tmp_path, monkeypatch, ca
 
     update_finding.run(args)
 
-    assert "warning" not in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "finding update: warning — evidence_ref 'scans/burp-capture' is a directory" in err
+    assert "final submission export needs one file" in err
     assert len(fake.patches) == 1
 
 
@@ -298,3 +301,21 @@ def test_update_names_the_verdict_effect_on_stderr(tmp_path, monkeypatch, capsys
         "is unreviewed"
     ) in captured.err
     assert "verdict effect" not in captured.out
+
+
+def test_update_that_changes_nothing_says_so(tmp_path, monkeypatch, capsys):
+    """The backend leaves a no-op patch unwritten (row_version kept) and marks it
+    `unchanged`; the CLI names that on stderr so a restated value is never read
+    as an edit."""
+    fake = _FakeClient()
+    fake.patch = lambda path, payload: {  # type: ignore[method-assign]
+        "finding": {"slug": "VA-001", "row_version": 3},
+        "unchanged": True,
+    }
+    _install(monkeypatch, tmp_path, fake)
+
+    update_finding.run(_parse(["update", "VA-001", "--title", "Acme IDOR"], str(tmp_path)))
+
+    err = capsys.readouterr().err
+    assert "finding update: VA-001: no change" in err
+    assert "row_version stays 3" in err

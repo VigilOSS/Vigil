@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -29,7 +30,8 @@ _proof_run_counter = count(1)
 def _author_provenance(
     client, slug: str, *, key: str = "2026-03-30-120000-example"
 ) -> dict[str, str]:
-    agent_id = f"FIXTURE-AUTHOR-{slug}"
+    # The key may be a canonical location; an agent_id is one URL path segment.
+    agent_id = "FIXTURE-AUTHOR-" + re.sub(r"[^A-Za-z0-9._-]+", "-", slug)
     base = f"/engagements/{key}/assessment/dispatches"
     existing = client.get(f"{base}/{agent_id}")
     if existing.status_code == 404:

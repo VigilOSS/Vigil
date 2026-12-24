@@ -32,7 +32,7 @@ surfaces blocked and ROE-blocked ones.
 
 ## Consequences
 
-- A policy wall no longer reads as a low-severity verdict.
+- A policy wall does not read as a low-severity verdict.
 - Parked work cannot be quietly left behind at report time.
 - A stale "not provisioned for this user" cannot hide a product's surface for the rest of the
   engagement.

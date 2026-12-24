@@ -136,6 +136,83 @@ def _driver_host_admitted(allow: list[dict], deny: list[dict]):
     return namespace["host_admitted"]
 
 
+class _FakeRoute:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def continue_(self, **kwargs) -> None:
+        self.calls.append(kwargs)
+
+
+class _FakeRequest:
+    """Playwright's split: ``headers`` omits security-related headers, ``all_headers()`` has them."""
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self.headers = {"accept": "text/html", "user-agent": "Chromium"}
+        self.all_headers_calls = 0
+
+    def all_headers(self) -> dict:
+        self.all_headers_calls += 1
+        return {
+            **self.headers,
+            "sec-fetch-dest": "document",
+            "sec-fetch-mode": "navigate",
+            "cookie": "sid=acme",
+        }
+
+
+def _driver_route_request(**config):
+    """Exec the in-container driver's route handler over the given run settings."""
+    driver = kb._BROWSER_DRIVER
+    body = driver[driver.index("def origin(raw):") : driver.index("raw = sys.argv")]
+    body += driver[driver.index("def routed_headers(") : driver.index("def capture_failure")]
+    namespace: dict = {
+        "urlsplit": __import__("urllib.parse").parse.urlsplit,
+        "operator_headers": {},
+        "identity_headers": {},
+        "identity_hosts": set(),
+        "required_headers": {},
+        "attribute_every_origin": False,
+        "host_admitted": lambda host: host.endswith("example.com"),
+        "omitted": set(),
+        **config,
+    }
+    exec(compile(body, "<browser-driver>", "exec"), namespace)  # noqa: S102
+    return namespace["route_request"]
+
+
+def test_driver_continues_untouched_when_nothing_is_added():
+    route, request = _FakeRoute(), _FakeRequest("https://app.example.com/")
+    _driver_route_request()(route, request)
+    # No override: Chromium sends its own complete header set, Sec-Fetch-* and cookies included.
+    assert route.calls == [{}]
+    assert request.all_headers_calls == 0
+
+
+def test_driver_merges_additions_onto_the_complete_header_set():
+    route, request = _FakeRoute(), _FakeRequest("https://app.example.com/")
+    handler = _driver_route_request(
+        operator_headers={"X-Trace": "operator", "Accept": "application/json"},
+        identity_headers={"Authorization": "Bearer acme"},
+        identity_hosts={"app.example.com"},
+        required_headers={"X-Acme-Research": "researcher", "x-trace": "program"},
+    )
+    handler(route, request)
+    [call] = route.calls
+    headers = call["headers"]
+    assert headers["sec-fetch-dest"] == "document"
+    assert headers["sec-fetch-mode"] == "navigate"
+    assert headers["cookie"] == "sid=acme"
+    assert headers["Authorization"] == "Bearer acme"
+    assert headers["X-Acme-Research"] == "researcher"
+    # Later layers win case-insensitively, and an added header replaces the
+    # browser's own value instead of travelling beside it.
+    assert {k.lower() for k in headers if k.lower() == "x-trace"} == {"x-trace"}
+    assert [v for k, v in headers.items() if k.lower() == "x-trace"] == ["program"]
+    assert [v for k, v in headers.items() if k.lower() == "accept"] == ["application/json"]
+
+
 def _route_body() -> str:
     return kb._BROWSER_DRIVER.split("def route_request(route, request):", 1)[1].split(
         "def capture_failure", 1

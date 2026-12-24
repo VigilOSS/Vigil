@@ -238,6 +238,37 @@ def test_a_size_capped_include_is_not_reported_as_a_glob_mistake(tmp_path, capsy
     assert "no --include-path pattern admitted a single file" in err
 
 
+def test_each_size_capped_include_is_named_on_stderr_with_the_flag_that_admits_it(
+    tmp_path, capsys
+):
+    repo = _package_repo(tmp_path)
+    (repo / "dist" / "huge.js").write_text("var pad=1;\n" * 2000, encoding="utf-8")
+    size = (repo / "dist" / "huge.js").stat().st_size
+
+    class _Client(StubClient):
+        def post(self, path, payload):
+            return {"added": [], "unchanged": []}
+
+    original = code_ingest.AssessmentClient
+    code_ingest.AssessmentClient = _Client
+    try:
+        code_ingest.run(
+            _args(
+                repo,
+                include_path=["dist/**"],
+                max_included_skipped_bytes=100,
+                engagement_dir=_engagement(tmp_path),
+            )
+        )
+    finally:
+        code_ingest.AssessmentClient = original
+
+    err = capsys.readouterr().err
+    assert "WARN code-ingest: 1 explicitly included file was not ingested" in err
+    assert f"dist/huge.js ({size:,} bytes, requested by include_path:dist/**)" in err
+    assert f"--max-included-skipped-bytes {size}" in err
+
+
 def test_every_pattern_matching_nothing_refuses_the_run(tmp_path, capsys):
     repo = _package_repo(tmp_path)
 

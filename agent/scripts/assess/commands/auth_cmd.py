@@ -11,7 +11,9 @@ Subverbs (subparser-with-subverbs pattern, mirrors ``http`` / ``artifact``):
 
 The table view carries metadata (auth_context, state, liveness_verdict, age,
 last_probed_at, expires_at) plus the cookie NAME set + hosts and a notes preview,
-so one row stays scannable (a cut column says how many names it omitted);
+so one row stays scannable (a cut column says how many names it omitted); a
+footer says the liveness column is the verdict the last probe persisted, not a
+check made now;
 ``--json`` emits the ``/credentials`` response verbatim, full notes and live
 values included. Probe-dead identities are hidden unless ``--include-dead``; the
 listing counts what it hid (text footer, or stderr with ``--json``).
@@ -49,7 +51,11 @@ def register(subparsers) -> None:
 
     sp_list = action_sub.add_parser(
         "list",
-        help="List every stored identity (metadata + cookie names/hosts).",
+        help=(
+            "List every stored identity (metadata + cookie names/hosts). The liveness "
+            "column is the verdict the last probe persisted (at last_probed), not a "
+            "check made now; re-probe with `auth status --probe`."
+        ),
     )
     sp_list.add_argument(
         "--host",
@@ -206,6 +212,13 @@ def _hidden_dead_note(hidden_dead: int | str | None, host: str) -> str:
     return f"{hidden_dead} probe-dead {noun} hidden; list them with `{flag}`"
 
 
+_LIVENESS_NOTE = (
+    "(liveness is the verdict the last probe persisted at last_probed, or `expired` "
+    "once expires_at passes; nothing was probed now. Re-probe one identity with "
+    "`vigil assess auth status --probe --identity <name> --probe-url <url>`)"
+)
+
+
 def _render_identities(listing: dict, *, hidden_note: str = "") -> str:
     identities = _identities(listing)
     if not identities:
@@ -247,6 +260,7 @@ def _render_identities(listing: dict, *, hidden_note: str = "") -> str:
         )
     if hidden_note:
         lines.append(f"({hidden_note})")
+    lines.append(_LIVENESS_NOTE)
     return "\n".join(lines)
 
 

@@ -11,6 +11,7 @@ import difflib
 import re
 import sqlite3
 from typing import Any
+from urllib.parse import quote, urlencode
 
 from fastapi import HTTPException, status
 
@@ -67,23 +68,17 @@ def parse_file_location(canonical_location: str) -> tuple[str, int | None, int |
     return body, None, None
 
 
-def closest_snapshot_path(
+def _generation_roster(
     connection: sqlite3.Connection,
     engagement_id: int,
     repo_id: int,
     repo_generation: int,
-    path: str,
     *,
-    roster_cache: dict[tuple[int, int], list[str]] | None = None,
-    basename_cache: dict[tuple[int, int], dict[str, list[str]]] | None = None,
-    closest_cache: dict[tuple[int, int, str, bool], str | None] | None = None,
-    same_basename_only: bool = False,
-) -> str | None:
-    """The generation's file nearest ``path``: same basename first, then spelling."""
+    roster_cache: dict[tuple[int, int], list[str]] | None,
+    basename_cache: dict[tuple[int, int], dict[str, list[str]]] | None,
+) -> tuple[list[str], dict[str, list[str]]]:
+    """One generation's file paths, and the same paths by file name."""
 
-    key = (repo_id, repo_generation, path, same_basename_only)
-    if closest_cache is not None and key in closest_cache:
-        return closest_cache[key]
     roster_key = (repo_id, repo_generation)
     paths = roster_cache.get(roster_key) if roster_cache is not None else None
     if paths is None:
@@ -106,19 +101,123 @@ def closest_snapshot_path(
             by_basename.setdefault(candidate.rsplit("/", 1)[-1], []).append(candidate)
         if basename_cache is not None:
             basename_cache[roster_key] = by_basename
+    return paths, by_basename
+
+
+def snapshot_namesakes(
+    connection: sqlite3.Connection,
+    engagement_id: int,
+    repo_id: int,
+    repo_generation: int,
+    path: str,
+    *,
+    roster_cache: dict[tuple[int, int], list[str]] | None = None,
+    basename_cache: dict[tuple[int, int], dict[str, list[str]]] | None = None,
+    namesake_cache: dict[tuple[int, int, str], list[str]] | None = None,
+) -> list[str]:
+    """Every file in the generation with ``path``'s file name, nearest spelling first.
+
+    The spelling order is a reading aid, not evidence: when admin and client
+    trees carry same-named files, only the cited code says which one a
+    citation meant.
+    """
+
+    key = (repo_id, repo_generation, path)
+    if namesake_cache is not None and key in namesake_cache:
+        return namesake_cache[key]
+    _paths, by_basename = _generation_roster(
+        connection, engagement_id, repo_id, repo_generation,
+        roster_cache=roster_cache, basename_cache=basename_cache,
+    )
     same_name = by_basename.get(path.rsplit("/", 1)[-1], [])
+    namesakes = (
+        difflib.get_close_matches(path, same_name, n=len(same_name), cutoff=0)
+        if same_name else []
+    )
+    if namesake_cache is not None:
+        namesake_cache[key] = namesakes
+    return namesakes
+
+
+def closest_snapshot_path(
+    connection: sqlite3.Connection,
+    engagement_id: int,
+    repo_id: int,
+    repo_generation: int,
+    path: str,
+    *,
+    roster_cache: dict[tuple[int, int], list[str]] | None = None,
+    basename_cache: dict[tuple[int, int], dict[str, list[str]]] | None = None,
+    closest_cache: dict[tuple[int, int, str, bool], str | None] | None = None,
+    namesake_cache: dict[tuple[int, int, str], list[str]] | None = None,
+    same_basename_only: bool = False,
+) -> str | None:
+    """The generation's file nearest ``path``: same basename first, then spelling."""
+
+    key = (repo_id, repo_generation, path, same_basename_only)
+    if closest_cache is not None and key in closest_cache:
+        return closest_cache[key]
+    namesakes = snapshot_namesakes(
+        connection, engagement_id, repo_id, repo_generation, path,
+        roster_cache=roster_cache, basename_cache=basename_cache,
+        namesake_cache=namesake_cache,
+    )
     # Readiness only contradicts a missing citation when an admitted namesake
     # exists. Generic write diagnostics still offer a spelling-based fallback.
-    closest = (
-        difflib.get_close_matches(
-            path, same_name or paths, n=1, cutoff=0 if same_name else 0.6
+    if namesakes:
+        result: str | None = namesakes[0]
+    elif same_basename_only:
+        result = None
+    else:
+        paths, _by_basename = _generation_roster(
+            connection, engagement_id, repo_id, repo_generation,
+            roster_cache=roster_cache, basename_cache=basename_cache,
         )
-        if same_name or not same_basename_only else []
-    )
-    result = closest[0] if closest else None
+        closest = difflib.get_close_matches(path, paths, n=1, cutoff=0.6)
+        result = closest[0] if closest else None
     if closest_cache is not None:
         closest_cache[key] = result
     return result
+
+
+_NAMESAKES_SHOWN = 5
+
+
+def _literal_glob(name: str) -> str:
+    """``name`` as an fnmatch pattern that matches only itself: each glob
+    character (``[``, ``]``, ``*``, ``?``) becomes a one-character class."""
+    return "".join(f"[{char}]" if char in "[]*?" else char for char in name)
+
+
+def namesakes_list_read(repo_id: int, path: str) -> str:
+    """The read that lists every current file named like ``path``.
+
+    The name is matched literally (a Next.js ``[id].tsx`` is a name, not a
+    character class) and the query is percent-encoded, keeping the glob
+    characters readable, so ``&``, ``#``, ``+``, spaces and quotes survive.
+    """
+
+    name = _literal_glob(path.rsplit("/", 1)[-1])
+    query = urlencode(
+        [("repo_id", repo_id), ("path_glob", name), ("path_glob", f"*/{name}")],
+        quote_via=quote,
+        safe="/*[]?",
+    )
+    return f"vigil assess fetch 'code/files?{query}'"
+
+
+def _namesakes_reason(repo_id: int, path: str, namesakes: list[str]) -> str:
+    shown = ", ".join(repr(candidate) for candidate in namesakes[:_NAMESAKES_SHOWN])
+    more = len(namesakes) - _NAMESAKES_SHOWN
+    if more > 0:
+        shown += (
+            f", and {more} more (the current generation's are listed by "
+            f"`{namesakes_list_read(repo_id, path)}`)"
+        )
+    return (
+        f"; {len(namesakes)} admitted files share its name, nearest spelling first: "
+        f"{shown}; the spelling order does not say which one holds the cited code"
+    )
 
 
 def snapshot_location_problem(
@@ -133,6 +232,7 @@ def snapshot_location_problem(
     roster_cache: dict[tuple[int, int], list[str]] | None = None,
     basename_cache: dict[tuple[int, int], dict[str, list[str]]] | None = None,
     closest_cache: dict[tuple[int, int, str, bool], str | None] | None = None,
+    namesake_cache: dict[tuple[int, int, str], list[str]] | None = None,
     same_basename_only: bool = False,
 ) -> tuple[dict[str, Any] | None, str]:
     """Look ``path`` (and its lines) up in one sealed generation's file roster.
@@ -166,10 +266,18 @@ def snapshot_location_problem(
                 "repository so its current generation records the files it holds"
             )
         reason = f"'{path}' is not a file in generation {repo_generation} of repository {repo_id}"
+        namesakes = snapshot_namesakes(
+            connection, engagement_id, repo_id, repo_generation, path,
+            roster_cache=roster_cache, basename_cache=basename_cache,
+            namesake_cache=namesake_cache,
+        )
+        if len(namesakes) > 1:
+            return None, reason + _namesakes_reason(repo_id, path, namesakes)
         closest = closest_snapshot_path(
             connection, engagement_id, repo_id, repo_generation, path,
             roster_cache=roster_cache, basename_cache=basename_cache,
-            closest_cache=closest_cache, same_basename_only=same_basename_only,
+            closest_cache=closest_cache, namesake_cache=namesake_cache,
+            same_basename_only=same_basename_only,
         )
         if closest is not None:
             reason += f"; closest admitted path: {closest!r}"

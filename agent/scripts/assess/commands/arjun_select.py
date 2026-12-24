@@ -6,7 +6,9 @@ requests for nothing. This command emits a disciplined target list:
 
   1. LIVE only          — work_items.live_status = 'live' (skip dead/blackholed;
                           --include-unknown opts NULL/unknown rows back in).
-  2. DYNAMIC, non-inert — exclude classify_buckets.INERT_TYPES and skipped rows.
+  2. DYNAMIC, non-inert — exclude classify_buckets.INERT_TYPES and skipped rows,
+                          and rows whose method is UNKNOWN (the source named no
+                          verb, so no -m is a measured choice; the drop is counted).
   3. DEDUP by template  — collapse id/uuid/hex/year-varied paths to ONE route via
                           classify_buckets.normalize_route_template, so
                           /explore/2024/M0004 and /explore/2023/G0058 test once.
@@ -35,6 +37,7 @@ from urllib.parse import urlparse
 from assess.lib.classify_buckets import INERT_TYPES, normalize_route_template
 from assess.lib.client import AssessmentClient
 from assess.lib.config import load_config
+from assess.lib.params import UNKNOWN_HTTP_METHOD, recorded_method
 
 
 def _param_count(row: dict) -> int:
@@ -86,7 +89,7 @@ def _origin_of(url: str) -> str:
 
 
 def _method_of(row: dict) -> str:
-    """Uppercased HTTP method of ``row`` (defaults to GET when absent/blank).
+    """Uppercased HTTP method of ``row`` (``UNKNOWN`` when absent/blank).
 
     The method is part of the dedup identity: a host can expose the same route
     under multiple verbs (a GET query surface AND a POST/JSON body surface), and
@@ -94,7 +97,21 @@ def _method_of(row: dict) -> str:
     GET and POST ``/api/search`` to one entry would silently drop the body
     surface from the scan.
     """
-    return (row.get("method") or "GET").strip().upper() or "GET"
+    return recorded_method(row.get("method"))
+
+
+def unknown_method_notice(stats: dict) -> str | None:
+    """The stderr notice for rows dropped because their method is UNKNOWN, or None."""
+    dropped = int(stats.get("dropped_unknown_method") or 0)
+    if not dropped:
+        return None
+    return (
+        f"{dropped} work-buffer row(s) carry method {UNKNOWN_HTTP_METHOD} (their source named "
+        "no verb), so Arjun was not aimed at them under a guessed verb, which can be a write. "
+        "Record the verb with `vigil assess ingest endpoints <source>` (`METHOD URL` lines) "
+        "to include them; the verb upgrades each UNKNOWN row in place, so no sibling row is "
+        "added."
+    )
 
 
 def select_targets(
@@ -130,6 +147,7 @@ def select_targets(
         "dropped_non_http": 0,
         "dropped_inert": 0,
         "dropped_skipped_status": 0,
+        "dropped_unknown_method": 0,
         "dropped_not_live": 0,
         "dropped_param_rich": 0,
         "eligible": 0,
@@ -166,6 +184,10 @@ def select_targets(
         if status == "skipped":
             s["dropped_skipped_status"] += 1
             continue
+        method = _method_of(row)
+        if method == UNKNOWN_HTTP_METHOD:
+            s["dropped_unknown_method"] += 1
+            continue
         live = (row.get("live_status") or "").strip().lower()
         if live == "live":
             pass
@@ -179,7 +201,6 @@ def select_targets(
             s["dropped_param_rich"] += 1
             continue
         origin = _origin_of(url)
-        method = _method_of(row)
         template = normalize_route_template(row.get("url_path") or urlparse(url).path)
         eligible.append((pcount, origin, method, template, url))
 
@@ -284,6 +305,10 @@ def run(args: argparse.Namespace) -> None:
         param_poor_only=bool(args.param_poor_only),
         stats=drop_stats,
     )
+
+    notice = unknown_method_notice(drop_stats)
+    if notice:
+        print(f"arjun-select: {notice}", file=sys.stderr)
 
     # A per-host budget silently truncates coverage; make the truncation visible so
     # a capped run is never mistaken for "I scanned that host". (Template-dedup is

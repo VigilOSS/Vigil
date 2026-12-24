@@ -464,3 +464,36 @@ def test_decisive_surface_covered_by_custom_port_unit_no_duplicate(client, isola
              if u["host"] == "api.example.com" and u["path_prefix"] == "/admin"]
     assert len(admin) == 1, f"must not duplicate the unit across port classes; got {admin}"
     assert admin[0]["port_class"] != "web"
+
+
+def test_an_unknown_verb_adds_no_method_diversity():
+    """UNKNOWN is the absence of a verb, not a second one: GET plus UNKNOWN
+    scores like GET alone, while GET plus POST still earns diversity."""
+    from app.services.state_manager import app_units
+
+    def variants(*methods):
+        return [
+            {"normalized_path": f"/p{index}", "method": method}
+            for index, method in enumerate(methods)
+        ]
+
+    _, evidence = app_units._score_structure(variants("GET", "UNKNOWN"), [], 0)
+    assert evidence["method_diversity"]["points"] == 0
+    assert evidence["method_diversity"]["methods"] == ["GET", "UNKNOWN"]
+    _, evidence = app_units._score_structure(variants("GET", "POST"), [], 0)
+    assert evidence["method_diversity"]["points"] == 1
+
+
+def test_a_verb_less_static_asset_is_still_static():
+    """A bare-URL asset row stores UNKNOWN; a param-less asset path is static
+    whatever verb went unrecorded, so it keeps the static-asset suppressor."""
+    from app.services.state_manager import app_units
+    from app.services.state_manager.work_buffer import UNKNOWN_HTTP_METHOD
+
+    for method in ("GET", UNKNOWN_HTTP_METHOD):
+        assert app_units._is_static_asset(
+            {"method": method, "normalized_path": "/static/app.js", "content_type_family": "unknown"}
+        ), method
+    assert not app_units._is_static_asset(
+        {"method": "POST", "normalized_path": "/static/app.js", "content_type_family": "unknown"}
+    )

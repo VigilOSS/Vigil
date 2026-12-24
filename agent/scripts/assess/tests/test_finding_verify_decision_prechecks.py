@@ -394,3 +394,67 @@ def test_what_the_backend_derived_and_advised_is_named_on_stderr(
     assert "derived details.kill_reason" in err
     assert "stored the value of reason_text" in err
     assert "advisory [killed_finding_settling_test_outstanding]" in err
+
+
+@pytest.mark.parametrize(
+    ("ref", "marker"),
+    [
+        ("scans/a.txt;scans/b.txt", "is not a single engagement-local path"),
+        ("https://acme.example/proof", "is a URL, not a registered artifact path"),
+        ("scans/does-not-exist.txt", "looks like a path but nothing exists there"),
+        ("scans/acme-*.json", "contains glob characters"),
+    ],
+)
+def test_evidence_ref_is_shape_checked_like_finding_update_and_still_written(
+    tmp_path, monkeypatch, capsys, ref, marker
+) -> None:
+    """The `finding verify` contract says --evidence-ref is shape-checked the way
+    `finding record`/`finding update` check it: WARN, and the verdict still lands."""
+    args, fake = _args(
+        tmp_path,
+        monkeypatch,
+        ["verify", "VA-1", "--status", "disputed", "--reason", "contested",
+         "--evidence-ref", ref],
+    )
+
+    verify_finding.run(args)
+
+    err = capsys.readouterr().err
+    assert "finding verify: warning" in err
+    assert marker in err
+    assert len(fake.posts) == 1
+    assert fake.posts[0][1]["evidence_ref"] == ref
+
+
+def test_directory_evidence_ref_on_verify_warns_about_final_export(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    (tmp_path / "scans" / "burp-capture").mkdir(parents=True)
+    args, fake = _args(
+        tmp_path,
+        monkeypatch,
+        ["verify", "VA-1", "--status", "disputed", "--reason", "contested",
+         "--evidence-ref", "scans/burp-capture"],
+    )
+
+    verify_finding.run(args)
+
+    err = capsys.readouterr().err
+    assert "finding verify: warning — evidence_ref 'scans/burp-capture' is a directory" in err
+    assert len(fake.posts) == 1
+
+
+def test_existing_evidence_ref_file_on_verify_is_silent(tmp_path, monkeypatch, capsys) -> None:
+    (tmp_path / "scans").mkdir()
+    (tmp_path / "scans" / "idor.txt").write_text("proof", encoding="utf-8")
+    args, fake = _args(
+        tmp_path,
+        monkeypatch,
+        ["verify", "VA-1", "--status", "disputed", "--reason", "contested",
+         "--evidence-ref", "scans/idor.txt"],
+    )
+
+    verify_finding.run(args)
+
+    assert "warning" not in capsys.readouterr().err
+    assert len(fake.posts) == 1

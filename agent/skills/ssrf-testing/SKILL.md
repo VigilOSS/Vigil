@@ -62,16 +62,17 @@ targets survive identical bodies.
 Follow `agent/references/offensive-tactics/frp-tunneling.md` "OOB Procedure
 (mint→poll→correlate)": one minted host per injection point, fired verbatim. A matched HTTP
 interaction from a public address shows the server fetches on your behalf; a DNS-only hit carries
-the recursive resolver's address and validators resolve hostnames without fetching, so it shows
-less. Either way the callback proves the primitive, not impact (`agent/rules/hunting.md` §2): a
+no usable source address and validators resolve hostnames without fetching, so it shows less. Either way the callback proves the primitive, not impact (`agent/rules/hunting.md` §2): a
 blind SSRF with no internal data and no privileged follow-on belongs on the chain-only list.
 Without OOB, fall back to the error oracle and timing.
 
-**OOB self-resolution.** A hit from a private, loopback or link-local address is usually the Kali
-side resolving your host, not the target: `vigil oob poll` marks those hits
-`(private/runtime source: likely self-resolution)` (`source_class` in `--json`). The runtime's own
-public egress IP is not marked, because Vigil does not record it, so compare a public source
-against your egress too. Put the callback host in the request body or the parameter under test
+**OOB self-resolution.** `vigil oob poll` classifies each hit's source (`source_class` in `--json`).
+An HTTP hit's source is the client the relay edge saw; an HTTP hit from a private, loopback or
+link-local address is almost always the Kali side fetching your host directly and is marked
+`(private/runtime source: likely self-resolution)`. A DNS hit through the relay is `relay_hop`: the
+relay delivers every lookup from the runtime's own address, so the target's lookups and the Kali
+side's look the same. The runtime's own public egress IP is not marked, because Vigil does not
+record it, so compare a public source against your egress too. Put the callback host in the request body or the parameter under test
 rather than in curl header argv, where Kali-side tooling resolves it first, and confirm a public
 source that is not your egress (or a real HTTP interaction from the target's egress path) before
 recording.

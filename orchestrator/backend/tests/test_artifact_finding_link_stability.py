@@ -327,3 +327,153 @@ def test_search_and_get_report_a_deleted_file_as_missing(client, isolate_setting
     fetched = _artifact(client, registered["id"])
     assert fetched["present"] is False
     assert fetched["index_status"] == "missing"
+
+
+def _post_chain(client, chain_key: str, evidence_ref: str):
+    return client.post(
+        f"{BASE}/attack-chains",
+        json={
+            "chain_key": chain_key,
+            "title": f"Acme chain {chain_key}",
+            "severity": "high",
+            "evidence_ref": evidence_ref,
+            "links": [{"relation": "step", "entity_kind": "finding", "entity_ref": "VA-001"}],
+        },
+    )
+
+
+def test_contention_indexing_chain_evidence_after_the_chain_committed_is_not_a_503(
+    client, isolate_settings, monkeypatch,
+) -> None:
+    """A chain's evidence registration is a separate writer after the chain commits;
+    contention there says the chain landed and names the idempotent re-record."""
+    import sqlite3
+
+    from app.services.state_manager import _common
+
+    _seed(client, isolate_settings)
+    _write_note(isolate_settings, "notes/chain-proof.md", "Chain capture.\n")
+
+    def locked(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(_common, "_register_artifact_reference", locked)
+    response = _post_chain(client, "chain-contended", "notes/chain-proof.md")
+    assert response.status_code == 201, response.text
+    body = response.json()
+    [advisory] = [row for row in body["advisories"] if row["kind"] == "artifact_index_contention"]
+    assert "chain-contended" in advisory["detail"]
+    assert "committed" in advisory["detail"]
+    assert "record-chain" in advisory["detail"]
+    assert body["chain"]["evidence_artifact_id"] is None
+    assert [row["chain_key"] for row in client.get(f"{BASE}/attack-chains").json()] == [
+        "chain-contended"
+    ]
+
+
+def test_an_index_refusal_of_chain_evidence_after_the_chain_committed_is_not_a_409(
+    client, isolate_settings, monkeypatch,
+) -> None:
+    from fastapi import HTTPException
+
+    from app.services.state_manager import _common
+
+    _seed(client, isolate_settings)
+
+    def refused(*_args, **_kwargs):
+        raise HTTPException(status_code=409, detail="path resolves through a symlink")
+
+    monkeypatch.setattr(_common, "_register_artifact_reference", refused)
+    response = _post_chain(client, "chain-refused", "notes/linked.md")
+    assert response.status_code == 201, response.text
+    [advisory] = [
+        row for row in response.json()["advisories"] if row["kind"] == "artifact_index_refused"
+    ]
+    assert "chain-refused" in advisory["detail"]
+    assert "symlink" in advisory["detail"]
+
+
+def test_a_clean_chain_write_indexes_its_evidence_with_no_advisories(
+    client, isolate_settings,
+) -> None:
+    _seed(client, isolate_settings)
+    _write_note(isolate_settings, "notes/chain-clean.md", "Chain capture.\n")
+    response = _post_chain(client, "chain-clean", "notes/chain-clean.md")
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["advisories"] == []
+    artifact = _artifact(client, body["chain"]["evidence_artifact_id"])
+    assert artifact["related_chain_key"] == "chain-clean"
+    assert artifact["kind"] == "chain-evidence"
+
+
+def test_contention_back_filling_evidence_on_a_verify_replay_is_not_a_503(monkeypatch) -> None:
+    """The verify replay finishes the original write's post-commit indexing; its
+    evidence_artifact_id back-fill is lock-wrapped like create_finding's."""
+    import sqlite3
+
+    from app.services.state_manager import _common
+    from app.services.state_manager import findings as findings_module
+
+    monkeypatch.setattr(findings_module, "_index_after_commit", lambda *a, **k: (True, 7))
+
+    def locked_connection():
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(_common, "get_connection", locked_connection)
+    result = findings_module._resume_verification_artifacts(
+        1, "VA-001",
+        {"finding": {"id": 1, "row_version": 2, "evidence_artifact_id": None}},
+        "notes/proof.md", "", "vulnerability-analyst",
+    )
+    assert result["finding"]["evidence_artifact_id"] is None
+
+
+def test_an_implicit_registration_keeps_the_stored_producer_role(client, isolate_settings) -> None:
+    """A side-effect registration over a row that already has a producer leaves the
+    producer AND its role alone, so the row never reads producer A with B's role."""
+    from tests.test_dispatch_handoffs_api import SEED_AUTHOR_AGENT_ID
+
+    _seed(client, isolate_settings)
+    _write_note(isolate_settings, "notes/produced.md", "Capture produced by the seed author.\n")
+    produced = _register(
+        client, "notes/produced.md", kind="capture",
+        producer_agent_id=SEED_AUTHOR_AGENT_ID, producer_agent_role="exploit-specialist",
+    )
+    response = client.post(
+        f"{BASE}/findings",
+        json={
+            "slug": "VA-006",
+            "title": "Seed finding VA-006",
+            "severity": "medium",
+            "workflow_status": "active",
+            "verification_status": "unreviewed",
+            "canonical_location": "https://example.com/seed/VA-006",
+            "summary": "A finding by another role citing the produced capture",
+            "evidence_ref": "notes/produced.md",
+            "source_name": "vulnerability-analyst",
+            "provenance": {"agent_id": SEED_AUTHOR_AGENT_ID},
+        },
+    )
+    assert response.status_code == 201, response.text
+    stored = _artifact(client, produced["id"])
+    assert stored["producer_agent_id"] == SEED_AUTHOR_AGENT_ID
+    assert stored["producer_agent_role"] == "exploit-specialist"
+
+
+def test_search_by_linked_finding_returns_only_the_stored_link(client, isolate_settings) -> None:
+    """`finding=` is a ranked match that also returns rows whose text names the slug;
+    `linked_finding=` is the exact stored link and nothing else."""
+    _seed(client, isolate_settings)
+    _write_note(isolate_settings, "notes/linked-capture.md", "Capture for the second finding.\n")
+    _write_note(isolate_settings, "notes/mentions.md", "This note mentions VA-002 in passing.\n")
+    linked = _register(
+        client, "notes/linked-capture.md", kind="capture", related_finding_slug="VA-002",
+    )
+    mention = _register(client, "notes/mentions.md", kind="note")
+
+    ranked = client.get(f"{BASE}/artifacts/search", params={"finding": "VA-002"}).json()
+    assert {row["id"] for row in ranked} >= {linked["id"], mention["id"]}
+
+    exact = client.get(f"{BASE}/artifacts/search", params={"linked_finding": "VA-002"}).json()
+    assert [row["id"] for row in exact] == [linked["id"]]

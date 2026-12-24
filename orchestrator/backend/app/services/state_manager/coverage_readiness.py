@@ -981,7 +981,7 @@ def _coverage_engagement_wide_deferrals(
     return out
 
 # Verification statuses with which a finding clears its host at the web report
-# edge (ADR 0011 as amended by ADR 0049): a final verdict (``proofs.py:
+# edge (ADR 0011): a final verdict (``proofs.py:
 # TERMINAL_VERIFICATION_STATUSES``) or ``blocked`` (ADR 0035: the attempt cannot
 # start without missing access, a recorded outcome in its own right). Every other
 # status (unreviewed, disputed, pending_runtime_proof) is named, never counted.

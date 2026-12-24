@@ -66,7 +66,7 @@ mount/source boundary rather than run anything on the host.
 
 Dispatch `code-fuzz-engineer` with `agent/skills/code-fuzz-campaign/SKILL.md` and:
 - current Code Source Identity (structural index manifest, sealed `snapshot_path`), the call graph
-  at `tools/analysis-state/call-graph.json`, and the complete threat-model envelope from
+  at `tools/analysis-state/architecture/<repo-id>/<generation>/call-graph.json`, and the complete threat-model envelope from
   `code/threat-model/<repo-id>` when `current: true` with matching generation/digest (a clipped
   summary only supplements it);
 - a concise summary, not a raw dump, of the non-killed, non-merged memory-safety findings (the

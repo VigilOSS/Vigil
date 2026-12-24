@@ -2,6 +2,7 @@
 
 - Status: Accepted — implemented
 - Date: 2026-09-12
+- Relates to: [ADR 0043](0043-operator-authority-records-an-out-of-snapshot-verdict.md)
 
 ## Context
 
@@ -16,12 +17,15 @@ Durable findings, runs, artifacts, and proof receipts retain resolvable producer
 identity. A proof run binds to an exact engagement dispatch; its receipts bind to
 that run and to the exact command, source-read, or artifact evidence. Terminal
 verification accepts only healthy evidence produced by the verifier dispatch,
-and report readiness preserves those dependencies.
+and report readiness preserves those dependencies. The one terminal verdict
+recorded without a proof receipt is an operator-authority verdict on
+out-of-snapshot evidence (ADR 0043), which carries a durable, visible stamp
+instead of a producer binding.
 
 A valid producer binding is immutable. A new producer creates new evidence rather
 than rebinding old proof. Missing or engagement-unresolvable legacy finding-author
-provenance may be repaired once through the audited repair operation, which records
-the actor, reason, old value, new dispatch, and compare-and-swap version. Proof
+provenance may be repaired once through `vigil assess finding bind-author`, which
+records the actor, reason, old value, new dispatch, and compare-and-swap version. Proof
 receipt producers are never repaired by guessing.
 
 ## Consequences

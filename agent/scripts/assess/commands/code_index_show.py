@@ -16,6 +16,7 @@ from typing import Any
 
 from assess.commands.code_index import _load_json, structural_manifest_location
 from assess.commands.code_index_sync import _bound_artifact
+from assess.commands.code_ingest import _SIZE_CAPPED_INCLUDE_MARKER
 from assess.lib.client import AssessmentClient
 from assess.lib.code_history import repo_relative_path
 from assess.lib.code_snapshot import (
@@ -280,6 +281,9 @@ def _not_indexed(
         reason = str(exclusion.get("reason") or "")
         if reason.startswith("exclude_path:"):
             readmit = f"the {reason.split(':', 1)[1]!r} --exclude-path removed"
+        elif _SIZE_CAPPED_INCLUDE_MARKER in reason:
+            # The include matched; only the size cap kept the file out.
+            readmit = f"--max-included-skipped-bytes {exclusion.get('size')}"
         elif reason == "minified_or_bundle":
             readmit = "--include-minified"
         elif exclusion.get("kind") == "directory":

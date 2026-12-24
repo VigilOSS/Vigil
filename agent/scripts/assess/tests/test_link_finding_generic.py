@@ -455,3 +455,22 @@ def test_root_cause_link_prints_each_verdict_effect(tmp_path, monkeypatch, capsy
     err = capsys.readouterr().err
     assert "finding link: VA-002 verdict effect keep (root_cause_link)" in err
     assert "finding link: VA-003 verdict effect keep (root_cause_link)" in err
+
+
+def test_a_variant_link_prints_the_advisories_its_write_returns(tmp_path, monkeypatch, capsys):
+    """A variant_of link that un-accounts reviewed files says so at the keyboard."""
+    fake = _FakeClient()
+    advisory = {"kind": "finding_anchor_lapsed",
+                "detail": "VA-070 is a variant of VA-071, so 1 admitted file(s) ... src/acme.py."}
+    fake.post = lambda endpoint, payload: {"id": 9, **payload, "advisories": [advisory]}
+    _install(monkeypatch, tmp_path, fake)
+    args = _parse(
+        ["link", "VA-070", "--link-kind", "variant_of", "--target-kind", "finding",
+         "--target-ref", "VA-071"],
+        str(tmp_path),
+    )
+
+    link_finding.run(args)
+
+    err = capsys.readouterr().err
+    assert f"finding link: VA-070: advisory [finding_anchor_lapsed] {advisory['detail']}" in err

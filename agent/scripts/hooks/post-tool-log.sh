@@ -250,13 +250,33 @@ sha256_hex() {
 }
 
 # --- Deduplication ---
-# Native calls are claimed atomically by client/session/call identity. Bash
-# noclobber uses exclusive creation without depending on mkdir utility behavior.
-# Flat hashed names keep raw IDs (including slashes/newlines) out of paths.
-# Successful claims persist; definite write failures release this process's
-# marker, so a replay of the spooled row can claim the call again.
+# Native calls are claimed atomically by client/session/call identity, one marker
+# per call under $CLAIMS_DIR named by the identity digest (raw IDs, slashes and
+# newlines included, never reach a path). Bash noclobber uses exclusive creation
+# without depending on mkdir utility behavior. A claim persists after a successful
+# post so a client that delivers the same call twice posts once; a definite write
+# failure releases this process's marker, so a replay of the spooled row can claim
+# the call again. Claims older than CLAIM_TTL_MINUTES are reaped at most once per
+# CLAIM_REAP_EVERY_MINUTES: by then the call's delivery is long settled and the
+# backend's one-row-per-identity-digest rule still drops a late duplicate.
 # Calls without native identity retain the short command/time fallback.
 DEDUP_FILE="$ENG_DIR/.last_hook_log"
+CLAIMS_DIR="$ENG_DIR/.vigil-hook-claims"
+CLAIM_TTL_MINUTES=1440
+CLAIM_REAP_EVERY_MINUTES=60
+
+# Reap stale claims, and the flat `.hook_tool_use_*` markers an earlier hook kept
+# in the engagement root. `find` never expands a glob, so a large backlog cannot
+# overflow the argument list. Best effort: a reap failure never affects logging.
+reap_stale_claims() {
+  local stamp="$CLAIMS_DIR/.reaped"
+  if [ -f "$stamp" ] && [ -n "$(find "$stamp" -mmin "-$CLAIM_REAP_EVERY_MINUTES" 2>/dev/null)" ]; then
+    return 0
+  fi
+  (umask 077; : > "$stamp") 2>/dev/null || return 0
+  find "$CLAIMS_DIR" -maxdepth 1 -type f -name '[0-9a-f]*' -mmin "+$CLAIM_TTL_MINUTES" -delete 2>/dev/null || true
+  find "$ENG_DIR" -maxdepth 1 -type f -name '.hook_tool_use_*' -mmin "+$CLAIM_TTL_MINUTES" -delete 2>/dev/null || true
+}
 hook_value TOOL_USE_ID tool_use_id
 NATIVE_CLAIM=""
 IDENTITY_DIGEST=""
@@ -274,8 +294,13 @@ if [ -n "$TOOL_USE_ID" ]; then
   fi
   # Without a valid digest, do not pretend duplicate suppression succeeded.
   # Logging remains best-effort and does not fall back to command-text identity.
-  if [ -n "$IDENTITY_DIGEST" ]; then
-    NATIVE_CLAIM="$ENG_DIR/.hook_tool_use_$IDENTITY_DIGEST"
+  if [ -n "$IDENTITY_DIGEST" ] && [ ! -e "$CLAIMS_DIR" ] && [ ! -L "$CLAIMS_DIR" ]; then
+    (umask 077; mkdir -p "$CLAIMS_DIR") 2>/dev/null || true
+  fi
+  # A claims path that is not a real directory claims nothing: the call is posted
+  # unclaimed and the backend's identity digest still keeps one row.
+  if [ -n "$IDENTITY_DIGEST" ] && [ -d "$CLAIMS_DIR" ] && [ ! -L "$CLAIMS_DIR" ]; then
+    NATIVE_CLAIM="$CLAIMS_DIR/$IDENTITY_DIGEST"
     # Existing directories, symlinks and nonregular objects are already claimed;
     # do not open a FIFO/device. Concurrent hooks create only regular markers.
     # Operator filesystem replacements are outside this protocol (ADR 0019).
@@ -283,6 +308,7 @@ if [ -n "$TOOL_USE_ID" ]; then
       exit 0
     fi
     (umask 077; set -o noclobber; : > "$NATIVE_CLAIM") 2>/dev/null || exit 0
+    reap_stale_claims
   fi
 elif [ -n "$REPLAYED_DIGEST" ]; then
   IDENTITY_DIGEST=$REPLAYED_DIGEST

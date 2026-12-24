@@ -175,8 +175,10 @@ identical. Removing or renaming one therefore means sweeping every caller, not j
    exists — or when the fold above makes the shim cost more than the callers are worth. Say which,
    in the change.
 
-2. **Keep the old spelling out of the README, docs, and `CHANGELOG.md`.** History lives only in
-   ADRs; write one when the decision behind the change is durable.
+2. **Keep the old spelling out of the README, docs (ADRs included), and `CHANGELOG.md`.** Git history
+   records the rename. When the decision behind the change is durable, state it in an ADR: an
+   ADR records a current decision and its rationale, and a changed decision rewrites or deletes
+   the ADR it changes rather than adding a superseding or amending one.
 
 3. **Move the contract surface with the verb.** `agent/scripts/assess/lib/contract_registry.py` owns
    declarative contract entries; `contracts.py` resolves and renders them. Update the dict key,

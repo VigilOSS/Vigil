@@ -11,6 +11,7 @@ from typing import Any, Literal, get_args
 from urllib.parse import urlparse
 from fastapi import HTTPException, status
 
+from ...retry_state import is_open_wall
 from ..events import _engagement_or_404
 from ..sql_like import like_contains
 
@@ -21,7 +22,7 @@ from ._common import (
     _json_text,
     _parse_url,
 )
-from .work_buffer import _derive_work_item, mark_work_items_done
+from .work_buffer import UNKNOWN_HTTP_METHOD, _derive_work_item, mark_work_items_done
 from .app_units import _surface_host_path, _path_under_prefix
 
 
@@ -209,6 +210,55 @@ def _upsert_service(
     assert row is not None
     return dict(row)
 
+_VARIANT_IDENTITY_SQL = (
+    "engagement_id = ? AND scheme = ? AND host = ? AND port = ? AND normalized_path = ? "
+    "AND auth_context = ? AND params_schema_hash = ? AND body_schema_hash = ? "
+    "AND content_type_family = ?"
+)
+
+
+def _reconcile_unknown_method(
+    connection, engagement_id: int, *, method: str, identity: tuple[Any, ...],
+) -> str:
+    """The verb this observation upserts under, so UNKNOWN never forks a sibling.
+
+    UNKNOWN is the absence of a verb, not a second one. A known verb arriving
+    for a request identity that holds only an UNKNOWN variant upgrades that row
+    in place (id kept, so its observations, coverage items, links and work items
+    stay attached; its UNKNOWN work items take the verb). A verb-less
+    observation for an identity that already has a GET variant folds into it; a
+    bare URL says nothing about a write verb, so beside only other verbs it stays
+    its own UNKNOWN variant. An UNKNOWN row that sits beside an existing variant
+    of the same verb stays as it is.
+    """
+    params = (engagement_id, *identity)
+    if method == UNKNOWN_HTTP_METHOD:
+        known = connection.execute(
+            f"SELECT 1 FROM assessment_request_variants WHERE {_VARIANT_IDENTITY_SQL} "
+            "AND method = 'GET' LIMIT 1",
+            params,
+        ).fetchone()
+        return "GET" if known is not None else method
+    # One guarded statement: the existence check runs under the write lock the
+    # UPDATE takes, so a concurrent insert of the same verb cannot slip between a
+    # separate SELECT and UPDATE and trip the variant's unique key.
+    unknown = connection.execute(
+        "UPDATE assessment_request_variants SET method = ? WHERE id = ("
+        f"SELECT id FROM assessment_request_variants WHERE {_VARIANT_IDENTITY_SQL} "
+        "AND method = ? LIMIT 1) AND NOT EXISTS ("
+        f"SELECT 1 FROM assessment_request_variants WHERE {_VARIANT_IDENTITY_SQL} AND method = ?) "
+        "RETURNING id",
+        (method, *params, UNKNOWN_HTTP_METHOD, *params, method),
+    ).fetchall()  # drain RETURNING so the statement completes before later writes
+    if unknown:
+        connection.execute(
+            "UPDATE assessment_work_items SET method = ? "
+            "WHERE engagement_id = ? AND request_variant_id = ? AND method = ?",
+            (method, engagement_id, int(unknown[0]["id"]), UNKNOWN_HTTP_METHOD),
+        )
+    return method
+
+
 def _upsert_request_variant(
     connection,
     engagement_id: int,
@@ -244,6 +294,15 @@ def _upsert_request_variant(
         }
     )
     body_schema_hash = _hash_json(body_schema or {})
+    method_value = _reconcile_unknown_method(
+        connection,
+        engagement_id,
+        method=method.upper(),
+        identity=(
+            scheme, host, port, normalized_path, auth_context,
+            params_schema_hash, body_schema_hash, content_type_family,
+        ),
+    )
     connection.execute(
         """
         INSERT INTO assessment_request_variants (
@@ -276,7 +335,7 @@ def _upsert_request_variant(
             scheme,
             host,
             port,
-            method.upper(),
+            method_value,
             normalized_path,
             path_template,
             url,
@@ -299,7 +358,7 @@ def _upsert_request_variant(
         WHERE engagement_id = ? AND scheme = ? AND host = ? AND port = ? AND method = ? AND normalized_path = ?
           AND auth_context = ? AND params_schema_hash = ? AND body_schema_hash = ? AND content_type_family = ?
         """,
-        (engagement_id, scheme, host, port, method.upper(), normalized_path, auth_context, params_schema_hash, body_schema_hash, content_type_family),
+        (engagement_id, scheme, host, port, method_value, normalized_path, auth_context, params_schema_hash, body_schema_hash, content_type_family),
     ).fetchone()
     assert row is not None
     return dict(row)
@@ -2373,7 +2432,13 @@ def get_coverage_item_detail(engagement_id: int, coverage_item_id: int) -> dict[
         )
         if relation is not None:
             related.append({**technique, "relation": relation})
-    related.sort(key=lambda technique: technique["relation"] != "endpoint")
+    # Open walls first, endpoint before host; settled rows last.
+    related.sort(
+        key=lambda technique: (
+            not is_open_wall(str(technique["retry_state"])),
+            technique["relation"] != "endpoint",
+        )
+    )
     return {
         "item": item,
         "note_lines": coverage_note_lines(notes),
@@ -3227,7 +3292,7 @@ def web_uncovered_high_route_hosts(
     """In-scope REAL-APP hosts with recorded routes and no recorded outcome.
 
     W3 backend gate input (consumed by ``report_readiness`` for web/both
-    engagements; ADR 0011 as amended by ADR 0049). For every host that has
+    engagements; ADR 0011). For every host that has
     recorded request-variant routes:
 
       * ``route_count`` = distinct ``normalized_path`` for the host.

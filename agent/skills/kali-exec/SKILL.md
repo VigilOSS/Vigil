@@ -41,7 +41,7 @@ The exit code carries the run's verdict:
 | `0` | completed, or `waf_challenge`: a single-response run whose response is a WAF or edge challenge, a complete exchange but not a target verdict, recorded `blocked` with no coverage credit (a failed process keeps `3`). A multi-response run reports a WAF signature on stderr and in `waf_challenge_detail` without that label. Use `kali browser` only for a JS interstitial; hard blocks need a route, request or egress correction. |
 | `3` / `4` / `5` / `6` | failed / timed_out / killed / transport_error. No complete output exists to interpret. |
 | `1` / `2` | Vigil refusal (scope, policy, audit) / argparse rejection. |
-| `7` | The target response is in the JSON, but the terminal audit row never became durable. Reconcile with `kali sweep-orphans` instead of re-probing the target. |
+| `7` | The target response is in the JSON, but the terminal audit row never became durable. `kali sweep-orphans` replays the outcome the run saved (stderr names the file); run it instead of re-probing the target. |
 | `141` | The reader of stdout went away, so the JSON never arrived. It overrides every status above, but a refusal that reached stderr still stands. |
 
 A stdout/stderr preview longer than its cap keeps its head and tail around one marker:
@@ -89,7 +89,9 @@ and the prior-identical-run note for an intentional retry. The enums are in
 `--probe-kind` decides coverage credit: `baseline` (the unmodified control request), `payload`
 (a crafted input that tests the class), `exploit` and `replay` record a probe row that can credit
 the `--technique`'s vuln class; `fingerprint` and `cleanup` never do, and a fingerprint run under
-a vuln-class technique says so on stderr.
+a vuln-class technique says so on stderr. The row covers the class only when the run's own output
+shows the HTTP status (`curl -i`, `httpx -json`); a run with no visible status is recorded
+`attempted`, which covers nothing. Record each input's verdict with `record-probe`.
 
 Attribution resolves from `--agent-id`, then `$AGENT_NAME`, `$VIGIL_AGENT_NAME`, then
 `operator`. A dispatched specialist passes `--agent-id <your dispatch agent_id>`, so the run

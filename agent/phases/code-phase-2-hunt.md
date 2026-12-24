@@ -32,7 +32,7 @@ Adaptive batching is part of the method:
 #### Phase 2A -- Broad Hunt
 
 **CVE bug-shape seeding (when the architect produced
-`tools/analysis-state/cve-bug-shapes.jsonl`).** Before the broad-hunt loop, hunt the historical
+`tools/analysis-state/architecture/<repo-id>/<generation>/cve-bug-shapes.jsonl`).** Before the broad-hunt loop, hunt the historical
 bug-shapes: an incomplete or unapplied old fix is a faster path to a finding than rediscovering the
 class. Each JSONL line is one complete shape, so a two-line worker batch carries one or two shapes.
 `check-shapes` exits non-zero when a shape misses a required field or its `code-history` receipt
@@ -40,10 +40,11 @@ and patch do not support its revisions, and flags shapes whose cited diff was tr
 invalid shapes to the architect instead of seeding from them.
 
 ```bash
-vigil assess code-history check-shapes "$ENGAGEMENT_DIR/tools/analysis-state/cve-bug-shapes.jsonl"
+ARCH_DIR="$ENGAGEMENT_DIR/tools/analysis-state/architecture/<repo-id>/<generation>"
+vigil assess code-history check-shapes "$ARCH_DIR/cve-bug-shapes.jsonl"
 vigil assess agent start-swarm --role code-variant-hunter --code-repo-id <repo-id> \
   --batch-size 2 \
-  --items-file "$ENGAGEMENT_DIR/tools/analysis-state/cve-bug-shapes.jsonl" \
+  --items-file "$ARCH_DIR/cve-bug-shapes.jsonl" \
   --skills code-variant-analysis \
   --no-target-traffic \
   --task "Verify each assigned historical fix and hunt semantic siblings"
@@ -117,8 +118,9 @@ tuple, and:
   the hunter from the applicable-classes floor.
 - **Structural index** -- the manifest plus relevant per-file index paths from Code Source
   Identity (return to Phase 0 for a generation-bound rebuild if missing).
-- **Call graph excerpt** -- the relevant entry chain plus the path to
-  `tools/analysis-state/call-graph.json`; inline only edges that change this dispatch's reasoning.
+- **Call graph excerpt** -- the relevant entry chain plus the path to the repository's
+  `tools/analysis-state/architecture/<repo-id>/<generation>/call-graph.json`; inline only edges that
+  change this dispatch's reasoning.
 - **Threat-model summary** -- beside the complete envelope from `code/threat-model/<repo-id>`, a
   3-8 bullet orientation summary: product surface profile and evidence, target-kind entry points,
   product-reachability versus attacker-control status, trust boundaries, high-value targets, and
@@ -324,10 +326,11 @@ bounded seam, not the whole codebase: on a large repository one synthesis agent 
 and wall-clock never narrow the eligible seam set; scale the agent count to the seam count and keep
 explicit debt when execution is interrupted.
 
-**Step 1 — Build the seam manifest** from artifacts on disk, one
-`tools/analysis-state/seams/<seam_id>.json` per seam plus a flat `tools/analysis-state/seams.txt`
-index:
-- **Structural seams** — `call-graph.json` edges with `crosses_trust_boundary: true` grouped by
+**Step 1 — Build the seam manifest** for each analysis repository from artifacts on disk, one
+`tools/analysis-state/seams/<repo-id>/<seam_id>.json` per seam plus a flat
+`tools/analysis-state/seams/<repo-id>/seams.txt` index, so one repository's synthesis never
+overwrites another's:
+- **Structural seams** — the repository's `call-graph.json` edges with `crosses_trust_boundary: true` grouped by
   `(caller_module, callee_module)`. Each carries the edge subgraph, the entry chains that traverse
   it, the trust boundary and trusted-inputs note for that crossing, and every finding located in
   either module.
@@ -340,11 +343,11 @@ index:
 dispatch one `code-vuln-hunter` `deep-manual` with the whole manifest, the bound tuple, the
 cross-module call graph, and the module map. Otherwise fan out one specialist per worker row with
 1-3 seams each, so each agent reasons deeply about coherent crossings; each worker reads its slice
-from `seams/<id>.json`:
+from `seams/<repo-id>/<seam_id>.json`:
 
 ```bash
 vigil assess agent start-swarm --role code-vuln-hunter --code-repo-id <repo-id> \
-  --items-file tools/analysis-state/seams.txt --batch-size <1-3> \
+  --items-file tools/analysis-state/seams/<repo-id>/seams.txt --batch-size <1-3> \
   --skills code-vulnerability-analysis --no-target-traffic \
   --task "system-level synthesis: <objective>"
 ```

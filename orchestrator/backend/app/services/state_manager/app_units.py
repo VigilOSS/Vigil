@@ -40,6 +40,7 @@ from ..events import _engagement_or_404
 from ..engagement_tracks import has_track
 from . import _common
 from ._common import _fetch_all
+from .work_buffer import UNKNOWN_HTTP_METHOD
 
 
 
@@ -143,9 +144,10 @@ def _is_static_asset(variant: dict[str, Any]) -> bool:
 
     Derived from content_type_family OR the path extension (depth-gate §5.0 /
     db.py note). The extension fallback is what makes this fire on real ingest
-    data, where most assets land with content_type_family='unknown'.
+    data, where most assets land with content_type_family='unknown'. A bare-URL
+    row records no verb (UNKNOWN); a param-less asset path is static either way.
     """
-    if str(variant.get("method") or "").upper() != "GET":
+    if str(variant.get("method") or "").upper() not in {"GET", UNKNOWN_HTTP_METHOD}:
         return False
     if (
         _schema_nonempty(variant.get("query_schema_json"))
@@ -419,6 +421,8 @@ def _score_structure(
     ev: dict[str, Any] = {}
     distinct_paths = {v["normalized_path"] for v in variants}
     methods = {str(v["method"]).upper() for v in variants}
+    # UNKNOWN is the absence of a verb, not a second verb: it earns no diversity.
+    known_methods = methods - {UNKNOWN_HTTP_METHOD}
 
     n_paths = len(distinct_paths)
     path_pts = _band(n_paths, _PATH_RICHNESS_BANDS)
@@ -427,7 +431,7 @@ def _score_structure(
     write_methods = methods & {"PUT", "PATCH", "DELETE"}
     if write_methods:
         method_pts = 2
-    elif len(methods) >= 2:
+    elif len(known_methods) >= 2:
         method_pts = 1
     else:
         method_pts = 0

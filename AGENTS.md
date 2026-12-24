@@ -62,9 +62,12 @@ exploit approval, tool-policy gates, proof integrity, or untrusted-target-text c
   a skill, reference, assess verb, oracle, language/index catalogue, or eval case.
 - Use content digests for install-managed freshness, never mtimes. Keep declared image
   and build input sets synchronized with consumers; see the maintainer freshness recipe.
-- Never mention deprecated, renamed, or removed things in the README, docs, or CHANGELOG.md;
-  history lives only in ADRs. Update every live caller and contract, and preserve historical
-  audit records as records of what actually ran.
+- Never mention deprecated, renamed, or removed things in the README, docs (ADRs included), or
+  CHANGELOG.md. Update every live caller and contract, and preserve historical audit records as
+  records of what actually ran.
+- ADRs in `docs/adr/` state durable decisions that hold now, with their rationale. When a
+  decision changes, rewrite the ADR it changes or delete it; keep no superseded or amended
+  ADRs. Git history is the record of past decisions.
 
 ## Prompt system flow
 

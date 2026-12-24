@@ -167,7 +167,8 @@ references; an operator pre-read duplicates the work without that context and pr
 verdicts. The operator:
 
 - fetches file lists, classifications, queue stats, and coverage, and supplies the current Code
-  Source Identity, its structural-index path, call-graph excerpts from `tools/analysis-state/`, and
+  Source Identity, its structural-index path, call-graph excerpts from the repository's
+  `tools/analysis-state/architecture/<repo-id>/<generation>/`, and
   the complete current threat-model envelope (`current: true`, generation and digest equal to Code
   Source Identity) carrying the product surface profile and the product-reachability versus
   attacker-control distinction. A clipped summary supplements that envelope, never replaces it;
@@ -359,7 +360,9 @@ that detached commands stopped.
 - **Close only after the native worker is observed terminal.** `vigil assess agent close <agent-id>`
   (or `--all-ready [--quiet]` for a wave) closes a `ready`/`blocked` handoff. With no final handoff,
   close `--status failed` when nothing usable came back or `--status blocked` when the lane did
-  durable work on incomplete scope, with a `--reason` stating the observed state.
+  durable work on incomplete scope, with a `--reason` stating the observed state. A lane that did
+  finish its scope with its handoff left `checkpointed` closes completed once that checkpoint is
+  promoted to `ready`; the close refusal prints the `agent handoff` payload that does it.
 - **Safety refusal** (`stop_reason: refusal`) is a blocked return. Close it `--status blocked --reason
   "safety refusal: <category>"` and adopt its durable work — command runs, artifacts, queue receipts,
   recorded findings; finish an open proof run with `proof-run finish <id> --status partial` and
@@ -391,7 +394,7 @@ vigil assess code-coverage --require-transition-ready <next-phase>
 
 Resume from the current phase, handling `processing`, `needs-context`, and `error` rows per "Queue,
 leases, and leads", and re-dispatch whatever that phase's doc says is missing: Phase 1 artifacts in
-`tools/analysis-state/`, the Phase 2 fetch loop or CWE re-dispatch, whichever Phase 3 agent has not
+`tools/analysis-state/architecture/<repo-id>/<generation>/`, the Phase 2 fetch loop or CWE re-dispatch, whichever Phase 3 agent has not
 returned, or the Phase 4 step `tools/fuzz-state/` shows unfinished (harnesses, or crash triage).
 
 ## Coverage Communication

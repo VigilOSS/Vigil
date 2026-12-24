@@ -260,6 +260,30 @@ def test_progress_lists_path_hints_apart_from_what_closeout_owes(
     assert "business-logic" in hints and "advisory" in hints
 
 
+def test_progress_says_when_a_done_item_no_longer_accounts_for_its_file(
+    fake_client, tmp_path, capsys
+):
+    """A consistent receipt set is bookkeeping; a killed finding anchor can still
+    leave the file unaccounted, and progress says so with the reason."""
+    fake_client.get_payload = {
+        **_PROGRESS,
+        "status": "done",
+        "coverage_integrity": {"receipts_consistent": True},
+        "accounted": False,
+        "unaccounted_reason": "every `finding` receipt anchors on AC-001 is false_positive",
+    }
+    code_dispatch._progress(_config(tmp_path), "41", as_json=False)
+
+    out = capsys.readouterr().out
+    assert "receipt consistency: ok" in out
+    (line,) = [line for line in out.splitlines() if "accounted for readiness" in line]
+    assert "NO" in line and "AC-001 is false_positive" in line
+
+    fake_client.get_payload = {**_PROGRESS, "accounted": True, "unaccounted_reason": ""}
+    code_dispatch._progress(_config(tmp_path), "41", as_json=False)
+    assert "accounted for readiness: yes" in capsys.readouterr().out
+
+
 def test_progress_json_is_the_raw_backend_payload(fake_client, tmp_path, capsys):
     fake_client.get_payload = _PROGRESS
     code_dispatch._progress(_config(tmp_path), "41", as_json=True)

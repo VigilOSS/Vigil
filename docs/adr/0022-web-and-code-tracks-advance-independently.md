@@ -13,13 +13,15 @@ into an authorization change.
 ## Decision
 
 Web and code are independent durable tracks with independent phases and
-readiness. Adding a missing track is an explicit, recorded `add-track` operation.
-It preserves the existing track exactly and initializes only the new one:
+readiness, recorded in the engagement's `tracks` map. Adding a missing track is an
+explicit, recorded `add-track` operation. It preserves the existing track exactly and
+initializes only the new one:
 
-- code to both preserves the code phase and starts web at `recon`;
-- web to both preserves the web phase and starts code at `ingest`.
+- adding web to a code engagement preserves the code phase and starts web at `recon`;
+- adding code to a web engagement preserves the web phase and starts code at `ingest`.
 
-Legacy incomplete track state requires an explicit repair. The aggregate
+A stored engagement in the older combined shape without a code phase is not guessed at:
+`repair-tracks` converts it explicitly, starting code at `ingest`. The aggregate
 engagement is complete only when every active track is complete. Work or evidence
 from one track may inform the other, but cannot silently satisfy its lifecycle.
 

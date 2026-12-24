@@ -33,6 +33,7 @@ from assess.lib.evidence_ref import (
     evidence_ref_warning,
     is_single_path_shaped,
     malformed_path_problem,
+    warn_evidence_ref_directory,
 )
 from assess.lib.write_envelope import print_write_envelope_notes
 
@@ -424,7 +425,8 @@ def _normalize_evidence_ref(payload: dict, *, eng_dir: str, engagement_key: str,
     So this warns and, for URLs, reroutes — it never exits.
 
     - existing on-disk file OR directory -> accepted as-is (the backend
-      auto-registers it).
+      auto-registers it); the caller warns separately that final submission
+      export needs a file (``warn_evidence_ref_directory``).
     - URL -> rerouted into ``details.references`` and evidence_ref cleared
       (a URL is never an auto-registerable artifact path).
     - composite ("scans/a.out; scans/b.out") / prose ("command-runs 1/2/3") ->
@@ -488,9 +490,10 @@ def _normalize_evidence_ref(payload: dict, *, eng_dir: str, engagement_key: str,
         print(
             f"finding record: warning — evidence_ref '{ref}' is not a single engagement-local path "
             "(it reads as prose or joins several references), so NO artifact row is created for it; "
-            "recording anyway. Point evidence_ref at ONE captured path — a directory of captured "
-            "evidence is fine — put external links in details.references, and use `vigil assess "
-            "finding link` / details.evidence for the rest. Pass --allow-unindexed-evidence to silence.",
+            "recording anyway. Point evidence_ref at ONE captured file (final submission export "
+            "needs a file, not a directory), put external links in details.references, and use "
+            "`vigil assess finding link` / details.evidence for the rest. Pass "
+            "--allow-unindexed-evidence to silence.",
             file=sys.stderr,
         )
 
@@ -929,6 +932,13 @@ def run(args) -> None:
                 or source_bound_evidence_exempt(payload)
             ),
         )
+        if not getattr(args, "quiet", False):
+            warn_evidence_ref_directory(
+                str(payload.get("evidence_ref") or ""),
+                verb="finding record",
+                engagement_dir=eng_dir,
+                engagement_key=cfg.engagement_key,
+            )
 
         if not update_slug:
             _guard_finding_clobber(

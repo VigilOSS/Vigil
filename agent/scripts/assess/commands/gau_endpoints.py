@@ -105,7 +105,8 @@ def _run_ingest_endpoints(
     ``ingested``, ``backend_refused`` (rows the backend refused) and
     ``write_uncertain`` (writes whose outcome is unknown) — reach this verb's
     summary instead of only the inner command's stderr. A non-zero exit of the
-    inner command becomes an AssessError the wrapper surfaces.
+    inner command becomes an AssessError the wrapper surfaces. The archives gau
+    reads store GET captures, so the corpus is ingested with method GET.
     """
     from assess.commands import ingest_endpoints
 
@@ -115,6 +116,7 @@ def _run_ingest_endpoints(
                 SimpleNamespace(
                     source=source,
                     input_file=str(input_file),
+                    method="GET",
                     egress_blocked_hosts=None,
                     engagement_dir=str(engagement_dir),
                 )

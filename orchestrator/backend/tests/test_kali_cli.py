@@ -1183,6 +1183,57 @@ def test_kali_exec_reports_finalize_failure_separately_from_target_success(
     assert result.run_id == 7
 
 
+def test_undelivered_finalize_keeps_the_outcome_and_the_probe_credit(
+    monkeypatch, fake_engagement, capsys
+):
+    """A finalize that never lands saves the true outcome for sweep-orphans to
+    replay, and the probe row (derived from the run's own output) is still
+    recorded instead of being dropped with the finalize."""
+    kali = _setup_fake_config(monkeypatch, fake_engagement)
+    (fake_engagement / "scope.json").write_text(
+        json.dumps({"hostname": "example.com", "hosts": ["example.com"], "engagement_type": "web"})
+    )
+    fake_client = _FakeClient("http://127.0.0.1:18000", fake_engagement.name)
+    monkeypatch.setattr(kali, "AssessmentClient", lambda *a, **k: fake_client)
+    monkeypatch.setattr(kali, "_check_container_running", lambda name: None)
+    monkeypatch.setattr(kali.subprocess, "Popen", lambda *a, **k: _FakePopen(returncode=0))
+    monkeypatch.setattr(
+        kali,
+        "_read_safely",
+        lambda path, **_kw: "HTTP/1.1 200 OK\r\n" if str(path).endswith(".out") else "",
+    )
+
+    def _undelivered(*_a, **kwargs):
+        raise kali.FinalizeUndelivered(
+            "HTTP 503:\nbusy",
+            payload={"status": kwargs["status"], "return_code": kwargs["return_code"]},
+            attempts=5,
+            transient=True,
+        )
+
+    monkeypatch.setattr(kali, "_patch_finalize", _undelivered)
+
+    result = kali.kali_exec(
+        ["curl", "-i", "https://shop.example.com/api/orders/1"],
+        technique="IDOR", intent="idor probe", probe_kind="payload",
+        phase="consume-test", timeout=60, agent_name="vulnerability-analyst",
+        engagement_dir=fake_engagement, tool_name="curl",
+    )
+
+    assert result.audit_finalized is False
+    record = json.loads(
+        next((fake_engagement / "scans" / "kali").glob("*.finalize.json")).read_text()
+    )
+    assert record["run_id"] == 7
+    assert record["payload"] == {"status": "completed", "return_code": 0}
+    err = capsys.readouterr().err
+    assert "sweep-orphans" in err and ".finalize.json" in err
+    probes = _probe_posts(fake_client)
+    assert len(probes) == 1
+    assert probes[0]["command_run_id"] == 7
+    assert probes[0]["result_status"] == "tested"
+
+
 def test_kali_exec_runs_a_command_naming_an_undeclared_host_and_audits_it(
     monkeypatch, fake_engagement
 ):
@@ -5137,28 +5188,26 @@ def test_sweep_orphans_uses_db_run_uuid_when_present(monkeypatch, fake_engagemen
     assert legacy_path_uuid not in cat_args[0]
 
 
-def test_sweep_orphans_respects_max_age_threshold(monkeypatch, fake_engagement):
-    """A row that is younger than --max-age-seconds is NOT a candidate even
+def test_sweep_orphans_respects_max_age_threshold(monkeypatch, fake_engagement, capsys):
+    """A row that is younger than --max-age-seconds is NOT reconciled even
     when its status is running — newly-started rows must not be reaped just
-    because a sweep happens to run mid-flight."""
+    because a sweep happens to run mid-flight. It is still counted, so the
+    sweep never reads as if no running row existed."""
     rows = [_orphan_row(row_id=1, age_seconds=60, run_uuid="eeee5555")]
     sweep, fake_client = _setup_sweep_test(monkeypatch, fake_engagement, rows)
-
-    calls = {"count": 0}
-
-    def fake_subprocess_run(argv, **kwargs):
-        calls["count"] += 1
-        # Should never be called — the row is too fresh to be a candidate.
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(sweep.subprocess, "run", fake_subprocess_run)
+    # Read-only probes may run; the row is reported, never finalized.
+    monkeypatch.setattr(
+        sweep.subprocess,
+        "run",
+        lambda argv, **kwargs: SimpleNamespace(returncode=1, stdout="", stderr=""),
+    )
 
     _run_sweep(sweep, fake_engagement)
 
-    # No subprocess call (no liveness probe) and no PATCH because the row
-    # was below the threshold.
-    assert calls["count"] == 0
     assert fake_client.patches == []
+    summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])["summary"]
+    assert summary["skipped_young"] == 1
+    assert summary["finalized"] == 0
 
 
 def test_read_safely_seeks_to_end_for_true_tail(tmp_path):
@@ -5403,7 +5452,8 @@ def test_probe_emit_web_payload_records_class_and_host(monkeypatch, fake_engagem
     probe = probes[0]
     assert probe["attack_family"] == "idor"
     assert probe["target_host"] == "shop.example.com"
-    assert probe["result_status"] == "tested"
+    # sqlmap's output carries no HTTP status, so the row measured nothing.
+    assert probe["result_status"] == "attempted"
     assert probe["tool_name"] == "sqlmap"
     assert probe["agent_name"] == "vulnerability-analyst"
     assert probe["target_path"] == "/api/orders/1"
@@ -6144,7 +6194,8 @@ def test_a_403_still_covers_an_access_control_probe(monkeypatch, fake_engagement
 
 def test_a_body_only_probe_invents_no_http_status(monkeypatch, fake_engagement):
     """``curl -sS`` emits no headers; the status is unrecoverable, and an
-    unrecoverable status must stay null rather than be guessed."""
+    unrecoverable status must stay null rather than be guessed. With nothing
+    measured, the row is ``attempted`` and covers nothing."""
     _result, fake_client = _run_emit_case(
         monkeypatch, fake_engagement, technique="SSRF", probe_kind="payload",
         cmd=["curl", "-sS", "https://shop.example.com/api/fetch?u=x"],
@@ -6152,7 +6203,7 @@ def test_a_body_only_probe_invents_no_http_status(monkeypatch, fake_engagement):
     )
     probe = _probe_posts(fake_client)[0]
     assert probe["observed_http_status"] is None
-    assert probe["result_status"] == "tested"
+    assert probe["result_status"] == "attempted"
 
 
 _NUCLEI_AUDIT_FLAGS = [

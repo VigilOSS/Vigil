@@ -36,6 +36,8 @@ from __future__ import annotations
 from typing import Any, Self
 from urllib.parse import parse_qs, urlparse
 
+from assess.lib.params import recorded_method
+
 
 def host_of(url: str | None) -> str:
     """Lowercased hostname of ``url`` (empty string when absent/unparseable)."""
@@ -166,7 +168,7 @@ class FakeAssessmentClient(StubClient):
         case_type = work_item.pop("case_type", None) or work_item.get("type") or "unknown"
         work_item.pop("type", None)
         url = observation.get("url")
-        method = observation.get("method") or "GET"
+        method = recorded_method(observation.get("method"))
         variant_id = self._variant_for(method, url)
         queue_key = f"variant:{variant_id}:{case_type}"
         derived = dict(work_item)
@@ -184,7 +186,7 @@ class FakeAssessmentClient(StubClient):
         return {
             "request_variant": {
                 "id": variant_id,
-                "method": str(observation.get("method") or "GET").upper(),
+                "method": recorded_method(observation.get("method")),
             },
             "request_observation": {
                 "id": variant_id,

@@ -185,3 +185,33 @@ def test_a_scope_flag_a_view_cannot_apply_is_refused(monkeypatch, capsys, mode, 
     assert exited.value.code == 2
     err = capsys.readouterr().err
     assert flag in err and "--by-family" in err
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [{"by_family": True}, {"for_dispatch": True, "host": "app.example.com"}],
+)
+def test_a_malformed_scope_skips_the_execution_scope_check_and_still_renders_the_grid(
+    monkeypatch, capsys, tmp_path, mode
+):
+    """The execution-scope advisory is extra: a scope.json it cannot read must not
+    take the grid down with it; stderr names why the check was skipped."""
+    (tmp_path / "scope.json").write_text(json.dumps({"hosts": "acme.example"}), encoding="utf-8")
+    client = _GridClient({"units": [_UNIT], "totals": {"units": 1}})
+    _install(monkeypatch, client)
+    monkeypatch.setattr(
+        coverage_cmd, "load_config",
+        lambda _flag: Config(
+            base_url="http://127.0.0.1:18000",
+            engagement_dir=str(tmp_path),
+            engagement_key="eng",
+            agent_root="agent",
+        ),
+    )
+
+    coverage_cmd.run(_args(**mode))
+
+    captured = capsys.readouterr()
+    assert "app.example.com" in captured.out and "access-control" in captured.out
+    assert "execution-scope check skipped" in captured.err
+    assert "hosts" in captured.err

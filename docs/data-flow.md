@@ -182,7 +182,7 @@ override decision):
     family-satisfied or merely touched (the single-class blind spot). Every non-decisive/non-high-confidence
     unit is unaffected and keeps the unconditional touched→WARN downgrade.
 - **Report readiness** (separate) blocks report export finalize (409) and the `report` transition.
-  On web engagements it includes the host closeout (ADR 0011, amended by ADR 0049): each
+  On web engagements it includes the host closeout (ADR 0011): each
   in-scope real-application host (at least six recorded routes, or a path matching an
   API/auth/GraphQL token) is an `uncovered_high_route_hosts` blocker until a finding on it has
   a final or `blocked` verification, a `tested_clean` host verdict

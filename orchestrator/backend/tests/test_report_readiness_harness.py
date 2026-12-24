@@ -504,3 +504,87 @@ def test_chain_non_finding_step_still_blocks_readiness(client, eng) -> None:
     assert len(not_finding) == 1, not_finding
     assert not_finding[0]["chain_key"] == "chain-bad-step"
     assert "credential" in not_finding[0]["detail"]
+
+
+def _chain_with_steps(client, chain_key: str, *slugs: str) -> None:
+    chain = client.post(
+        f"{BASE}/attack-chains",
+        json={
+            "chain_key": chain_key,
+            "title": f"Chain {chain_key}",
+            "severity": "high",
+            "links": [
+                {"relation": "step", "entity_kind": "finding", "entity_ref": slug}
+                for slug in slugs
+            ],
+        },
+    )
+    assert chain.status_code == 201, chain.text
+
+
+def test_chain_step_on_killed_or_merged_finding_is_an_advisory(client, eng) -> None:
+    """A step whose finding was later killed or merged cannot be removed from the
+    chain (a re-record never drops a link), so it must not hold the report gate
+    shut. It is stated as an advisory naming the step, so nothing is dropped
+    silently; a merged step names the finding it was merged into."""
+    assert client.get(f"/engagements/{ENGAGEMENT_KEY}").status_code == 200
+    _reportable_finding(client, eng, slug="HR-020")
+    _reportable_finding(client, eng, slug="HR-021", verification_status="unreviewed")
+    _reportable_finding(client, eng, slug="HR-022", verification_status="unreviewed")
+    _chain_with_steps(client, "chain-killed-steps", "HR-020", "HR-021", "HR-022")
+    with db_module.get_connection() as connection:
+        target_id = connection.execute(
+            "SELECT id FROM assessment_findings WHERE slug = 'HR-020'"
+        ).fetchone()[0]
+        connection.execute(
+            "UPDATE assessment_findings SET status = 'false_positive', "
+            "verification_status = 'false_positive' WHERE slug = 'HR-021'"
+        )
+        connection.execute(
+            "UPDATE assessment_findings SET status = 'merged', merged_into_finding_id = ? "
+            "WHERE slug = 'HR-022'",
+            (target_id,),
+        )
+
+    body = _readiness(client)
+
+    assert not [
+        b for b in body["blockers"] if b.get("kind") == "chain_step_missing_finding"
+    ], body["blockers"]
+    notes = {
+        item["slug"]: item
+        for item in body["advisories"]
+        if item.get("kind") == "chain_step_finding_retired"
+    }
+    assert set(notes) == {"HR-021", "HR-022"}, body["advisories"]
+    assert notes["HR-021"]["chain_key"] == "chain-killed-steps"
+    assert notes["HR-021"]["workflow_status"] == "false_positive"
+    assert notes["HR-022"]["workflow_status"] == "merged"
+    assert notes["HR-022"]["merged_into_slug"] == "HR-020"
+    assert "HR-020" in notes["HR-022"]["detail"]
+
+
+def test_chain_step_on_unverified_finding_still_blocks_with_true_remediation(
+    client, eng
+) -> None:
+    """Over-scope guard: a step whose finding is still live but not reportable
+    (blocked for provisioning) still blocks, and its remediation never claims a
+    re-record drops it."""
+    assert client.get(f"/engagements/{ENGAGEMENT_KEY}").status_code == 200
+    _reportable_finding(client, eng, slug="HR-023", verification_status="unreviewed")
+    _chain_with_steps(client, "chain-draft-step", "HR-023")
+    with db_module.get_connection() as connection:
+        connection.execute(
+            "UPDATE assessment_findings SET verification_status = 'blocked' "
+            "WHERE slug = 'HR-023'"
+        )
+
+    blockers = [
+        b for b in _readiness(client)["blockers"]
+        if b.get("kind") == "chain_step_missing_finding"
+    ]
+    assert len(blockers) == 1, blockers
+    assert blockers[0]["chain_key"] == "chain-draft-step"
+    assert blockers[0]["slug"] == "HR-023"
+    assert "verification_status=blocked" in blockers[0]["detail"]
+    assert "never drops" in blockers[0]["detail"]

@@ -647,6 +647,7 @@ def create_finding_link(
             target_id=target_id,
             target_ref=target_ref,
         )
+        accounted_before = _finding_accounts_for_files(connection, engagement.id, finding)
         link = _upsert_finding_link(
             connection,
             engagement.id,
@@ -670,7 +671,40 @@ def create_finding_link(
             ),
             dispatch_agent_id=editor,
         )
-        return {**link, **verdict}
+    return {
+        **link,
+        **verdict,
+        "advisories": _variant_link_advisories(
+            engagement.id, finding_slug, link, accounted_before=accounted_before,
+        ),
+    }
+
+
+def _finding_accounts_for_files(connection, engagement_id: int, finding) -> bool:
+    # Imported here: code_analysis imports the state_manager package.
+    from ..code_analysis import finding_accounts_for_files
+
+    return finding_accounts_for_files(connection, engagement_id, int(finding["id"]))
+
+
+def _variant_link_advisories(
+    engagement_id: int, finding_slug: str, link: dict[str, Any] | Any,
+    *, accounted_before: bool,
+) -> list[dict[str, Any]]:
+    """Files a live ``variant_of`` link stopped *finding_slug* accounting for.
+
+    A `finding` receipt accounts for its file only while its finding is a root,
+    so the link un-accounts every file the child's receipts alone held. Read
+    after the link committed; ``[]`` for any other link, and when the finding's
+    anchors had already lapsed before the write (a retarget of a live
+    ``variant_of`` link, or a link on a killed finding, un-accounts nothing new).
+    """
+    if not accounted_before or str(link["link_kind"]) != "variant_of" or link["retired_at"]:
+        return []
+    # Imported here: code_analysis imports the state_manager package.
+    from ..code_analysis import finding_anchor_lapse_advisories
+
+    return finding_anchor_lapse_advisories(engagement_id, finding_slug)
 
 def set_root_cause_link(
     engagement_id: int,
@@ -968,6 +1002,39 @@ def list_finding_links(
     return [_finding_link_read_projection(row) for row in rows]
 
 
+# Findings per ``IN (...)`` read, well under SQLite's bound-parameter ceiling.
+_LINK_READ_CHUNK = 500
+
+
+def finding_links_by_finding(
+    connection, engagement_id: int, finding_ids: list[int]
+) -> dict[int, list[dict[str, Any]]]:
+    """Each finding's recorded links, retired history included, oldest first.
+
+    The ``links`` half of :func:`finding_link_state` for many findings at once, in
+    the ``/finding-links`` row shape: one query per chunk of findings, so a list
+    page costs a bounded number of reads however many rows it holds.
+    """
+    ids = sorted({int(finding_id) for finding_id in finding_ids})
+    grouped: dict[int, list[dict[str, Any]]] = {finding_id: [] for finding_id in ids}
+    for start in range(0, len(ids), _LINK_READ_CHUNK):
+        chunk = ids[start:start + _LINK_READ_CHUNK]
+        rows = connection.execute(
+            f"""
+            SELECT links.*, findings.slug AS finding_slug
+            FROM assessment_finding_links AS links
+            JOIN assessment_findings AS findings ON findings.id = links.finding_id
+            WHERE links.engagement_id = ?
+              AND links.finding_id IN ({", ".join("?" for _ in chunk)})
+            ORDER BY links.id
+            """,
+            (engagement_id, *chunk),
+        ).fetchall()
+        for row in rows:
+            grouped[int(row["finding_id"])].append(_finding_link_read_projection(row))
+    return grouped
+
+
 def finding_link_state(
     connection, engagement_id: int, *, finding_id: int, finding_slug: str
 ) -> dict[str, Any]:
@@ -981,29 +1048,23 @@ def finding_link_state(
     ``corroboration`` summarises the live ``corroborated_by`` links: the
     distinct lanes, other than the author, that independently re-derived it.
     """
-    select = """
+    inbound = connection.execute(
+        """
         SELECT links.*, findings.slug AS finding_slug
         FROM assessment_finding_links AS links
         JOIN assessment_findings AS findings ON findings.id = links.finding_id
-        WHERE links.engagement_id = ? AND {predicate}
+        WHERE links.engagement_id = ? AND links.finding_id <> ?
+          AND links.target_kind = 'finding'
+          AND CASE WHEN links.target_ref <> '' THEN links.target_ref = ?
+              ELSE links.target_id = ? END
         ORDER BY links.id
-    """
-    outbound = connection.execute(
-        select.format(predicate="links.finding_id = ?"),
-        (engagement_id, finding_id),
-    ).fetchall()
-    inbound = connection.execute(
-        select.format(
-            predicate=(
-                "links.finding_id <> ? AND links.target_kind = 'finding' "
-                "AND CASE WHEN links.target_ref <> '' THEN links.target_ref = ? "
-                "ELSE links.target_id = ? END"
-            )
-        ),
+        """,
         (engagement_id, finding_id, finding_slug, finding_id),
     ).fetchall()
     return {
-        "links": [_finding_link_read_projection(row) for row in outbound],
+        "links": finding_links_by_finding(connection, engagement_id, [finding_id])[
+            int(finding_id)
+        ],
         "inbound_links": [_finding_link_read_projection(row) for row in inbound],
         "corroboration": _corroboration_state(
             connection, engagement_id, finding_id=finding_id
@@ -1135,6 +1196,7 @@ def update_finding_link(
                 target_id=next_id, target_ref=next_ref, excluded_link_id=int(link_id),
             )
 
+        accounted_before = _finding_accounts_for_files(connection, engagement.id, finding)
         next_notes = str(link["notes"]) if notes is None else str(notes)
         next_provenance = _merge_object_text(
             link["provenance_json"], provenance
@@ -1183,6 +1245,9 @@ def update_finding_link(
     result = dict(updated)
     result["finding_slug"] = finding_slug
     result.update(verdict)
+    result["advisories"] = _variant_link_advisories(
+        engagement.id, finding_slug, updated, accounted_before=accounted_before,
+    )
     return result
 
 def finding_linked_surface_ids(

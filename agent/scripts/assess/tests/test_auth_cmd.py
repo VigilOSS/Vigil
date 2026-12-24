@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -116,6 +117,29 @@ def test_list_renders_every_identity_with_metadata(tmp_path, monkeypatch, capsys
     # No filters -> bare endpoint; the second read only counts hidden dead rows.
     assert fake.gets == ["credentials", "credentials?include_dead=true"]
     assert fake.closed is True
+
+
+def test_list_says_liveness_is_the_last_probe_verdict_and_how_to_re_probe(
+    tmp_path, monkeypatch, capsys
+):
+    _install(monkeypatch, tmp_path, _FakeClient(listing=_LISTING))
+    args = _parse(["auth", "list"], str(tmp_path))
+    args.func(args)
+    footer = capsys.readouterr().out.splitlines()[-1]
+    assert "last_probed" in footer
+    assert "vigil assess auth status --probe" in footer
+    # The re-probe pointer names flags the status verb actually accepts.
+    status_flags = {
+        opt for action in auth_status_parser()._actions for opt in action.option_strings
+    }
+    for flag in re.findall(r"(--[a-z-]+)", footer):
+        assert flag in status_flags
+
+
+def auth_status_parser() -> argparse.ArgumentParser:
+    sub = argparse.ArgumentParser().add_subparsers()
+    auth_status.register_status(sub)
+    return sub.choices["status"]
 
 
 def test_list_host_filter_maps_to_query_param(tmp_path, monkeypatch, capsys):
@@ -833,7 +857,8 @@ def test_list_shows_expiry_and_notes_with_a_truncation_marker(tmp_path, monkeypa
 
     header = lines[0].split("\t")
     assert "expires_at" in header and "notes" in header
-    assert len(lines) == 3  # one row per identity, even with a multi-line note
+    # One row per identity, even with a multi-line note; the footer is untabbed prose.
+    assert len([line for line in lines if "\t" in line]) == 3
     row_a = dict(zip(header, lines[1].split("\t")))
     row_b = dict(zip(header, lines[2].split("\t")))
     assert row_a["expires_at"] == "2026-07-03T12:00:00Z"

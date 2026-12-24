@@ -1073,8 +1073,9 @@ def test_waf_blocked_probe_is_recorded_blocked_with_no_coverage_credit(
 def test_clean_probe_still_credits_coverage(monkeypatch, fake_engagement):
     kali, client = _setup(monkeypatch, fake_engagement)
     _run_probe(
-        monkeypatch, kali, _REAL_APP_BODY,
-        cmd=["curl", "-sS", "https://api.example.com/search?q=1'"],
+        monkeypatch, kali,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n" + _REAL_APP_BODY,
+        cmd=["curl", "-i", "-sS", "https://api.example.com/search?q=1'"],
         technique="SQLI", probe_kind="payload", eng_dir=fake_engagement,
     )
     probe_rows = [payload for endpoint, payload in client.posts if endpoint == "probe-runs"]

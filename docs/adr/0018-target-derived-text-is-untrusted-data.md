@@ -1,12 +1,8 @@
 # ADR 0018 — Target-derived text is untrusted data
 
-- Status: Accepted.
-  **Superseded-in-part by [ADR 0019](0019-vigil-does-not-defend-against-its-own-operator.md):**
-  the closing Consequences bullet below anticipated UI masking and export redaction as
-  separate presentation choices; they are not available choices.
+- Status: Accepted
 - Date: 2026-09-08
-- Amended: 2026-09-21 — prompt containment is distinguished from operator-UI
-  presentation; repetitive trust-warning labels are not a frontend requirement.
+- Relates to: [ADR 0019](0019-vigil-does-not-defend-against-its-own-operator.md)
 
 ## Context
 
@@ -52,10 +48,9 @@ escaping in HTML or structured formats.
   handoff or resume brief.
 - Operator views remain quiet and readable without weakening HTML, Markdown, URL,
   image, export-structure, or prompt-authority safeguards.
-- ~~UI masking and export redaction remain separate, explicit presentation choices.~~
-  Superseded by ADR 0019: Vigil does not mask or redact its own data on any path an
-  operator or an operator-dispatched agent reads. Structural containment remains where
-  content crosses an instruction or document-structure boundary; repetitive frontend
+- Containment is not masking: Vigil does not mask or redact its own data on any path an
+  operator or an operator-dispatched agent reads (ADR 0019). Structural containment applies
+  where content crosses an instruction or document-structure boundary; repetitive frontend
   warning labels are not part of that mechanism.
 
 ## Alternatives considered

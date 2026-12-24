@@ -182,28 +182,49 @@ def on_response(response):
     except Exception as exc:
         result.setdefault("body_warnings", []).append({"url": response.url, "error": repr(exc)})
 
+def routed_headers(request, layers):
+    # A headers= override replaces the request's whole header set, so additions
+    # merge onto all_headers() (request.headers leaves out security-related
+    # headers such as Sec-Fetch-* and cookie). Later layers win, names compared
+    # case-insensitively. None means nothing to add: continue untouched.
+    additions = {}
+    for layer in layers:
+        for name, value in layer.items():
+            for existing in [key for key in additions if key.lower() == str(name).lower()]:
+                del additions[existing]
+            additions[name] = value
+    if not additions:
+        return None
+    added = {str(name).lower() for name in additions}
+    headers = {name: value for name, value in request.all_headers().items() if str(name).lower() not in added}
+    headers.update(additions)
+    return headers
+
 def route_request(route, request):
-    headers = dict(request.headers)
-    headers.update(operator_headers)
+    layers = [operator_headers]
     request_host = (urlsplit(request.url).hostname or "").lower().rstrip(".")
     # Bearer/custom identity headers are target credentials, not ambient browser
     # headers. They ride only to the hosts this run was explicitly told to visit
     # (the initial URL plus every declared navigate step); cookies use Chromium's
     # native domain/path scoping through context.add_cookies().
     if request_host in identity_hosts:
-        headers.update(identity_headers)
+        layers.append(identity_headers)
     # Program attribution follows the SCOPE boundary, not the document origin. An
     # in-scope sibling host carrying the real testing traffic must be attributed
     # (deconfliction), and a third-party analytics/CDN origin must never see the
     # program handle. Everything is still sent either way.
     if required_headers:
         if attribute_every_origin or host_admitted(request_host):
-            headers.update(required_headers)
+            layers.append(required_headers)
         else:
             request_origin = origin(request.url)
             if request_origin:
                 omitted.add(request_origin)
-    route.continue_(headers=headers)
+    headers = routed_headers(request, layers)
+    if headers is None:
+        route.continue_()
+    else:
+        route.continue_(headers=headers)
 
 def capture_failure(page, label):
     stem = str(cfg.get("failure_stem") or "scans/browser/failure")

@@ -670,3 +670,53 @@ def test_record_probe_attributes_through_the_shared_resolver(
     capsys.readouterr()
 
     assert fake.posts[0][1]["agent_name"] == expected
+
+
+def _record_path(tmp_path, monkeypatch, path: str) -> _FakeClient:
+    fake = _FakeClient()
+    _install(monkeypatch, tmp_path, fake)
+    args = _parse(
+        [
+            "record-probe", "--result-status", "attempted", "--attack-family", "idor",
+            "--target-host", "app.example.com", "--target-path", path,
+            "--input-slot", "path:id", "--auth-context", "member",
+        ],
+        str(tmp_path),
+    )
+    record_probe.run(args)
+    return fake
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/${uid}/orders", "/api/$(id)", "/api/`id`", "/api/{{id}}", "/api/%s",
+        # Expression payloads are real probe paths (SSTI, command injection).
+        "/search/${7*7}", "/ssti/{{7*7}}", "/fmt/%s%s%n",
+    ],
+)
+def test_record_probe_records_a_placeholder_shaped_path_with_a_warning(
+    tmp_path, monkeypatch, capsys, path
+):
+    fake = _record_path(tmp_path, monkeypatch, path)
+
+    assert fake.posts[0][1]["target_path"] == path
+    err = capsys.readouterr().err
+    assert "--target-path" in err and "recorded as written" in err
+
+
+def test_record_probe_records_a_bare_dollar_segment_with_a_warning(
+    tmp_path, monkeypatch, capsys
+):
+    # `$u` and OData's literal `$metadata` cannot be told apart: record, and say so.
+    fake = _record_path(tmp_path, monkeypatch, "/odata/$metadata")
+
+    assert fake.posts[0][1]["target_path"] == "/odata/$metadata"
+    assert "$metadata" in capsys.readouterr().err
+
+
+def test_record_probe_records_an_ordinary_path_quietly(tmp_path, monkeypatch, capsys):
+    fake = _record_path(tmp_path, monkeypatch, "/api/a%2Fb/orders")
+
+    assert fake.posts[0][1]["target_path"] == "/api/a%2Fb/orders"
+    assert "placeholder" not in capsys.readouterr().err

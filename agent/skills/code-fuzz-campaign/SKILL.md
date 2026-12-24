@@ -62,7 +62,7 @@ host.
 Read `vigil assess fetch findings --paginate` (native memory-safety families, with
 `verification_status`) and `vigil assess fetch "code/files?repo_id=<id>" --paginate` (a hand-written
 `limit` returns one page, so ranking would see only the files on it), the per-file structural
-indexes (`vigil assess code-index show <path>`), `tools/analysis-state/call-graph.json`,
+indexes (`vigil assess code-index show <path>`), `tools/analysis-state/architecture/<repo-id>/<generation>/call-graph.json`,
 `code/threat-model/<repo-id>` when current, and the existing fuzzer inventory: search for
 `fuzz_*.c`, `*_fuzzer.c`, `LLVMFuzzerTestOneInput`, and `oss-fuzz/`. Favor critical/high C/C++
 files with `NETWORK-INPUT`, `FILE-CONTENT`, `PROTOCOL-FIELD`, or `SERIALIZED-DATA` slots.

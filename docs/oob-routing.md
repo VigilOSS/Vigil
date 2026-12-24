@@ -124,6 +124,10 @@ forward it to that slot's private FRP UDP port.
 **Caddy.** The output includes direct HTTP plus on-demand HTTPS routes for the
 apex, client-id, and real `nonce.client-id` callback depths. Its HTTPS block must
 be imported under a Caddy global `on_demand_tls` permission/`ask` policy.
+interactsh-server records an HTTP callback's source from `X-Forwarded-For`, which
+Caddy's `reverse_proxy` sets and frps extends, so `vigil oob poll` can name the
+client. DNS crosses the forwarder and frp's UDP proxy without the querier's
+address, so relayed DNS hits read as `relay_hop` (source unknown).
 
 ## Verifying the edge
 

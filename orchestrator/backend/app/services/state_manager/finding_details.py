@@ -130,7 +130,7 @@ FINDING_DETAIL_CORE_PROPERTIES: dict[str, dict[str, Any]] = {
     "repro_runs": {
         "type": "array",
         "items": {"type": ["string", "integer"]},
-        "description": "Command-run ids (from `vigil assess command-run list`) that actually produced this reproduction, in step order. Newly authored ids must resolve in this engagement; legacy missing ids are reported as advisories. `export submission` fetches each row and renders its real argv under OPERATOR DETAILS, so the reproduction is transcribed rather than paraphrased. Leave it empty for a source-derived file finding (`reproduction_basis` `source`: every current verification receipt is a source_observation); its proof receipts back the steps and no run is owed.",
+        "description": "Command-run ids (from `vigil assess command-run list`) that actually produced this reproduction, in step order. Newly authored ids must resolve in this engagement; legacy missing ids are reported as advisories. `export submission` fetches each row and renders its real argv under OPERATOR DETAILS, so the reproduction is transcribed rather than paraphrased. Leave it empty for a source-derived file finding (`reproduction_basis` `source`: every current verification receipt is a source_observation); its proof receipts back the steps and no run is owed. Report readiness likewise raises no missing-runs advisory for a finding at a URL whose current receipts are all source_observation.",
     },
     # The command-run ids behind the REPLAY an operator is told to run, as
     # distinct from ``repro_runs`` (the ids behind the authored reproduction
@@ -174,7 +174,7 @@ FINDING_DETAIL_CORE_PROPERTIES: dict[str, dict[str, Any]] = {
     "required_followup": {
         "type": "array",
         "items": {"type": "string"},
-        "description": "Concrete next steps needed to validate or complete the chain (e.g. 'Confirm reachable network caller for the URL parser').",
+        "description": "Concrete next steps needed to validate or complete the chain (e.g. 'Confirm reachable network caller for the URL parser'). On a killed finding report readiness repeats each as `killed_finding_settling_test_outstanding`. When nothing is owed after all, remove the key by sending the complete details object without it (`finding update <slug> --details-replace --details-inline '<details>' --expected-row-version <n>`); a details merge cannot remove a key.",
     },
     "precondition_analysis": {
         "type": ["string", "object", "array"],

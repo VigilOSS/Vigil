@@ -151,6 +151,82 @@ def test_ingest_endpoints_persists_content_type_and_survives_retype(
     assert after[0]["content_type"] == "application/json"
 
 
+def test_a_line_that_names_no_verb_is_recorded_unknown_never_get(
+    tmp_path, monkeypatch, capsys
+):
+    """A route list with no verbs (an APK or JS extraction) must not land as
+    GET: a GET reads as safe to send, and the real verb may delete."""
+    input_file = tmp_path / "routes.txt"
+    input_file.write_text(
+        "\n".join(
+            [
+                "https://h.example/voicemails/1/mark-deleted",
+                "DELETE https://h.example/voicemails/2",
+                json.dumps({"url": "https://h.example/voicemails/3"}),
+                json.dumps({"method": "post", "url": "https://h.example/voicemails/4"}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    fake = FakeAssessmentClient()
+    _install(monkeypatch, tmp_path, fake)
+
+    summary = ingest_endpoints.run(_ingest_ns(str(input_file), str(tmp_path)))
+
+    observed = {
+        observation["url"]: observation["method"]
+        for payload in fake.posts_to("request-observations/bulk")
+        for observation in payload["items"]
+    }
+    assert observed == {
+        "https://h.example/voicemails/1/mark-deleted": "UNKNOWN",
+        "https://h.example/voicemails/2": "DELETE",
+        "https://h.example/voicemails/3": "UNKNOWN",
+        "https://h.example/voicemails/4": "POST",
+    }
+    assert summary["method_unknown"] == 2
+    err = capsys.readouterr().err
+    assert "2 row(s)" in err and "UNKNOWN" in err and "--method" in err
+
+
+def test_the_method_flag_names_the_verb_the_producing_tool_sent(
+    tmp_path, monkeypatch, capsys
+):
+    input_file = tmp_path / "ffuf.txt"
+    input_file.write_text(
+        "https://h.example/admin\nPOST https://h.example/login\n", encoding="utf-8"
+    )
+    fake = FakeAssessmentClient()
+    _install(monkeypatch, tmp_path, fake)
+    args = _ingest_ns(str(input_file), str(tmp_path))
+    args.method = "get"
+
+    summary = ingest_endpoints.run(args)
+
+    methods = {row["url"]: row["method"] for row in fake.rows}
+    assert methods == {"https://h.example/admin": "GET", "https://h.example/login": "POST"}
+    assert summary["method_unknown"] == 0
+
+
+def _endpoints_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="ingest")
+    ingest_endpoints.register(parser.add_subparsers(dest="verb"))
+    return parser
+
+
+@pytest.mark.parametrize("verb", ["GET,POST", "FETCH", "UNKNOWN"])
+def test_the_method_flag_accepts_only_the_verbs_a_method_url_line_accepts(verb, capsys):
+    """`--method` stamps every verb-less row, so it takes exactly the verbs a `METHOD URL` line may name."""
+    with pytest.raises(SystemExit) as raised:
+        _endpoints_parser().parse_args(["endpoints", "katana", "--method", verb])
+    assert raised.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+    for line_verb in ingest_endpoints.LINE_METHODS:
+        parsed = _endpoints_parser().parse_args(["endpoints", "katana", "--method", line_verb.lower()])
+        assert parsed.method == line_verb
+
+
 def test_ingest_endpoints_batches_request_observation_posts(
     tmp_path, monkeypatch, capsys
 ):
@@ -558,10 +634,13 @@ def test_ingest_richer_reingest_updates_existing_row_payloads(
     fake = FakeAssessmentClient()
     _install(monkeypatch, tmp_path, fake)
 
-    # 1) Bare-URL source admits the URL first — no request/response payloads.
+    # 1) A bare-URL source that sent GET admits the URL first — no
+    #    request/response payloads.
     bare = tmp_path / "bare.txt"
     bare.write_text(url + "\n", encoding="utf-8")
-    ingest_endpoints.run(_ingest_ns(str(bare), str(tmp_path)))
+    bare_args = _ingest_ns(str(bare), str(tmp_path))
+    bare_args.method = "GET"
+    ingest_endpoints.run(bare_args)
     capsys.readouterr()
 
     before = fake.row_for_url(url)
@@ -610,3 +689,14 @@ def test_ingest_richer_reingest_updates_existing_row_payloads(
 # backend `assessment_work_items` table; its behavior is now covered by the
 # backend suite (orchestrator/backend/tests/test_work_buffer_backend.py), so the
 # host-side test was removed rather than re-expressed against a fake.
+
+
+def test_the_unknown_verb_token_mirrors_the_backend():
+    import importlib
+
+    from assess.lib.params import UNKNOWN_HTTP_METHOD, recorded_method
+
+    backend = importlib.import_module("app.services.state_manager.work_buffer")
+    assert UNKNOWN_HTTP_METHOD == backend.UNKNOWN_HTTP_METHOD
+    assert recorded_method(None) == recorded_method("") == recorded_method("null") == UNKNOWN_HTTP_METHOD
+    assert recorded_method(" patch ") == "PATCH"

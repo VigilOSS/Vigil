@@ -228,3 +228,30 @@ def test_record_chain_refuses_every_unknown_key_naming_its_home(tmp_path, monkey
     assert "narrative" in by_key["impact"]
     assert "entity_ref" in by_key["links[0].slug"]
     assert fake_client.posts == []
+
+
+def test_record_chain_names_each_backend_advisory_on_stderr(tmp_path, monkeypatch, capsys):
+    """A chain whose evidence indexing met contention after it committed answers
+    201 with an advisory; the CLI names it instead of leaving it in the JSON."""
+    title = "Acme chain with contended evidence"
+    json_file = _write_chain(tmp_path, title)
+
+    class _AdvisoryClient(_FakeClient):
+        def post(self, endpoint: str, payload: dict) -> dict:
+            response = super().post(endpoint, payload)
+            if endpoint == "attack-chains":
+                response["advisories"] = [{
+                    "kind": "artifact_index_contention",
+                    "detail": "the chain write committed; re-run record-chain",
+                }]
+            return response
+
+    fake_client = _AdvisoryClient()
+    monkeypatch.setattr(record_chain, "load_config", lambda *a, **k: _Cfg())
+    monkeypatch.setattr(record_chain, "AssessmentClient", lambda *a, **k: fake_client)
+
+    record_chain.run(_record_chain_ns(json_file, str(tmp_path)))
+    captured = capsys.readouterr()
+
+    assert captured.out.strip() == _slug(title)
+    assert "record-chain: advisory [artifact_index_contention] the chain write committed" in captured.err

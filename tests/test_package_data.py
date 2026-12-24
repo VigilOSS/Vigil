@@ -329,6 +329,8 @@ def test_rendered_client_trees_are_ignored_and_hand_authored_client_files_stay_t
     agent = tmp_path / "agent"
     (agent / "scripts").mkdir(parents=True)
     shutil.copy2(REPO_ROOT / "agent/scripts/render-operator-prompts.sh", agent / "scripts")
+    (agent / "scripts" / "hooks").mkdir()
+    shutil.copy2(REPO_ROOT / "agent/scripts/hooks/pre-compact.sh", agent / "scripts" / "hooks")
     for name in ("operator-core.md", "operator-core-blue.md"):
         shutil.copy2(REPO_ROOT / "agent" / name, agent / name)
     for name in ("agents", "commands"):

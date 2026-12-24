@@ -16,6 +16,10 @@ const ACTIVITY_BACKLOG = 200
 // Hooks writing activity at once, across sessions.
 const ACTIVITY_LOGGERS = 4
 const FINAL_HANDOFF = new Set(["ready", "blocked"])
+// The operator entrypoints the renderer ships as OpenCode primaries: `operator` and its
+// opposite-tier sibling (render-operator-prompts.sh opencode_variant_name_suffix). Every other
+// agent is a specialist.
+const operatorAgent = name => /^operator(?:-pro|-flash)?$/.test(String(name ?? ""))
 // Model-facing error text keeps its last DETAIL characters; the OpenCode log keeps the whole text.
 const DETAIL = 500
 // Shared hook scripts (pre-compact.sh, post-compact-resume.sh) get this long.
@@ -539,14 +543,18 @@ const runtime = ({bindingPath, activityTimeoutMs}) => {
     if (lanes.get(lane).length === 1 && !running.has(lane)) ready.push(lane)
     pump()
   }
-  // Extends a native summary request with the preservation contract.
-  const compacting = async (session, push) => {
+  // Extends a native summary request with the preservation contract. `agentType` names a
+  // specialist or child session's native agent ("" for the operator): its summary gets the
+  // specialist contract and no operator recovery is owed for it.
+  const compacting = async (session, push, agentType) => {
     try {
       const context = readContext()
-      const contract = await hook(context, "pre-compact.sh", {hook_event_name: "PreCompact", trigger: "native"})
+      const contract = await hook(context, "pre-compact.sh", {hook_event_name: "PreCompact", trigger: "native",
+        ...(agentType ? {agent_type: agentType} : {})})
       if (!contract.trim()) throw new Error("Empty compaction contract")
       push(contract)
-      observe(context, session, {compacting_observed: true, recovery_pending: true})
+      observe(context, session, agentType ? {compacting_observed: true}
+        : {compacting_observed: true, recovery_pending: true})
     } catch (error) {
       if (error.inactive) return
       push(`Vigil preservation unavailable: ${error.message}. Restore canonical backend state before continuing.`)
@@ -602,7 +610,7 @@ const runtime = ({bindingPath, activityTimeoutMs}) => {
     if (Object.hasOwn(row, "revert_boundary") && row.revert_boundary !== native.boundary)
       Object.assign(row, forgetRecovery)
     row.revert_boundary = native.boundary
-    if (native.agent !== "operator" || native.parentID) {
+    if (!operatorAgent(native.agent) || native.parentID) {
       push("Restore only this specialist's assigned role, mandatory constraints, and active ownership after a context boundary; never load an operator core.")
       if (native.parentID) {
         const dispatch = await dispatchFor(context, session, native.launch())
@@ -818,7 +826,15 @@ export const VigilAssessmentHooksV2 = async ({ctx, bindingPath = process.env.VIG
         push(incomplete(error))
       }
     },
-    "session.compaction": async event => compacting(event.sessionID, system(event)),
+    "session.compaction": async event => {
+      let agentType = !operatorAgent(event.agent) ? (typeof event.agent === "string" && event.agent ? event.agent : "specialist") : ""
+      if (!agentType) {
+        try { if ((await session(event.sessionID)).parentID) agentType = "subagent" } catch (error) {
+          console.error(`[vigil] compaction of ${event.sessionID} could not read its session; steering it as the operator's: ${error.message}`)
+        }
+      }
+      return compacting(event.sessionID, system(event), agentType)
+    },
     // The subagent tool returns at once, so the dispatch report goes to the operator's
     // session as a note that does not wake it: it is read with the <subagent> report
     // that follows this child going idle.

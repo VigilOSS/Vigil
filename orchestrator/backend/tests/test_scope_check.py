@@ -1,9 +1,9 @@
 """Target-scope admission contracts: `vigil assess filter-scope` and endpoint ingest.
 
 These cover the in-scope-host boundary (ADR 0019 keeps it: it protects
-third parties who did not consent, not the operator). The `PreToolUse`
-command-filtering hook that this file also used to exercise is gone — see
-ADR 0019, "PreToolUse command-filtering hooks are not reintroduced".
+third parties who did not consent, not the operator). Vigil filters no
+commands by matching their text — see ADR 0019, "Vigil does not filter
+commands by matching their text".
 """
 
 from __future__ import annotations

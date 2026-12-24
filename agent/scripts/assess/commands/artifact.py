@@ -73,7 +73,7 @@ def register(subparsers) -> None:
         help="Search indexed artifacts by free text and/or typed filters.",
         description=(
             "Search indexed artifacts. Use --q for free text; combine it with "
-            "--finding or --kind to narrow the result."
+            "--finding, --linked-finding or --kind to narrow the result."
         ),
     )
     sp_search.add_argument(
@@ -95,6 +95,15 @@ def register(subparsers) -> None:
         help=(
             "Rows linked to this finding slug first, then rows whose path or indexed text "
             "names it. The finding column (related_finding_slug) is the stored link."
+        ),
+    )
+    sp_search.add_argument(
+        "--linked-finding",
+        default="",
+        metavar="SLUG",
+        help=(
+            "Only rows whose stored finding link (related_finding_slug) is exactly this "
+            "slug; no text match."
         ),
     )
     sp_search.add_argument("--kind", default="", help="Filter by artifact kind")
@@ -262,6 +271,8 @@ def _artifact_search_endpoint(args, *, limit: int, offset: int) -> str:
         params.append(("q", query))
     if args.finding:
         params.append(("finding", args.finding))
+    if args.linked_finding:
+        params.append(("linked_finding", args.linked_finding))
     if args.kind:
         params.append(("kind", args.kind))
     params.extend((('limit', str(limit)), ('offset', str(offset))))
@@ -292,6 +303,7 @@ def _artifact_search_continuation(args, *, offset: int) -> str:
     for flag, value in (
         ("--q", str(args.query or "").strip()),
         ("--finding", args.finding),
+        ("--linked-finding", args.linked_finding),
         ("--kind", args.kind),
     ):
         if value:

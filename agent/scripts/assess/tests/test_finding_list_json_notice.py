@@ -28,6 +28,10 @@ class _Client(StubClient):
             return {"total": 1, "by_severity": {"high": 1}}
         return [row]
 
+    def get_all_pages(self, endpoint: str, *, page_size: int = 5000):
+        assert endpoint.startswith("finding-links?finding_slug="), endpoint
+        return []
+
 
 def _run(monkeypatch, capsys, **over) -> tuple[list[dict], str]:
     monkeypatch.setattr(list_findings, "AssessmentClient", _Client)
@@ -65,3 +69,10 @@ def test_root_cause_listing_notice_names_the_role_its_rows_carry(monkeypatch, ca
 
     assert [row["root_cause_role"] for row in rows] == ["root", "sibling"]
     assert "root_cause_role" in _carried(notice)
+    assert all(row["links"] == [] for row in rows)
+
+
+def test_every_listing_notice_names_provenance_and_links(monkeypatch, capsys):
+    for over in ({}, {"root_cause_slug": "VA-001"}):
+        _rows, notice = _run(monkeypatch, capsys, **over)
+        assert {"provenance", "links"} <= _carried(notice)

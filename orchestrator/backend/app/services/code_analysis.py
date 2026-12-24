@@ -112,14 +112,18 @@ from .code_analysis_support import (
     _result_not_replaced_sql,
     _safe_int,
     _scalar_row,
+    _identical_content_repos,
     _review_depth_sql,
+    _reviewed_structural_debt_sql,
     _structural_debt_sql,
+    STRUCTURAL_DEBT_FILE_FILTERS,
     _successful_terminal_review_row_sql,
     _sync_file_analysis_status,
     _sync_module_rollup,
     _sync_trigger_status_for_file,
     canonical_structural_language,
     trigger_review_basis,
+    repo_review_progress,
     review_depth_label,
     review_depth_params,
     review_depth_projection,
@@ -1924,7 +1928,12 @@ def commit_code_repo_refresh(
     finally:
         if attestation is not None:
             attestation.close()
+    with get_connection() as connection:
+        identical = _identical_content_repos(connection, engagement.id).get(repo_id, [])
     return {
+        # Other active repositories holding the same file hashes, so ingest can
+        # say a byte-identical copy owes its review a second time.
+        "identical_content_repos": identical,
         "repo_id": repo_id, "inserted": inserted, "changed": changed, "renamed": renamed,
         "retired": retired_count, "unchanged": unchanged,
         "repo_generation": repo_generation,
@@ -2106,6 +2115,7 @@ def list_code_files(
     context_tag: str | None = None,
     client_bundle_conflict: bool | None = None,
     accounting: str | None = None,
+    structural_debt: str | None = None,
 ) -> dict[str, Any]:
     """Page the admitted file inventory.
 
@@ -2114,6 +2124,9 @@ def list_code_files(
     `client_bundle_conflicts` counts (`_client_bundle_conflict_sql`).
     ``accounting`` (unclassified, unqueued, unaccounted) pages exactly the
     files the readiness blocker of that name counts (`_FILE_ACCOUNTING_GAP_SQL`).
+    ``structural_debt`` unreviewed pages the structural debt readiness counts
+    (`_structural_debt_sql`); reviewed pages the files coverage's
+    `reviewed_structural_debt` counts (`_reviewed_structural_debt_sql`).
 
     ``context_tags_recorded`` false pages the files `_context_tags_unrecorded`
     counts (`_context_tags_unrecorded_sql`), which is the read its
@@ -2174,6 +2187,17 @@ def list_code_files(
                 detail="accounting must be one of: " + ", ".join(sorted(_FILE_ACCOUNTING_GAP_SQL)),
             )
         clauses.append(_FILE_ACCOUNTING_GAP_SQL[accounting])
+    if structural_debt is not None:
+        if structural_debt not in STRUCTURAL_DEBT_FILE_FILTERS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="structural_debt must be one of: "
+                + ", ".join(sorted(STRUCTURAL_DEBT_FILE_FILTERS)),
+            )
+        # Readiness and coverage count analysis repositories only.
+        clauses.append(
+            f"{STRUCTURAL_DEBT_FILE_FILTERS[structural_debt]()} AND {_analysis_repo_sql('repos')}"
+        )
     if client_bundle_conflict is not None:
         clauses.append(
             _client_bundle_conflict_sql("files")
@@ -4600,7 +4624,7 @@ def bulk_create_queue_items(
         }
 
 
-def queue_stats(engagement_id: int) -> dict[str, Any]:
+def queue_stats(engagement_id: int, repo_id: int | None = None) -> dict[str, Any]:
     """Count the work that is actually claimable, and disclose what is not.
 
     `fetch` will never hand out a row in a `reference` repository, so counting
@@ -4608,14 +4632,32 @@ def queue_stats(engagement_id: int) -> dict[str, Any]:
     from the counts and named in `reference_repo_items` instead -- the same
     exclude-and-disclose shape `coverage` uses for reference files -- because an
     operator who demoted a repository still needs to see the rows it holds.
+
+    *repo_id* confines every count to one published repository and is echoed
+    back; an id that names no published repository is refused, never answered
+    with an empty or engagement-wide count.
     """
     engagement = _engagement_or_404(engagement_id)
+    repo_filter = "" if repo_id is None else " AND repos.id = ?"
+    repo_params: tuple[int, ...] = () if repo_id is None else (repo_id,)
     with get_connection() as connection:
+        if repo_id is not None and connection.execute(
+            "SELECT 1 FROM code_repos WHERE engagement_id = ? AND id = ? AND active_generation > 0",
+            (engagement.id, repo_id),
+        ).fetchone() is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=(
+                    f"Code repo {repo_id} is not a published repository in this engagement; "
+                    "list repository ids with `vigil assess fetch code/repos`."
+                ),
+            )
+        lane_filter = "" if repo_id is None else " WHERE repo_id = ?"
         lanes = {
             str(row["lane"]): int(row["total"])
             for row in connection.execute(
-                f"SELECT lane, COUNT(*) AS total FROM ({_queue_lane_sql()}) GROUP BY lane",
-                (engagement.id,),
+                f"SELECT lane, COUNT(*) AS total FROM ({_queue_lane_sql()}){lane_filter} GROUP BY lane",
+                (engagement.id, *repo_params),
             ).fetchall()
         }
         historical_total = _scalar_row(
@@ -4630,9 +4672,9 @@ def queue_stats(engagement_id: int) -> dict[str, Any]:
               ON repos.id = files.repo_id
              AND repos.engagement_id = files.engagement_id
             WHERE queue.engagement_id = ? AND repos.active_generation > 0
-              AND {_analysis_repo_sql("repos")}
+              AND {_analysis_repo_sql("repos")}{repo_filter}
             """,
-            (engagement.id,),
+            (engagement.id, *repo_params),
         )
         # Only a reference repository that actually holds rows: one that holds
         # none is excluding nothing and has nothing for an operator to act on.
@@ -4660,17 +4702,19 @@ def queue_stats(engagement_id: int) -> dict[str, Any]:
                 FROM code_repos AS repos
                 WHERE repos.engagement_id = ?
                   AND repos.active_generation > 0
-                  AND NOT ({_analysis_repo_sql("repos")})
+                  AND NOT ({_analysis_repo_sql("repos")}){repo_filter}
                 ORDER BY repos.id
                 """,
-                (engagement.id,),
+                (engagement.id, *repo_params),
             ).fetchall()
             if int(row["queue_items"]) > 0
         ]
     invalid_active_identity = lanes.pop("invalid_active_identity", 0)
     invalid_active_history = lanes.pop("invalid_active_history", 0)
     current_attempt_total = sum(lanes.values()) + invalid_active_identity + invalid_active_history
+    scope = {} if repo_id is None else {"repo_id": repo_id}
     return {
+        **scope,
         "pending": lanes.get("pending", 0),
         "processing": lanes.get("processing", 0),
         "done": lanes.get("done", 0),
@@ -7625,6 +7669,9 @@ def queue_item_progress(engagement_id: int, item_id: int) -> dict[str, Any]:
             _safe_int(file_row.get("total_functions", 0)),
             recorded_entries,
         )
+        accounted, unaccounted_reason = _queue_item_accounting(
+            connection, engagement.id, queue_row, file_row
+        )
     return {
         "item_id": item_id,
         "file_id": file_id,
@@ -7660,6 +7707,10 @@ def queue_item_progress(engagement_id: int, item_id: int) -> dict[str, Any]:
         # attempt still reports its real depth.
         "receipt_count": len(receipt_rows),
         "coverage_integrity": integrity,
+        # Whether the file counts as reviewed for code readiness right now; a
+        # consistent receipt set says nothing about a finding anchor that lapsed.
+        "accounted": accounted,
+        "unaccounted_reason": unaccounted_reason,
     }
 
 
@@ -8957,16 +9008,32 @@ def _current_phase2_variant_parent_slugs(
     )[repo_id]
 
 
+# The authority grant a covering variant dispatch registers under. Its frozen
+# parent set renders a Variant Receipt Authority block, which is Phase 3
+# authority, so `agent start` refuses any other grant beside `--finding-slugs`
+# (and stamps this one when the grant is omitted). Spelled as the track phase
+# the packet stores, so the printed command runs without a normalisation echo.
+VARIANT_DISPATCH_AUTHORIZED_PHASE = "verify-variant"
+
+
 def variant_dispatch_scope_instruction(
     repo_id: int, parent_finding_slugs: list[str]
 ) -> str:
-    """Name the exact parent set a covering variant dispatch must freeze."""
+    """The runnable registration of a covering variant dispatch.
+
+    Names the exact parent set it must freeze and the phase it is authorized
+    for, so the command can be copied as printed.
+    """
+    prompt_context = json.dumps(
+        {"authorized_phase": VARIANT_DISPATCH_AUTHORIZED_PHASE}, separators=(",", ":")
+    )
     return (
         "Freeze the exact current Phase 2 root set "
         f"({len(parent_finding_slugs)}) on the covering dispatch: "
         "vigil assess agent start --role code-variant-hunter "
         f"--code-repo-id {repo_id} "
-        f"--finding-slugs {','.join(parent_finding_slugs)}"
+        f"--finding-slugs {','.join(parent_finding_slugs)} "
+        f"--prompt-context-json '{prompt_context}' --no-target-traffic"
     )
 
 
@@ -10909,6 +10976,15 @@ def code_coverage_summary(
     context_tags_unrecorded = _context_tags_unrecorded(
         engagement.id, repo_id=repo_id, repo_clause=repo_clause, repo_params=repo_params
     )
+    reviewed_structural_debt = _reviewed_structural_debt(
+        engagement.id, repo_id=repo_id, repo_clause=repo_clause, repo_params=repo_params
+    )
+    with get_connection() as connection:
+        repo_progress = [
+            row
+            for row in repo_review_progress(connection, engagement.id, repo_id=repo_id)
+            if row["repo_role"] == ANALYSIS_REPO_ROLE
+        ]
     optional_families, client_bundle_conflicts = _client_bundle_advisories(
         engagement.id, repo_id=repo_id, repo_clause=repo_clause, repo_params=repo_params
     )
@@ -10930,6 +11006,9 @@ def code_coverage_summary(
         # Named so a shrunken denominator is never a silent one: these repos are
         # fully readable and were deliberately excluded from every count above.
         "reference_repos": reference_repos,
+        # Each analysis repository's admitted, queued, finished and reviewed
+        # files, so one nobody queued or hunted is visible without its id.
+        "repo_progress": repo_progress,
         # The item-level form of the "still pending or processing" gate reason:
         # which claimed attempts never closed, how stale each lease is, and how
         # many receipts would be discarded by resetting instead of adopting.
@@ -10985,6 +11064,7 @@ def code_coverage_summary(
             "uncovered_high_risk_files": uncovered_high_risk_files,
             "depth_advisories": depth_advisories,
             "context_tags_unrecorded": context_tags_unrecorded,
+            "reviewed_structural_debt": reviewed_structural_debt,
             "optional_families": optional_families,
             "client_bundle_conflicts": client_bundle_conflicts,
             "family_exclusions": family_exclusions,
@@ -11294,6 +11374,78 @@ def _context_tags_unrecorded(
             "re-classify each file with its context_tags (an empty list when none "
             "applies) through `vigil assess code-record classify <classifications-json-file>`; "
             "until then it owes only its slot-type and language families"
+        ),
+    }
+
+
+# Sample files the reviewed-structural-debt pointer names; `full_list` reads the rest.
+REVIEWED_STRUCTURAL_DEBT_SAMPLE_FILES = 10
+
+
+def _reviewed_structural_debt(
+    engagement_id: int,
+    *,
+    repo_id: int | None,
+    repo_clause: str,
+    repo_params: tuple[Any, ...],
+) -> dict[str, Any] | None:
+    """Files reviewed while their structural index could not vouch for them.
+
+    A successful review clears a file from structural debt
+    (`_structural_debt_sql`), so a review over a degraded, unsupported or
+    truncated index would otherwise read exactly like one over a complete
+    index. This pointer counts them by structural status and tier, names the
+    largest first, and gives the read that lists them all. It is never a gate
+    reason: the review stands.
+    """
+    with get_connection() as connection:
+        rows = connection.execute(
+            f"""
+            SELECT files.repo_id, files.file_path, files.classification, files.loc,
+                   files.structural_source_size,
+                   files.structural_analysis_status, files.structural_artifact_truncated
+            FROM code_files AS files
+            WHERE files.engagement_id = ?
+              AND {_reviewed_structural_debt_sql()}{repo_clause}
+            ORDER BY CASE files.classification
+                WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
+                WHEN 'low' THEN 3 ELSE 4
+            END, files.structural_source_size DESC, files.loc DESC, files.file_path, files.id
+            """,
+            (engagement_id, *repo_params),
+        ).fetchall()
+    if not rows:
+        return None
+    by_status: dict[str, int] = {}
+    by_classification: dict[str, int] = {}
+    for row in rows:
+        structural = str(row["structural_analysis_status"] or "unknown")
+        by_status[structural] = by_status.get(structural, 0) + 1
+        tier = str(row["classification"] or "unclassified")
+        by_classification[tier] = by_classification.get(tier, 0) + 1
+    sample = [
+        {
+            "repo_id": int(row["repo_id"]),
+            "file_path": str(row["file_path"]),
+            "classification": str(row["classification"] or "unclassified"),
+            "loc": int(row["loc"] or 0),
+            "structural_source_size": int(row["structural_source_size"] or 0),
+            "structural_analysis_status": str(row["structural_analysis_status"] or "unknown"),
+            "structural_artifact_truncated": bool(row["structural_artifact_truncated"]),
+        }
+        for row in rows[:REVIEWED_STRUCTURAL_DEBT_SAMPLE_FILES]
+    ]
+    return {
+        "count": len(rows),
+        "by_status": dict(sorted(by_status.items())),
+        "artifact_truncated": sum(bool(row["structural_artifact_truncated"]) for row in rows),
+        "by_classification": by_classification,
+        "sample": sample,
+        "omitted": len(rows) - len(sample),
+        "full_list": (
+            "vigil assess fetch 'code/files?structural_debt=reviewed"
+            + ("" if repo_id is None else f"&repo_id={int(repo_id)}")
+            + f"&limit={CONTEXT_TAGS_FULL_LIST_PAGE}'"
         ),
     }
 
@@ -12329,6 +12481,291 @@ def _accounting_gap_paths(
     )
 
 
+_FINDING_ANCHOR_LAPSES_SHOWN = 5
+# The finding's live `variant_of` parent, over an ``assessment_findings`` alias
+# ``finding``: a finding with one no longer accounts for files as a root.
+_LIVE_VARIANT_PARENT_SQL = """(
+    SELECT link.target_ref
+    FROM assessment_finding_links AS link
+    WHERE link.engagement_id = finding.engagement_id
+      AND link.finding_id = finding.id
+      AND link.link_kind = 'variant_of'
+      AND link.target_kind = 'finding'
+      AND link.retired_at IS NULL
+    ORDER BY link.id
+    LIMIT 1
+)"""
+
+
+def _finding_anchor_lapse_reason(status_value: str | None, variant_parent: str | None) -> str:
+    """Why a `finding` receipt's anchor no longer accounts for its file, or ``""``.
+
+    Mirrors the status and root tests of
+    `code_analysis_support._valid_current_root_finding_result_sql`.
+    """
+    if status_value is None:
+        return "no longer exists"
+    if status_value not in _REPORTABLE_FINDING_STATUSES:
+        return f"is {status_value}"
+    if variant_parent:
+        return f"is a variant of {variant_parent}"
+    return ""
+
+
+def _finding_anchor_lapses(
+    connection, engagement_id: int, repo_id: int, *, full_lists: bool
+) -> tuple[int, list[dict[str, Any]]]:
+    """``(file_count, by_finding)``: unaccounted files whose latest review closed
+    `finding` on findings that no longer account for a file, grouped by finding.
+
+    A `finding` receipt accounts for its file only while its finding is
+    reportable and a root, so a kill or a later `variant_of` link un-accounts
+    every file it alone anchored while the queue row still reads `done`. A file
+    is attributed only when every finding receipt of its latest attempt has
+    lapsed this way; any other cause stays with the blocker's own message.
+    """
+    rows = connection.execute(
+        f"""
+        SELECT files.file_path, result.finding_slug, finding.status AS finding_status,
+               {_LIVE_VARIANT_PARENT_SQL} AS variant_parent
+        FROM code_files AS files
+        JOIN code_repos AS repos
+          ON repos.engagement_id = files.engagement_id AND repos.id = files.repo_id
+        JOIN code_analysis_queue AS queue
+          ON {_latest_current_queue_attempt_sql("queue", "repos", files_alias="files")}
+        JOIN code_analysis_results AS result
+          ON result.engagement_id = queue.engagement_id
+         AND result.queue_item_id = queue.id
+         AND result.file_id = queue.file_id
+         AND result.superseded_at IS NULL
+         AND {_result_not_replaced_sql("result")}
+        LEFT JOIN assessment_findings AS finding
+          ON finding.engagement_id = result.engagement_id
+         AND finding.slug = result.finding_slug
+        WHERE files.engagement_id = ? AND files.repo_id = ?
+          AND files.retired_at IS NULL
+          AND queue.status = 'done' AND queue.disposition = 'finding'
+          AND result.disposition = 'finding' AND trim(result.finding_slug) != ''
+          AND {_FILE_ACCOUNTING_GAP_SQL["unaccounted"]}
+        ORDER BY files.file_path, result.id
+        """,
+        (engagement_id, repo_id),
+    ).fetchall()
+    anchors_by_path: dict[str, list[tuple[str, str | None, str | None, str]]] = {}
+    for row in rows:
+        status_value = row["finding_status"]
+        parent = row["variant_parent"]
+        anchors_by_path.setdefault(str(row["file_path"]), []).append((
+            str(row["finding_slug"]).strip(),
+            None if status_value is None else str(status_value),
+            None if parent is None else str(parent),
+            _finding_anchor_lapse_reason(status_value, parent),
+        ))
+    by_slug: dict[str, dict[str, Any]] = {}
+    attributed = 0
+    for path, anchors in anchors_by_path.items():
+        if not all(reason for *_, reason in anchors):
+            continue
+        attributed += 1
+        for slug, status_value, parent, _reason in anchors:
+            entry = by_slug.setdefault(slug, {
+                "finding_slug": slug,
+                "finding_status": status_value,
+                "variant_of": parent,
+                "paths": [],
+            })
+            if path not in entry["paths"]:
+                entry["paths"].append(path)
+    lapses: list[dict[str, Any]] = []
+    for slug in sorted(by_slug):
+        entry = by_slug[slug]
+        paths = entry.pop("paths")
+        shown = paths if full_lists else paths[:READINESS_BLOCKER_SAMPLE_PATHS]
+        lapses.append({
+            **entry,
+            "file_count": len(paths),
+            "sample_paths": shown,
+            "omitted": len(paths) - len(shown),
+        })
+    return attributed, lapses
+
+
+def finding_accounts_for_files(connection, engagement_id: int, finding_id: int) -> bool:
+    """Whether the finding's `finding` receipts account for their files right now.
+
+    True while the finding is reportable and a root (no live ``variant_of``
+    link), the test `_finding_anchor_lapse_reason` applies. Read before a write
+    that may change either, so the write announces only the files it newly
+    un-accounted: when the anchors had already lapsed, it un-accounts nothing.
+    """
+    row = connection.execute(
+        f"""
+        SELECT finding.status,
+               {_LIVE_VARIANT_PARENT_SQL} AS variant_parent
+        FROM assessment_findings AS finding
+        WHERE finding.engagement_id = ? AND finding.id = ?
+        """,
+        (engagement_id, int(finding_id)),
+    ).fetchone()
+    if row is None:
+        return False
+    return _finding_anchor_lapse_reason(row["status"], row["variant_parent"]) == ""
+
+
+def finding_has_live_variant_parent(engagement_id: int, slug: str) -> bool:
+    """Whether the finding is a variant child now (a live ``variant_of`` link), the
+    root half of `finding_accounts_for_files`."""
+    with get_connection() as connection:
+        row = connection.execute(
+            f"""
+            SELECT {_LIVE_VARIANT_PARENT_SQL} AS variant_parent
+            FROM assessment_findings AS finding
+            WHERE finding.engagement_id = ? AND finding.slug = ?
+            """,
+            (engagement_id, slug),
+        ).fetchone()
+    return row is not None and bool(row["variant_parent"])
+
+
+def _queue_item_accounting(
+    connection, engagement_id: int, queue_row: Any, file_row: Any
+) -> tuple[bool, str]:
+    """``(accounted, unaccounted_reason)`` for the file one queue attempt reviews.
+
+    Accounted is the readiness rule (`admitted_files_unaccounted`), so a done
+    attempt whose receipts read consistent still says when the file stopped
+    counting, and why: a `finding` receipt anchors only while its finding is
+    reportable and a root (`_finding_anchor_lapse_reason`).
+    """
+    file_id, repo_id = int(file_row["id"]), int(file_row["repo_id"])
+    accounted = connection.execute(
+        f"""
+        SELECT NOT ({_FILE_ACCOUNTING_GAP_SQL["unaccounted"]}) AS accounted
+        FROM code_files AS files
+        WHERE files.engagement_id = ? AND files.id = ?
+        """,
+        (engagement_id, file_id),
+    ).fetchone()
+    if accounted is not None and accounted["accounted"]:
+        return True, ""
+    unaccounted_list = (
+        f"`vigil assess fetch 'code/files?accounting=unaccounted&repo_id={repo_id}'` "
+        "lists every unaccounted file"
+    )
+    status_value = str(queue_row["status"])
+    if status_value != "done":
+        return False, (
+            f"this attempt is {status_value}; the file is accounted once a current attempt "
+            f"closes done; {unaccounted_list}"
+        )
+    anchors = connection.execute(
+        f"""
+        SELECT result.finding_slug, finding.status AS finding_status,
+               {_LIVE_VARIANT_PARENT_SQL} AS variant_parent
+        FROM code_analysis_results AS result
+        LEFT JOIN assessment_findings AS finding
+          ON finding.engagement_id = result.engagement_id
+         AND finding.slug = result.finding_slug
+        WHERE result.engagement_id = ? AND result.queue_item_id = ?
+          AND result.superseded_at IS NULL
+          AND {_result_not_replaced_sql("result")}
+          AND result.disposition = 'finding' AND trim(result.finding_slug) != ''
+        ORDER BY result.id
+        """,
+        (engagement_id, int(queue_row["id"])),
+    ).fetchall()
+    lapses = [
+        (str(row["finding_slug"]).strip(), _finding_anchor_lapse_reason(
+            row["finding_status"], row["variant_parent"]
+        ))
+        for row in anchors
+    ]
+    if lapses and all(reason for _slug, reason in lapses):
+        causes = "; ".join(dict.fromkeys(f"{slug} {reason}" for slug, reason in lapses))
+        return False, (
+            f"every `finding` receipt of this attempt anchors on a finding that no longer "
+            f"accounts for the file ({causes}); re-review it with `vigil assess code-dispatch "
+            f"reanalyze <queue-items-json-file> \"<reason>\"` (items {{\"repo_id\": {repo_id}, "
+            f"\"items\": [{{\"file_path\": \"{file_row['file_path']}\"}}]}})"
+        )
+    return False, (
+        "no current receipt accounts for the file (a later generation or another attempt "
+        f"replaced this one); {unaccounted_list}"
+    )
+
+
+def finding_anchor_lapse_advisories(engagement_id: int, finding_slug: str) -> list[dict[str, Any]]:
+    """What a finding write that stopped *finding_slug* accounting for files owes.
+
+    Read after a kill, a status change or a ``variant_of`` link commits: each
+    repository's files whose latest review closed `finding` on this finding
+    alone, now unaccounted (the files `admitted_files_unaccounted` attributes to
+    it). One advisory per repository; ``[]`` when the write un-accounted nothing.
+    """
+    advisories: list[dict[str, Any]] = []
+    with get_connection() as connection:
+        repo_ids = [
+            int(row["id"])
+            for row in connection.execute(
+                "SELECT id FROM code_repos WHERE engagement_id = ? ORDER BY id",
+                (engagement_id,),
+            ).fetchall()
+        ]
+        for repo_id in repo_ids:
+            _count, lapses = _finding_anchor_lapses(
+                connection, engagement_id, repo_id, full_lists=False
+            )
+            for lapse in lapses:
+                if lapse["finding_slug"] != finding_slug:
+                    continue
+                reason = _finding_anchor_lapse_reason(lapse["finding_status"], lapse["variant_of"])
+                more = f", and {lapse['omitted']} more" if lapse["omitted"] else ""
+                advisories.append({
+                    "kind": "finding_anchor_lapsed",
+                    "repo_id": repo_id,
+                    "finding_slug": finding_slug,
+                    "file_count": lapse["file_count"],
+                    "sample_paths": lapse["sample_paths"],
+                    "detail": (
+                        f"{finding_slug} {reason}, so {lapse['file_count']} admitted file(s) in "
+                        f"repo {repo_id} whose latest review closed `finding` on it alone are now "
+                        f"unaccounted: {', '.join(lapse['sample_paths'])}{more}. Re-review them "
+                        "with `vigil assess code-dispatch reanalyze <queue-items-json-file> "
+                        f"\"<reason>\"` (items {{\"repo_id\": {repo_id}, \"items\": "
+                        "[{\"file_path\": \"...\"}]}) so a current receipt accounts for each; "
+                        "code readiness lists them under admitted_files_unaccounted."
+                    ),
+                })
+    return advisories
+
+
+def _finding_anchor_lapse_detail(
+    repo_id: int, file_count: int, lapses: list[dict[str, Any]]
+) -> str:
+    """The `admitted_files_unaccounted` sentence naming lapsed finding anchors."""
+    if not lapses:
+        return ""
+    shown = lapses[:_FINDING_ANCHOR_LAPSES_SHOWN]
+    causes = ", ".join(
+        f"{lapse['finding_slug']} "
+        f"{_finding_anchor_lapse_reason(lapse['finding_status'], lapse['variant_of'])} "
+        f"({lapse['file_count']} file(s))"
+        for lapse in shown
+    )
+    if len(lapses) > len(shown):
+        causes += f", and {len(lapses) - len(shown)} more finding(s)"
+    return (
+        f" {file_count} of them were accounted only by `finding` receipts whose finding no longer "
+        "accounts for a file (a finding receipt counts while its finding is "
+        f"reportable and a root): {causes}; finding_anchor_lapses lists each "
+        "finding's files. Re-review them with `vigil assess code-dispatch reanalyze "
+        f"<queue-items-json-file> \"<reason>\"` (items {{\"repo_id\": {repo_id}, "
+        "\"items\": [{\"file_path\": \"...\"}]}) so a current receipt accounts for "
+        "each: a clean receipt citing the guard, or a finding receipt on a current "
+        "root finding."
+    )
+
+
 def _readiness_blocker(
     code: str,
     message: str,
@@ -12702,15 +13139,22 @@ def code_readiness(
                 full_lists=full_lists,
             )
             if unaccounted_files:
+                lapsed_files, anchor_lapses = _finding_anchor_lapses(
+                    connection, engagement.id, repo_id, full_lists=full_lists
+                )
                 blockers.append(
                     _readiness_blocker(
                         "admitted_files_unaccounted",
                         (
                             f"Repository has {unaccounted_files} admitted file(s) without a "
                             "current terminal review or evidence-based structured skip."
+                            + _finding_anchor_lapse_detail(
+                                repo_id, lapsed_files, anchor_lapses
+                            )
                         ),
                         repo_id=repo_id,
                         **unaccounted_paths,
+                        **({"finding_anchor_lapses": anchor_lapses} if anchor_lapses else {}),
                     )
                 )
 

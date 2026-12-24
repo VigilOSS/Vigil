@@ -164,6 +164,7 @@ export type CoverageBlockedTechnique = {
   target_kind: string;
   target_ref: string;
   reason: string;
+  /** `app/retry_state.py`; `settled` is not an open wall (the backend lists it last). */
   retry_state: string;
   evidence_ref: string;
   notes: string;

@@ -191,11 +191,11 @@ def test_katana_metadata_emitted_as_jsonl(monkeypatch, tmp_path):
     captured, ingested = [], []
     httpx_rows = {"80,443": ['{"url":"https://live.example.com","input":"live.example.com"}']}
     katana_rows = [
-        '{"request":{"endpoint":"https://live.example.com/api/x"},'
+        '{"request":{"method":"GET","endpoint":"https://live.example.com/api/x"},'
         '"response":{"status_code":200,"headers":{"content_type":"application/json"},'
         '"technologies":["nginx","php"]}}',
         # bare endpoint, no response block (the -or/-ob default) → url-only row.
-        '{"request":{"endpoint":"https://live.example.com/page"}}',
+        '{"request":{"method":"GET","endpoint":"https://live.example.com/page"}}',
     ]
     _install_seams(monkeypatch, tmp_path, captured=captured, ingested=ingested,
                    httpx_rows=httpx_rows, katana_rows=katana_rows,
@@ -214,9 +214,29 @@ def test_katana_metadata_emitted_as_jsonl(monkeypatch, tmp_path):
     assert enriched["content_type"] == "application/json"
     assert enriched["response_status"] == 200
     assert enriched["tech"] == "nginx,php"
-    # Backward-compatible bare row: just the url, still valid for ingest.
+    # Bare row: the url plus the verb katana's request record carries.
     bare = rows["https://live.example.com/page"]
-    assert bare == {"url": "https://live.example.com/page"}
+    assert bare == {"url": "https://live.example.com/page", "method": "GET"}
+
+
+def test_a_crawl_rate_over_the_cap_names_the_overrides_web_discovery_has(monkeypatch, tmp_path, capsys):
+    """web-discovery always caps its crawl at 20 req/s; the clamp notice must not point at
+    `--allow-fast-crawl`, a flag only `kali katana` accepts."""
+    _scope(tmp_path)
+    hosts_file = _hosts_file(tmp_path, ["live.example.com"])
+    captured, ingested = [], []
+    httpx_rows = {"80,443": ['{"url":"https://live.example.com","input":"live.example.com"}']}
+    _install_seams(monkeypatch, tmp_path, captured=captured, ingested=ingested,
+                   httpx_rows=httpx_rows, katana_rows=[])
+
+    web_discovery.run(_args(tmp_path, hosts_file, runtime="container", no_crawl=False,
+                            db_path="cases.db", seat_liveness=False, katana_rate="100"))
+
+    (katana,) = [cmd for cmd in captured if "-rl" in cmd]
+    assert katana[katana.index("-rl") + 1] == "20"
+    err = capsys.readouterr().err
+    assert "--katana-rate 100" in err and "kali katana --allow-fast-crawl" in err
+    assert "Pass --allow-fast-crawl" not in err
 
 
 def test_katana_records_unit_backward_compatible(tmp_path):
@@ -226,7 +246,7 @@ def test_katana_records_unit_backward_compatible(tmp_path):
         '{"endpoint":"https://h/a"}\n'
         '{"url":"https://h/b"}\n'
         # response metadata threaded forward when present.
-        '{"request":{"endpoint":"https://h/c"},'
+        '{"request":{"method":"post","endpoint":"https://h/c"},'
         '"response":{"status_code":204,"headers":{"content-type":"text/html"}}}\n'
         # duplicate url enriches the same record once.
         '{"request":{"endpoint":"https://h/a"},'
@@ -236,7 +256,9 @@ def test_katana_records_unit_backward_compatible(tmp_path):
     out = web_discovery._katana_records(katana)
     by_url = {r["url"]: r for r in out}
     assert set(by_url) == {"https://h/a", "https://h/b", "https://h/c"}
+    # A legacy shape names no verb, so the row carries none (ingest records UNKNOWN).
     assert by_url["https://h/b"] == {"url": "https://h/b"}
+    assert by_url["https://h/c"]["method"] == "POST"
     assert by_url["https://h/c"]["content_type"] == "text/html"
     assert by_url["https://h/c"]["response_status"] == 204
     # /a was first seen bare then enriched with the later content_type.

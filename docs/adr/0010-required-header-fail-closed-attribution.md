@@ -1,156 +1,112 @@
 # ADR 0010 — Fail-closed attribution for required-header engagements
 
-- Status: Superseded
+- Status: Accepted — implemented in `agent/scripts/assess/lib/kali_output.py`
+  (`_apply_required_headers` and its tool sets), `agent/scripts/assess/lib/kali.py`
+  (`prepare_execution_command`, `_require_attribution`) and the shared proxy's `request`
+  hook (`agent/scripts/proxy_addon.py`)
 - Date: 2026-06-30
-
-> **Superseded (2026-07-28):** required-header injection remains, but the
-> host-membership-dependent Layer 2 refusal described below has been removed.
-> `scope.json` may shape collected datasets and supply headers, but it does not
-> admit or refuse outbound execution. An injector that cannot safely add a
-> marker now warns and lets the command run. The remainder of this ADR records
-> the former decision for history.
 
 ## Context
 
-Some programs (notably federal / managed bug-bounty programs) MANDATE a request
-attribution header on every probe — e.g. `X-Bug-Bounty: <handle>` — so the
-defender can distinguish authorized research traffic from a real attack. On those
-programs, traffic to an in-scope host WITHOUT the marker is not a quality
-nicety: it is a **ban-risk**. An un-attributed scan can get the researcher (or
-the whole platform's egress) blocked, and removed from the program.
+Some programs (notably federal and managed bug-bounty programs) mandate a request
+attribution header on every probe, such as `X-Bug-Bounty: <handle>`, so the defender can
+tell authorized research traffic from an attack. On those programs a request to a target
+without the marker is a ban risk: an unattributed scan can get the researcher, or the
+platform's egress, blocked and removed from the program.
 
-The runtime already injects the marker into a curated set of HTTP-to-target tools
-(`_apply_required_headers` in `kali_output.py`), including the `sh -c`/`bash -c`
-best-effort sub-command injection (W5). But that mechanism was deliberately
-**best-effort and never fail-closed**. Its own comment stated the posture:
-
-> BEST-EFFORT, NEVER fail-closed: a missing attribution header is a REDUCED
-> REWARD, not a ban-risk, and a hard block would stall a legitimate multi-curl
-> probe mid-hunt and hurt performance.
-
-Two gaps follow from that posture, both of which let un-attributed traffic reach
-an in-scope host (the I-8 / I-3 backlog items, Appendix C #1 and #2):
-
-1. **Tools the curated injector does not cover.** `_REQUIRED_HEADER_INJECTABLE`
-   only knew the curl-style `-H` tools. `whatweb`, `nikto`, and `arjun` use
-   *different* header flags, so they WARNed and went out un-attributed.
-2. **Shell-wrapped commands the W5 injection could not reach.** A `bash -c "curl
-   <in-scope>"` whose script could not be safely lexed, or which wrapped a tool
-   W5 does not recognize, fell through to a WARN and ran un-attributed — the tool
-   name resolves to the inner tool but no `-H` ever landed.
-
-The best-effort stance was correct when a missing header only cost reward. It is
-the WRONG stance for a program where a missing header is a ban-risk. This ADR
-records the posture reversal and the design that enforces it.
+Tools spell headers differently, wrap requests in shells and scripts, or build their
+targets at run time. A best-effort injector that warns when it cannot add the marker lets
+exactly those requests leave unattributed.
 
 ## Decision
 
-For an engagement that has `required_headers` configured in `scope.json`, an
-HTTP command that **reaches an in-scope host without carrying the marker is
-REFUSED** (the run does not exec) rather than sent un-attributed. The design is
-two complementary layers:
+An engagement whose `scope.json` declares `required_headers` sends every target request
+with those headers, or the run is refused before it starts. Every audited execution
+(`vigil assess kali exec`, `kali job start` and `host-exec`, which share
+`prepare_execution_command`) records which case applied as `required_header_status`
+(vocabulary: `REQUIRED_HEADER_STATUSES` in `kali_output.py`), on the result and on the
+audit row.
 
-### Layer 1 — extend the curated auto-injector (I-3)
+### Vigil adds the headers where it can
 
-`_apply_required_headers` gains a small tool → header-flag map
-(`_REQUIRED_HEADER_FLAG_SPECS`) for HTTP-to-target tools whose flag is NOT the
-curl-style `-H`. The flags were **verified in-container**, not taken on faith —
-the original backlog note had one wrong (it claimed nikto `-H`, which is
-actually `-Help`):
+- **`-H` tools** (`_REQUIRED_HEADER_INJECTABLE`: curl, httpx, nuclei, ffuf, sqlmap,
+  katana, dalfox) get one `-H "Name: Value"` per missing header.
+- **Tools with their own flag** (`_REQUIRED_HEADER_FLAG_SPECS`): whatweb `--header` and
+  nikto `-Add-header`, one header per flag; arjun `--headers`, a single store-once flag,
+  so the headers are newline-joined into one value and merged into an operator-supplied
+  block rather than appended as a second flag that would clobber it. These flags were
+  verified in the container (nikto's `-H` is `-Help`).
+- **wafw00f**, whose `-H` reads a file path, gets a generated headers file that also
+  carries wafw00f's default header set.
+- **`sh -c` / `bash -c` bodies**: the headers are injected into the recognized curl and
+  wget sub-commands inside the script text, never appended to the shell argv. A shell
+  script file that reaches a declared target, or builds its targets at run time, runs as
+  an attributed copy.
+- **The `kali browser` driver** applies the headers itself (`self_attributed`).
+- A header the command already sends, in any spelling, is not duplicated
+  (`already_present`).
 
-| Tool | Verified inject flag | Multiplicity |
-|---|---|---|
-| `whatweb` | `--header "K: V"` (`-H` is an alias) | repeatable, one header per flag |
-| `nikto` | `-Add-header "K: V"` | repeatable, one header per flag |
-| `arjun` | `--headers "K: V"` | **single** flag, multiple headers newline-joined |
+The recon host-dispatch wrappers (`web_discovery`, `dns_discovery`) apply the same
+injector to the fixed tools they run.
 
-`arjun` is special-cased: its `--headers` is store-once under argparse, so
-multiple required headers ride a single newline-joined value, and a marker is
-*merged into* an operator-supplied `--headers` block rather than appended as a
-second flag that would clobber it.
+### Tools that send no HTTP to the target are left alone
 
-`wafw00f` is deliberately EXCLUDED from Layer 1: its `-H`/`--headers` flag reads
-a **file path**, not an inline `Name: Value` (verified — an inline value errors
-`Headers file "..." does not exist`), so it cannot carry an inline marker and
-relies on Layer 2.
+Passive, archive, DNS and L3/L4 tools (`_REQUIRED_HEADER_SKIP`: gau, waybackurls,
+subfinder, amass, dnsx, nmap, naabu, masscan, puredns, tlsx) record `skipped` and never
+receive the handle, which must not leak to public archives or resolvers. A run whose
+every executable is declared to make no target traffic records `not_applicable_offline`.
 
-Because Layer 1 lives in the shared `kali_output._apply_required_headers`, BOTH
-the container path (`kali.kali_exec`) and the audited host path
-(`web_discovery` / `dns_discovery` host-dispatch) get the new flags for free.
+### Program text is read, and what cannot be shown attributed is refused
 
-### Layer 2 — dynamic fail-closed backstop (no per-tool knowledge)
+When Vigil cannot fill the headers itself, it reads the program the run executes (a
+script file, or an inline `-c`/`-e` program):
 
-After the FINAL argv (and any shell-script text) is assembled — past identity
-injection and Layer-1 required-header injection — `kali_exec` calls
-`required_header_attribution_gap`. It REFUSES the run when ALL of:
+- text that names every required header, or the exported `$VIGIL_REQUIRED_HEADERS` /
+  `$VIGIL_REQUIRED_HEADER_<NAME>` variables, proceeds as `referenced_in_script`, a text
+  check rather than proof that each request carries them;
+- a literal request to a host the scope declares, without the headers, is refused;
+- text whose every literal request names a host outside the declared hosts, with no
+  run-time target, proceeds as `not_applicable_no_in_scope_url` and is not rewritten, so
+  the handle never reaches a third party.
 
-- the engagement configured `required_headers`;
-- the derived tool is NOT a passive/archive/DNS/L3-L4 skip-set tool (those query
-  the archive/DNS, not the in-scope host, so the in-scope token is their query
-  subject, not a host they connect to — reusing the existing passive
-  classification, not new per-tool header knowledge);
-- the command REACHES an in-scope host (an in-scope host/URL token is present in
-  the argv OR the shell-script text — matched with the shared `scope.py`
-  matchers; purely lexical, no DNS/HTTP); AND
-- at least one required marker's `Name: Value` literal is ABSENT from the command
-  text.
+Every remaining shape is refused with a message that names the fix: an unknown tool with
+no header option and no program text to read, a program that builds its targets at run
+time without referencing the headers, or a script that is not readable beneath the
+engagement. A run that genuinely sends no target request says so with
+`--no-target-requests '<why>'`; the statement is recorded on the audit row as
+`no_target_requests_reason`, and it is refused when the argv itself names a request URL
+or a target-facing tool.
 
-Because it inspects the final assembled command with no per-tool knowledge, it
-catches every gap Layer 1 leaves: the `bash -c "curl <in-scope>"` case where W5
-could not inject (I-8), an unknown/future tool, and `wafw00f`. The refusal
-message tells the operator exactly how to fix it (the tool's own header flag, or
-call curl directly instead of wrapping it in `bash -c`).
+Declared hosts decide only whether a literal request in program text owes the headers.
+They are a narrow lexical predicate for this attribution rule, not an outbound firewall:
+`scope.json` does not admit or refuse destinations (ADR 0019).
 
-### Unaffected paths (the gate is fail-OPEN for everything else)
+### Proxied traffic
 
-The refusal is narrow by construction:
-
-- **Engagements with no `required_headers`** — the backstop never runs.
-- **Local / non-target commands** — a command that reaches no in-scope host
-  (localhost, an out-of-scope host, a tool with no target) is never refused.
-- **Passive skip-set tools** — `gau`/`waybackurls`/`subfinder`/`dnsx`/`nmap`/… are
-  never refused for lacking attribution, and the handle is still never injected
-  into them (it must not leak to the public archive / DNS).
+The shared proxy is the path browser and manually proxied traffic takes. Its `request`
+hook adds a matched engagement's required headers to requests for hosts that engagement
+claims, never overwrites a header the client set, and leaves other hosts untouched.
 
 ## Consequences
 
-- On a required-headers program, an un-attributed in-scope probe can no longer
-  run — the single most consequential compliance failure (ban-risk) is now
-  fail-closed, while the common case (an injectable tool) is transparently
-  attributed by Layer 1 and never sees the backstop.
-- `whatweb`/`nikto`/`arjun` now carry the marker automatically on both the
-  container and host paths; `wafw00f` and any unknown tool are caught by Layer 2.
-- A refused run returns a `KaliResult(status="refused")` with the actionable
-  message on stderr and as the result's `stderr_preview`, and does NOT write a
-  command-run audit row (the command never ran). It is surfaced loudly so the
-  operator re-issues it with the marker rather than silently losing the probe.
-- The change is confined to `kali_output.py` (Layer 1 map + Layer 2 detector) and
-  `kali.py` (the `kali_exec` gate). No prompt/generated file changes; no schema
-  regen (no new persisted field). The detector is a pure function, unit-tested
-  directly, with one end-to-end test asserting `kali_exec` refuses without exec.
+- On a required-headers program, an unattributed request to a declared target cannot
+  leave through `vigil assess kali`. The common case, an injectable tool, is attributed
+  transparently and never sees a refusal.
+- A refused run starts no process. It is recorded as a failed command run whose `notes`
+  JSON carries the refusal as `policy_refusal`, which says how to send the request
+  attributed or how to declare that it sends none.
+- Passive recon keeps working and never carries the handle.
+- `referenced_in_script` and `--no-target-requests` are recorded statements the operator
+  can read on the audit row, not proofs.
 
 ## Alternatives considered
 
-- **Keep best-effort + bake per-dispatch injection into recon guidance**
-  (Appendix C #2 option B). Rejected: a prompt instruction is advisory; on a
-  ban-risk program the enforcement must bite at the exec boundary, not rely on
-  the operator remembering. The two are complementary, not substitutes.
-- **Hard-block ALL un-attributed commands, including local/passive.** Rejected:
-  over-refusal would stall legitimate local tooling and passive recon (which
-  correctly must NOT carry the handle), and the skip-set already encodes which
-  tools don't send attributable HTTP. The gate stays fail-open for everything but
-  un-attributed in-scope traffic.
-- **Force the non-`-H` tools into `_REQUIRED_HEADER_INJECTABLE`.** Rejected: that
-  set is curl/`-H`-shaped, and appending `-H` to whatweb/nikto/arjun would
-  produce a malformed command. A separate tool→flag map keeps each tool's real
-  flag (which is why verifying nikto's flag in-container — `-Add-header`, not the
-  backlog's claimed `-H`/`-Help` — was load-bearing).
-
-## Relationship to other items
-
-- This ADR resolves the live posture conflict recorded in `workflow specification.md`
-  Appendix C #1 (I-8 / PT-§7-I9) and #2 (I-3) — the injection halves were already
-  done; this is the fail-closed half and the non-`-H` tool extension.
-- The identity host-cookie jar (I-22), landed alongside this work in the same
-  files, is a separate concern (sending the right captured session per host) and
-  is documented in code, not here.
+- **Best-effort injection with a warning.** Rejected: on a ban-risk program the warning
+  arrives after the unattributed request has left.
+- **A prompt instruction to add the header.** Rejected as the only control: a prompt is
+  advisory, and the enforcement has to bite where the command is executed. The two are
+  complementary.
+- **Refuse every unattributed command, including local and passive tools.** Rejected:
+  passive recon must not carry the handle, and local tooling sends no target request.
+- **Append `-H` to every HTTP tool.** Rejected: whatweb, nikto, arjun and wafw00f would
+  receive a malformed command; each tool keeps its real flag.

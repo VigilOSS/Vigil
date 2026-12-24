@@ -26,9 +26,17 @@ class _FakeClient(StubClient):
         return self.dispatch
 
     credentials: object = ()
+    #: The queue rows held under the dispatch's agent_id, or an error to raise.
+    queue: object = ()
 
     def get(self, endpoint: str) -> object:
         self.fetched.append(endpoint)
+        if endpoint.startswith("code/analysis-queue?"):
+            if isinstance(self.queue, Exception):
+                raise self.queue
+            items = list(self.queue)
+            return {"total": len(items), "offset": 0, "count": len(items), "has_more": False,
+                    "item_ids": [item["id"] for item in items], "items": items}
         if endpoint == "credentials":
             if isinstance(self.credentials, Exception):
                 raise self.credentials
@@ -54,6 +62,7 @@ def _run_renderer(
     dispatch_extra: dict[str, object] | None = None,
     packet_context: dict[str, object] | None = None,
     credentials: object = (),
+    queue: object = (),
 ) -> _FakeClient:
     engagement_dir = tmp_path / "engagement"
     engagement_dir.mkdir()
@@ -85,6 +94,7 @@ def _run_renderer(
         None if packet_context is None else {"schema": "dispatch-prompt/v1", "context": packet_context}
     )
     _FakeClient.credentials = credentials
+    _FakeClient.queue = queue
     client = _FakeClient("", "")
     monkeypatch.setattr(handoff_renderer, "AssessmentClient", lambda *_args: client)
     monkeypatch.setattr(
@@ -557,6 +567,66 @@ def test_render_handoff_reports_the_queue_lease_a_covering_lane_held(
     assert "**Lane basis:**" in output
     assert "44, 45" in output
     assert "non-covering" not in output
+
+
+def test_a_hunter_that_leased_its_own_files_is_not_called_non_covering(
+    tmp_path, monkeypatch, capsys
+):
+    """A lane may `code-dispatch fetch` under its own agent_id with no packet queue ids.
+
+    The banner read only the packet, so a lane that leased, receipted and closed
+    its whole batch was told it "recorded no code-record analysis receipt" — the
+    banner that sends an operator to re-dispatch files already reviewed.
+    """
+    client = _run_renderer(
+        monkeypatch, tmp_path, dispatch_slugs=[], handoff_slugs=[], max_lines=0,
+        dispatch_extra={"agent_role": "code-vuln-hunter"},
+        packet_context={"authorized_phase": "hunt"},
+        queue=[
+            {"id": 71, "status": "done", "current_result_count": 2},
+            {"id": 72, "status": "done", "current_result_count": 1},
+            {"id": 73, "status": "processing", "current_result_count": 0},
+        ],
+    )
+
+    [basis] = [line for line in capsys.readouterr().out.splitlines() if "**Lane basis:**" in line]
+    assert "non-covering" not in basis
+    assert "3 queue row(s)" in basis and "2 done" in basis and "2 carrying" in basis
+    assert "code-dispatch list --agent-id agent-1" in basis
+    assert any(endpoint.startswith("code/analysis-queue?") and "agent_name=agent-1" in endpoint
+               for endpoint in client.fetched)
+
+
+def test_an_unreadable_queue_listing_is_never_reported_as_no_coverage(
+    tmp_path, monkeypatch, capsys
+):
+    _run_renderer(
+        monkeypatch, tmp_path, dispatch_slugs=[], handoff_slugs=[], max_lines=0,
+        dispatch_extra={"agent_role": "code-vuln-hunter"},
+        packet_context={"authorized_phase": "hunt"},
+        queue=AssessError("GET code/analysis-queue failed: HTTP 503"),
+    )
+
+    [basis] = [line for line in capsys.readouterr().out.splitlines() if "**Lane basis:**" in line]
+    assert "non-covering" not in basis
+    assert "could not be read" in basis and "HTTP 503" in basis
+    assert "code-dispatch list --agent-id agent-1" in basis
+
+
+def test_a_runtime_issue_without_a_kind_renders_what_was_recorded(tmp_path, monkeypatch, capsys):
+    """A legacy entry with other keys printed a literal `<kind>` and dropped the rest."""
+    _run_renderer(
+        monkeypatch, tmp_path, dispatch_slugs=[], handoff_slugs=[], max_lines=0,
+        handoff_extra={"runtime_issues": [
+            {"issue": "acme portal throttled", "tool_or_target": "portal.acme.example",
+             "severity": "warning"},
+        ]},
+    )
+
+    output = capsys.readouterr().out
+    assert "<kind>" not in output
+    [line] = [row for row in output.splitlines() if "acme portal throttled" in row]
+    assert "portal.acme.example" in line and "issue=" in line and "kind not recorded" in line
 
 
 def test_every_omission_marker_names_the_complete_render(tmp_path, monkeypatch, capsys):

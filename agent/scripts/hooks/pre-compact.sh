@@ -23,8 +23,17 @@
 # does steer the summary.
 #
 # One documented limitation: inside a SUBAGENT context the runner drops
-# `newCustomInstructions` and keeps only the blocking decision. This hook
-# therefore steers the OPERATOR session's compaction, not a specialist's.
+# `newCustomInstructions` and keeps only the blocking decision, so on Claude this
+# hook steers the OPERATOR session's compaction only.
+#
+# SPECIALISTS. A payload whose `agent_type` names a role other than `operator`
+# gets the specialist contract instead: the summary replaces a dispatched lane's
+# context, preserves its assignment, and points recovery at the dispatch packet,
+# never at an operator core or the engagement's operator additions. The OpenCode
+# adapters pass the native agent of a child or specialist session here; the
+# Codex renderer stores this output as each specialist role's `compact_prompt`
+# (role files are config layers, and Codex sends no `agent_type` on
+# SessionStart, so the summary itself carries the specialist's recovery line).
 #
 # NEVER exit 2 from this script. Exit 2 (or a `decision: "block"` JSON body) is
 # how a PreCompact hook BLOCKS compaction outright; a context-window compaction
@@ -61,6 +70,47 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 TRIGGER=$(printf '%s' "$INPUT" | jq -r '.trigger // empty' 2>/dev/null || true)
 [ -z "$TRIGGER" ] && TRIGGER="unknown"
+
+# A dispatched specialist compacts its own lane; operator cores are not its to load.
+AGENT_TYPE=$(printf '%s' "$INPUT" | jq -r '.agent_type // empty' 2>/dev/null || true)
+if [ -n "$AGENT_TYPE" ] && [ "$AGENT_TYPE" != "operator" ]; then
+  printf '# Vigil compaction contract (trigger: %s; specialist `%s`)\n\n' "$TRIGGER" "$AGENT_TYPE"
+  cat <<'CONTRACT'
+This summary replaces the working context of a dispatched Vigil specialist, not
+the operator. Its dispatch packet is the lane's contract: never load an operator
+core or the engagement's operator router, and never adopt an operator workflow.
+
+## Write the summary under these headings
+
+Use every heading, in this order; write `none` under one that is genuinely empty.
+
+    ## Assignment            (dispatch packet path, agent id, role, surface owned, what it must prove)
+    ## Scope and constraints (in/out-of-scope hosts, forbidden techniques, Runtime Identity)
+    ## Claims — verified     (claim + where the evidence lives)
+    ## Claims — unverified
+    ## Work done and left    (what was tested, what remains of the assignment)
+    ## Auth state
+
+## Carry forward verbatim
+
+- The dispatch packet path and agent id: recovery starts from them.
+- Scope, ROE and every constraint the packet imposed.
+- The verified/unverified status of every claim, per claim. "I saw X" without the
+  evidence location is unverified.
+- Credentials, identities and auth state as they are. Vigil does not mask operator
+  data (ADR 0019); an abbreviated token is a destroyed one.
+
+## Safe to drop
+
+Raw tool output whose conclusion is restated, abandoned hypotheses that were ruled
+out, and file contents that can be re-read.
+
+End the summary with this line, verbatim:
+
+    After compaction: re-read your dispatch packet and the files it lists before any other action; you are its specialist, not the operator, so an operator recovery block or operator core is not yours to follow.
+CONTRACT
+  exit 0
+fi
 
 INCLUDE_ENGAGEMENT_ADDITIONS=$(
   printf '%s' "$INPUT" |

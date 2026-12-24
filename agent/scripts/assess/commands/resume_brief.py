@@ -10,7 +10,9 @@ from types import SimpleNamespace
 from urllib.parse import quote, urlencode
 
 from assess.commands import kali_sweep_orphans
+from assess.commands.block_technique import is_open_wall
 from assess.commands.code_dispatch import _format_lease_age
+from assess.commands.dispatch._shared import OBSERVED_FAILED_CLOSE_TAIL, agent_close_command
 from assess.commands.log_entry import replay_command, spool_summary
 from assess.commands.operator_checkpoint import (
     render_checkpoint_reference_lines,
@@ -76,6 +78,7 @@ def _orphan_attention(output: str) -> str:
                 "pending_recovery_failed",
                 "recovered_degraded",
                 "recovered_pending",
+                "replayed_finalize",
                 "finalized",
             ),
         ),
@@ -393,7 +396,8 @@ def _render_markdown(
     for row in closable_rows:
         lines.append(contain_separators(
             f"- closeout: {row.get('agent_id')} role={row.get('agent_role')} "
-            f"handoff={row.get('handoff_status')} action=`vigil assess agent close {row.get('agent_id')}`"
+            f"handoff={row.get('handoff_status')} "
+            f"action=`{agent_close_command(str(row.get('agent_id') or ''), row.get('dispatch_id'))}`"
         ))
     _render_dispatch_more(
         lines, len(closable_rows), dispatches.get("closable_handoffs_count"),
@@ -427,10 +431,30 @@ def _render_markdown(
         lines, len(terminal_rows), dispatches.get("terminal_no_handoff_count"),
         "terminal handoff-less dispatches", _RECONCILE_STALE_READ,
     )
-    if not (closable_rows or stale_rows or gap_rows or terminal_rows):
+    # Registered, nothing attributed since: the shape of a dispatch whose agent
+    # was never launched, which otherwise reads like a running lane until the
+    # stale threshold a day or more later. Advisory: a lane that has only read
+    # files looks the same.
+    idle_rows = dispatches.get("no_activity_dispatches") or []
+    grace = dispatches.get("no_activity_grace_minutes")
+    for row in idle_rows:
+        agent_id = row.get("agent_id")
+        lines.append(contain_separators(
+            f"- no-activity: {agent_id} role={row.get('agent_role')} age_m={row.get('age_minutes')} "
+            "(registered; no command run, queue lease, client binding or handoff attributed to it"
+            + (f" after {grace} min" if grace else "")
+            + "). If its agent was never launched, close it with "
+            f"`{agent_close_command(str(agent_id or ''), row.get('dispatch_id'), OBSERVED_FAILED_CLOSE_TAIL)}` "
+            "and register the assignment under a fresh --agent-id"
+        ))
+    _render_dispatch_more(
+        lines, len(idle_rows), dispatches.get("no_activity_dispatches_count"),
+        "dispatches with no attributed activity", "`vigil assess agent list --status in-progress`",
+    )
+    if not (closable_rows or stale_rows or gap_rows or terminal_rows or idle_rows):
         lines.append(
-            "- no stale in-progress dispatches, handoff gaps, or terminal "
-            "handoff-less dispatches across the engagement"
+            "- no stale in-progress dispatches, handoff gaps, terminal handoff-less "
+            "dispatches, or dispatches with no attributed activity across the engagement"
         )
     _render_recent_dispatches(
         lines,
@@ -995,20 +1019,37 @@ def _render_attempts(lines: list, attempts: dict) -> None:
     lines.extend(["", "## Attempts"])
 
     blocked_count = attempts.get("blocked_techniques_count", len(blocked))
-    lines.append(f"- blocked techniques ({blocked_count}):")
+    open_count = attempts.get("blocked_techniques_open_count")
+    open_text = (
+        f"; {open_count} open wall{'' if open_count == 1 else 's'}"
+        if isinstance(open_count, int) else ""
+    )
+    lines.append(f"- blocked techniques ({blocked_count}{open_text}):")
     if not blocked:
         lines.append("  - none")
-    shown_blocked = blocked[:_ATTEMPTS_RENDER_LIMIT]
+    # Open walls first so the render cap never hides one behind settled rows.
+    ordered = sorted(blocked, key=lambda row: not is_open_wall(row.get("retry_state")))
+    shown_blocked = ordered[:_ATTEMPTS_RENDER_LIMIT]
     for row in shown_blocked:
         target = f"{row.get('target_kind') or '-'}:{row.get('target_ref') or '-'}"
+        state = row.get("retry_state") or "-"
+        if not is_open_wall(state):
+            state += ": not an open wall"
         line = (
             f"  - #{row.get('id')} {row.get('technique') or '-'} "
-            f"[{row.get('retry_state') or '-'}] {target} :: "
+            f"[{state}] {target} :: "
             f"{_trim(row.get('reason') or '', 120)}"
         )
         notes = _trim(row.get("notes") or "", 120)
         if notes:
             line += f" — unblock: {notes}"
+        shared = row.get("shared_target_ids") or []
+        if shared:
+            line += (
+                " — same technique and target also recorded as "
+                + ", ".join(f"#{other}" for other in shared)
+                + " (retry states can disagree; `vigil assess list-blocked-techniques`)"
+            )
         lines.append(contain_separators(line))
     _render_attempts_more(
         lines, len(shown_blocked), blocked_count, "`vigil assess list-blocked-techniques`"
@@ -1086,6 +1127,8 @@ def _render_per_input_coverage(lines: list, per_input: dict, *, limit: int | Non
                 verdict = f"covered; latest={verdict}"
             count = cell.get("count") or 1
             line = f"  - {family} {slot} [{auth}] {verdict} x{count}"
+            if cell.get("auto"):
+                line += " (auto-derived from kali runs; no input named)"
             lens = _trim(cell.get("lens") or "", 40)
             if lens:
                 line += f" — {lens}"

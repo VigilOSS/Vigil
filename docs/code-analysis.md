@@ -89,8 +89,10 @@ By default ingest leaves out a `vendor/` or `env/` directory that holds package-
 virtualenv output, `.phps` display copies, and minified or bundled JavaScript and CSS. Each
 excluded file stays fingerprinted in the snapshot's exclusion inventory. A copy of another project
 unpacked into the tree is admitted as source; leave it out with `--exclude-path '<dir>'`. Re-admit
-a skipped directory with `--include-path '<dir>/**'` and minified files with `--include-minified`,
-which a repository of shipped or recovered bundles needs. `code-index build` warns once for each
+a skipped directory with `--include-path '<dir>/**'` and minified files of any size with
+`--include-minified`, which a repository of shipped or recovered bundles needs. Any other included
+file larger than `--max-included-skipped-bytes` stays excluded, and ingest names each one on stderr
+with the value that admits it. `code-index build` warns once for each
 excluded directory a PHP include reaches, except package-manager `vendor/`. Git reads the
 repository's history and dirty state without running any program its configuration names
 ([ADR 0040](adr/0040-target-repositories-never-configure-git-execution.md)).
@@ -261,7 +263,18 @@ also lists, in `uncovered_high_risk_files`, analyzed critical and high files who
 receipts leave a function or `<top-level>` segment unproven, unless a finding is
 linked to the file or every applicable family is marked not applicable. Readiness for
 `verify-variant`, `fuzz` and `complete` reports those files as the
-`structural_coverage_unresolved` blocker.
+`structural_coverage_unresolved` blocker. A successful review also clears a file whose structural
+index is degraded, unsupported or a truncated artifact from structural debt; the default
+`code-coverage` view still counts those files under "Reviewed Over Structural Debt", and
+`vigil assess fetch 'code/files?structural_debt=reviewed'` lists them.
+
+The default `code-coverage` view prints one line per analysis repository with its admitted, queued,
+finished and reviewed files, so a repository that was ingested but never queued or hunted shows
+without knowing its id. An analysis repository whose file hashes match another analysis repository's
+is a byte-identical copy that owes its review a second time: ingest warns about it and the
+per-repository line names the other copy. Re-ingest the copy nobody is reviewing with
+`--role reference`; a reference copy owes no review, so neither repository names it afterwards. `vigil assess code-dispatch stats --repo-id <id>` counts one repository's
+queue lanes.
 
 ## Runtime proof owed
 

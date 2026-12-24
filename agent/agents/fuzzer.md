@@ -73,7 +73,7 @@ Before your dispatch returns, run in this order:
 
 1. `vigil assess finding record fuzzer <finding-json> --agent-id <your-agent_id>` for each confirmed finding
 2. `vigil assess record-surface <type> <target> <source> [--rationale TEXT]` for any new surface fuzzing uncovered (newly-evidenced parameter, hidden directory, etc.)
-3. `vigil assess ingest endpoints fuzzer --file <urls-file>` for newly discovered paths (or pipe URL lines on stdin)
+3. `vigil assess ingest endpoints fuzzer --method <verb the fuzzer sent> --file <urls-file>` for newly discovered paths (or pipe URL lines on stdin)
 4. `vigil assess agent handoff --agent-id <agent-id> --from-json <path>` to capture summary, coverage gaps, next steps, runtime issues, working artifacts (point at the raw fuzzer hit log under `$ENGAGEMENT_DIR/scans/fuzzer/`), and role-specific extras (`payloads_tried`, `hits`, `hit_ratio`)
 
 Anomalies that need vulnerability-analyst follow-up belong in the handoff

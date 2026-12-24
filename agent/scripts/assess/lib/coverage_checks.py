@@ -32,6 +32,7 @@ from assess.lib.classify_buckets import BUCKET_SKILLS, classify_from_fields
 from assess.lib.client import MAX_PAGE_WALK, AssessError, AssessmentClient
 from assess.lib.scope import (
     classify_scope_entry,
+    coverage_host_admitted,
     entry_matches_host,
     host_admitted,
     host_from_token,
@@ -1305,7 +1306,10 @@ def _load_work_items_by_host(client: AssessmentClient) -> dict[str, dict[str, in
 # heuristic: a row whose ``live_status`` ledger stamp begins with ``live`` (the
 # dispatch-time liveness stamp, e.g. ``live@9m``), OR whose ``response_status``
 # is in a live HTTP band (2xx/3xx, or an auth/method-gated 401/403/405 — the
-# route still EXISTS and answers). ``host_root`` crawl seeds are not routes.
+# route still EXISTS and answers). ``host_root`` crawl seeds are not routes. A
+# "dead" route is a path that is not live and whose recorded ``response_status``
+# falls outside that band (404, 5xx, or 0 for no answer); a path no probe answered
+# is neither.
 _LIVE_RESPONSE_EXTRA: frozenset[int] = frozenset({401, 403, 405})
 
 # url_path fragments that flag a high-value API / auth / GraphQL surface. The
@@ -1349,8 +1353,8 @@ def _response_is_live(response_status: Any) -> bool:
 
 
 def load_route_stats_by_host(client: AssessmentClient) -> dict[str, dict[str, Any]]:
-    """Return ``{host: {live_routes, total_routes, api_like, auth_like,
-    graphql_like, high_value_match}}`` from the backend work buffer.
+    """Return ``{host: {live_routes, dead_routes, total_routes, api_like,
+    auth_like, graphql_like, high_value_match}}`` from the backend work buffer.
 
     Mirrors :func:`_load_work_items_by_host` (same stored-``host`` grouping) but
     counts DISTINCT ``url_path`` per host instead of status rows, and flags
@@ -1377,6 +1381,7 @@ def load_route_stats_by_host(client: AssessmentClient) -> dict[str, dict[str, An
             host,
             {
                 "_live_paths": set(),
+                "_answered_paths": set(),
                 "_all_paths": set(),
                 "api_like": False,
                 "auth_like": False,
@@ -1387,6 +1392,10 @@ def load_route_stats_by_host(client: AssessmentClient) -> dict[str, dict[str, An
         bucket["_all_paths"].add(path)
         if live_status.strip().lower().startswith("live") or _response_is_live(response_status):
             bucket["_live_paths"].add(path)
+        elif isinstance(response_status, int) and response_status > 0:
+            # A real HTTP answer outside the live band. 0 is the backend's column
+            # default for a path no probe answered, so it measures nothing.
+            bucket["_answered_paths"].add(path)
         for flag, tokens, suffixes in (
             ("api_like", _API_PATH_TOKENS, _API_PATH_SUFFIXES),
             ("auth_like", _AUTH_PATH_TOKENS, ()),
@@ -1400,6 +1409,7 @@ def load_route_stats_by_host(client: AssessmentClient) -> dict[str, dict[str, An
     return {
         host: {
             "live_routes": len(bucket["_live_paths"]),
+            "dead_routes": len(bucket["_answered_paths"] - bucket["_live_paths"]),
             "total_routes": len(bucket["_all_paths"]),
             "api_like": bucket["api_like"],
             "auth_like": bucket["auth_like"],
@@ -1918,21 +1928,38 @@ def render_redispatch_section(block: dict[str, Any]) -> list[str]:
 # recorded outcome, by the report gate's rule: a finding with a final or blocked
 # verification, or a tested-clean host verdict that still clears; an unverified
 # finding or a completed dispatch (a shallow lane) does NOT clear it. A real-app host the backend's ``completeness_deferrals`` names
-# (the report gate's coverage_completeness_deferral escape) is DEFERRED. Parking / pure-redirect / all-dead hosts are excluded; a
-# WAF-fronted host with a low curl route count is surfaced for browser reprobe
-# rather than silently dropped.
+# (the report gate's coverage_completeness_deferral escape) is DEFERRED. A host with
+# no route recorded as live or dead is DISCOVERY_INCOMPLETE: route discovery
+# measured nothing, which a client-routed SPA, an edge path blocklist or an API
+# that authenticates before routing produce as readily as a dead or parking host,
+# so it is never labelled excluded. A non-real_app host is excluded when its
+# recorded paths all answered dead (measured dead) or when it has some live routes
+# under the route threshold and no API/auth/GraphQL surface (a blunt small-surface
+# heuristic, not a measured parking verdict); a WAF-fronted host with a low curl route
+# count is surfaced for browser reprobe rather than silently dropped. The ledger
+# is advisory: the report gate reads only recorded routes (ADR 0011).
 
 # Ledger coverage-state vocabulary (string constants, stable for consumers).
 COVERAGE_STATE_COVERED = "covered"
 COVERAGE_STATE_UNCOVERED = "uncovered"
 COVERAGE_STATE_DEFERRED = "deferred"
 COVERAGE_STATE_NEEDS_BROWSER_REPROBE = "needs_browser_reprobe"
+COVERAGE_STATE_DISCOVERY_INCOMPLETE = "discovery_incomplete"
 COVERAGE_STATE_EXCLUDED = "excluded"
+COVERAGE_STATES: tuple[str, ...] = (
+    COVERAGE_STATE_COVERED,
+    COVERAGE_STATE_DEFERRED,
+    COVERAGE_STATE_UNCOVERED,
+    COVERAGE_STATE_NEEDS_BROWSER_REPROBE,
+    COVERAGE_STATE_DISCOVERY_INCOMPLETE,
+    COVERAGE_STATE_EXCLUDED,
+)
 
 
 def _empty_route_stats() -> dict[str, Any]:
     return {
         "live_routes": 0,
+        "dead_routes": 0,
         "total_routes": 0,
         "api_like": False,
         "auth_like": False,
@@ -1982,18 +2009,24 @@ def compute_coverage_state(
     real_app: bool,
     has_recorded_verdict: bool,
     completeness_deferred: bool = False,
+    dead_routes: int = 0,
 ) -> str:
     """The ledger state machine. ``covered`` wins (a verdict closes the host);
     a real-app host a completeness deferral names is ``deferred``, as the report
     gate reads it; a WAF host whose curl route count is below the threshold is
     surfaced for a browser reprobe (curl undercounts behind a WAF); a
-    non-real_app host is excluded; everything else is an UNCOVERED gap."""
+    non-real_app host with no route recorded as live or dead
+    (``dead_routes``) is ``discovery_incomplete`` (nothing measured it); any
+    other non-real_app host, including one whose recorded paths all answered
+    dead, is excluded; everything else is an UNCOVERED gap."""
     if real_app and has_recorded_verdict:
         return COVERAGE_STATE_COVERED
     if real_app and completeness_deferred:
         return COVERAGE_STATE_DEFERRED
     if waf and route_count < threshold:
         return COVERAGE_STATE_NEEDS_BROWSER_REPROBE
+    if not real_app and route_count == 0 and dead_routes == 0:
+        return COVERAGE_STATE_DISCOVERY_INCOMPLETE
     if not real_app:
         return COVERAGE_STATE_EXCLUDED
     return COVERAGE_STATE_UNCOVERED
@@ -2047,6 +2080,87 @@ def _host_waf_flag(per_host_row: dict[str, Any] | None) -> bool:
 
 def _host_waf_measured(per_host_row: dict[str, Any] | None) -> bool:
     return _waf_cell(per_host_row).get("waf_detected") is not None
+
+
+def _coverage_admits(
+    host: str,
+    scope_data: dict[str, Any],
+    allow_entries: list[dict[str, str]],
+    deny_entries: list[dict[str, str]],
+) -> bool:
+    """Coverage admission as the backend gates read it (``coverage_host_admitted``);
+    an allowlist whose entries no shape accepts admits nothing."""
+    if scope_data.get("hosts") and not allow_entries:
+        return False
+    return coverage_host_admitted(host, allow_entries, deny_entries)
+
+
+def execution_refused_units(
+    units: list[dict[str, Any]], scope_data: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Application-units whose host the scope oracle does not admit, grouped per host.
+
+    Coverage reads a literal scope root as covering its subdomains (and every host
+    when scope.json lists none), so units can exist on a host ``scope explain``
+    does not admit. Nothing is excluded here: the caller names them so the
+    operator can carve the host out or add it to scope.
+    """
+    allow_entries = scope_entries(scope_data)
+    deny_entries = out_of_scope_entries(scope_data)
+    by_host: dict[str, list[int]] = {}
+    for unit in units or []:
+        if not isinstance(unit, dict):
+            continue
+        host = host_from_token(str(unit.get("host") or ""))
+        if not host or host_admitted(host, allow_entries, deny_entries):
+            continue
+        if not _coverage_admits(host, scope_data, allow_entries, deny_entries):
+            continue  # not coverage either: nothing for scope to reconcile
+        unit_id = unit.get("application_unit_id", unit.get("id"))
+        ids = by_host.setdefault(host, [])
+        if isinstance(unit_id, int) and unit_id not in ids:
+            ids.append(unit_id)
+    return [
+        {"host": host, "application_unit_ids": sorted(ids)}
+        for host, ids in sorted(by_host.items())
+    ]
+
+
+_EXECUTION_REFUSED_REMEDY = (
+    "Coverage counts a literal scope.json host's subdomains, but the scope oracle (`scope "
+    "explain`) admits only the literal, so these hosts are not yours to probe. Not targets: "
+    "add each host to scope.json `out_of_scope` (the carve-out wins and its units drop on "
+    "the next re-score). Targets: add them to `hosts`. `vigil assess scope explain <host>` "
+    "shows the verdict."
+)
+_EXECUTION_REFUSED_NO_HOSTS_REMEDY = (
+    "scope.json lists no hosts, so coverage counts every host while the scope oracle (`scope "
+    "explain`) admits none: no host is yours to probe yet. Add the targets to scope.json "
+    "`hosts` and anything else to `out_of_scope`. `vigil assess scope explain <host>` shows "
+    "the verdict."
+)
+
+
+def _execution_refused_remedy(scope_lists_no_hosts: bool) -> str:
+    return _EXECUTION_REFUSED_NO_HOSTS_REMEDY if scope_lists_no_hosts else _EXECUTION_REFUSED_REMEDY
+
+
+def render_execution_refused_advisory(
+    refused: list[dict[str, Any]], *, scope_lists_no_hosts: bool = False
+) -> list[str]:
+    """Advisory lines for :func:`execution_refused_units`; empty when there are none.
+    ``scope_lists_no_hosts`` (no ``hosts`` allowlist) names that cause instead."""
+    if not refused:
+        return []
+    unit_count = sum(len(row["application_unit_ids"]) for row in refused)
+    lines = [
+        f"EXECUTION SCOPE: {unit_count} application-unit(s) on {len(refused)} host(s) "
+        f"the scope oracle does not admit. {_execution_refused_remedy(scope_lists_no_hosts)}"
+    ]
+    for row in refused:
+        ids = ", ".join(str(unit_id) for unit_id in row["application_unit_ids"]) or "none recorded"
+        lines.append(f"  ! {row['host']} (application-unit ids: {ids})")
+    return lines
 
 
 def build_coverage_ledger(
@@ -2104,16 +2218,22 @@ def build_coverage_ledger(
         "deferred": 0,
         "uncovered": 0,
         "needs_browser_reprobe": 0,
+        "discovery_incomplete": 0,
         "excluded": 0,
         "real_app": 0,
         "unprobed": 0,
+        "execution_scope_refused": 0,
     }
 
     for host in sorted(signal_hosts):
-        if not host_admitted(host, allow_entries, deny_entries):
+        # Coverage admission, as the report gate reads scope; a host the scope
+        # oracle does not admit stays listed and flagged rather than silently dropped.
+        if not _coverage_admits(host, scope_data, allow_entries, deny_entries):
             continue
+        execution_scope_refused = not host_admitted(host, allow_entries, deny_entries)
         stats = route_stats_by_host.get(host) or _empty_route_stats()
         route_count = int(stats.get("live_routes", 0))
+        dead_routes = int(stats.get("dead_routes", 0))
         total_routes = int(stats.get("total_routes", 0))
         api_auth_graphql = bool(
             stats.get("api_like") or stats.get("auth_like") or stats.get("graphql_like")
@@ -2123,7 +2243,7 @@ def build_coverage_ledger(
             record for record in host_verdicts.get(host) or [] if isinstance(record, dict)
         ]
         clearing_records = [record for record in records if record.get("clears")]
-        # The report gate's rule (ADR 0049): a finding with a final or blocked
+        # The report gate's rule (ADR 0011): a finding with a final or blocked
         # verification, or a tested-clean host verdict whose probe runs still
         # back it. An unverified finding is named, never counted.
         has_recorded_verdict = bool(verdict and verdict.get("cleared")) or bool(clearing_records)
@@ -2151,6 +2271,7 @@ def build_coverage_ledger(
             real_app=real_app,
             has_recorded_verdict=has_recorded_verdict,
             completeness_deferred=bool(deferral_ids),
+            dead_routes=dead_routes,
         )
 
         rows.append(
@@ -2158,6 +2279,7 @@ def build_coverage_ledger(
                 "host": host,
                 "scope_kind": "literal" if host in literal_hosts else "wildcard-discovered",
                 "route_count": route_count,
+                "dead_routes": dead_routes,
                 "total_routes": total_routes,
                 "real_app": real_app,
                 "real_app_reason": real_app_reason,
@@ -2180,10 +2302,13 @@ def build_coverage_ledger(
                 "coverage_objectives": (per_host_row.get("outcomes") if per_host_row else None),
                 "unmet_objectives": (per_host_row.get("unmet_objectives") if per_host_row else []),
                 "coverage_state": state,
+                "execution_scope_refused": execution_scope_refused,
             }
         )
         summary["total"] += 1
         summary[state] += 1
+        if execution_scope_refused:
+            summary["execution_scope_refused"] += 1
         if real_app:
             summary["real_app"] += 1
 
@@ -2198,6 +2323,7 @@ def build_coverage_ledger(
         "route_threshold": route_threshold,
         "hosts": rows,
         "unprobed_hosts": unprobed,
+        "scope_lists_no_hosts": not allow_entries,
         "summary": summary,
     }
 
@@ -2207,14 +2333,18 @@ _LEDGER_STATE_LABEL: dict[str, str] = {
     COVERAGE_STATE_DEFERRED: "DEFERRED",
     COVERAGE_STATE_UNCOVERED: "UNCOVERED",
     COVERAGE_STATE_NEEDS_BROWSER_REPROBE: "NEEDS-BROWSER-REPROBE",
+    COVERAGE_STATE_DISCOVERY_INCOMPLETE: "DISCOVERY-INCOMPLETE",
     COVERAGE_STATE_EXCLUDED: "excluded",
 }
+
+DISCOVERY_INCOMPLETE_LIST_COMMAND = "vigil assess coverage --state discovery_incomplete"
 
 
 def render_coverage_ledger_text(ledger: dict[str, Any]) -> list[str]:
     """Render the ledger as text. The uncovered gap is made obvious at a glance:
-    a dedicated UNCOVERED block follows the table, then the WAF reprobe list and
-    any unprobed scope literals."""
+    a dedicated UNCOVERED block follows the table, then the WAF reprobe list,
+    the discovery-incomplete count with its listing command, and any unprobed
+    scope literals. A ``state_filter`` ledger says how many hosts it left out."""
     lines: list[str] = []
     threshold = ledger.get("route_threshold", 6)
     summary = ledger.get("summary", {})
@@ -2231,9 +2361,19 @@ def render_coverage_ledger_text(ledger: dict[str, Any]) -> list[str]:
         f"{summary.get('deferred', 0)} deferred | "
         f"{summary.get('uncovered', 0)} UNCOVERED | "
         f"{summary.get('needs_browser_reprobe', 0)} needs-browser-reprobe | "
+        f"{summary.get('discovery_incomplete', 0)} discovery-incomplete (not measured) | "
         f"{summary.get('excluded', 0)} excluded | "
         f"{summary.get('unprobed', 0)} unprobed"
     )
+    state_filter = ledger.get("state_filter")
+    if state_filter:
+        lines.append(
+            f"  showing {len(rows)} of {summary.get('total', 0)} host(s): --state {state_filter} "
+            "(the summary counts every host; drop --state for the full ledger)"
+        )
+    if not rows and state_filter:
+        lines.append(f"  (no host is in state {state_filter})")
+        return lines
     if not rows and not ledger.get("unprobed_hosts"):
         lines.append("  (no in-scope hosts with signal yet — run recon first)")
         return lines
@@ -2261,13 +2401,16 @@ def render_coverage_ledger_text(ledger: dict[str, Any]) -> list[str]:
             flags.append("api/auth")
         if row.get("dedicated_lane"):
             flags.append("lane")
+        if row.get("execution_scope_refused"):
+            flags.append("exec-refused")
         flag_str = f" [{','.join(flags)}]" if flags else ""
         if row["coverage_state"] == COVERAGE_STATE_DEFERRED:
             label += " (" + ", ".join(
                 f"decision {decision_id}" for decision_id in row["completeness_deferral_ids"]
             ) + ")"
+        dead = f" dead={row['dead_routes']}" if row.get("dead_routes") else ""
         lines.append(
-            f"  - {row['host']}{flag_str}  routes={row['route_count']}"
+            f"  - {row['host']}{flag_str}  routes={row['route_count']}{dead}"
             f"  real_app={'y' if row['real_app'] else 'n'}"
             f"  verdict={vshort}  => {label}"
         )
@@ -2325,6 +2468,33 @@ def render_coverage_ledger_text(ledger: dict[str, Any]) -> list[str]:
         )
         for row in reprobe:
             lines.append(f"  ! {row['host']} ({row['route_count']} curl routes)")
+
+    incomplete = int(summary.get(COVERAGE_STATE_DISCOVERY_INCOMPLETE, 0) or 0)
+    if incomplete and state_filter != COVERAGE_STATE_DISCOVERY_INCOMPLETE:
+        lines.append("")
+        lines.append(
+            f"DISCOVERY INCOMPLETE: {incomplete} in-scope host(s) with no route recorded as live or dead. "
+            "Not measured as dead, parking or empty: a client-routed SPA, an edge path "
+            "blocklist or an API that authenticates before routing also yields zero routes. "
+            "Enumerate a host's routes before judging its coverage. List them: "
+            f"`{DISCOVERY_INCOMPLETE_LIST_COMMAND}`"
+        )
+
+    refused = [row for row in rows if row.get("execution_scope_refused")]
+    refused_total = int(summary.get("execution_scope_refused", 0) or 0)
+    if refused_total:
+        lines.append("")
+        lines.append(
+            f"EXECUTION SCOPE: {refused_total} host(s) carry coverage the scope oracle "
+            f"does not admit (flagged exec-refused). "
+            f"{_execution_refused_remedy(bool(ledger.get('scope_lists_no_hosts')))}"
+        )
+        for row in refused:
+            lines.append(f"  ! {row['host']} ({row['coverage_state']})")
+        if len(refused) < refused_total:
+            lines.append(
+                f"  ({refused_total - len(refused)} more outside this --state; drop --state to list them)"
+            )
 
     unprobed = ledger.get("unprobed_hosts") or []
     if unprobed:
@@ -2554,5 +2724,9 @@ __all__ = [
     "COVERAGE_STATE_COVERED",
     "COVERAGE_STATE_UNCOVERED",
     "COVERAGE_STATE_NEEDS_BROWSER_REPROBE",
+    "COVERAGE_STATE_DISCOVERY_INCOMPLETE",
     "COVERAGE_STATE_EXCLUDED",
+    "COVERAGE_STATES",
+    "execution_refused_units",
+    "render_execution_refused_advisory",
 ]

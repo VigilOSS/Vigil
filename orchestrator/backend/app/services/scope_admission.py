@@ -23,8 +23,6 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-_LITERAL_KINDS = frozenset({"bare_host", "url"})
-
 
 @functools.cache
 def _scope_lib() -> ModuleType:
@@ -68,26 +66,18 @@ def matching_carve_out(host: str, deny: list[str]) -> str | None:
 
 def coverage_allows(host: str, allow: list[str]) -> bool:
     """Whether a coverage-reading allow root covers ``host`` (literal roots expand)."""
-    if not host:
-        return False
-    scope = _scope_lib()
-    normalized = _canonical().normalize_host_for_match(host) or host
-    for entry in _entries(allow):
-        if scope.entry_matches_host(entry, host):
-            return True
-        if entry["entry_kind"] in _LITERAL_KINDS and normalized.endswith("." + entry["host"]):
-            return True
-    return False
+    entries = list(_entries(allow))
+    return bool(entries) and _scope_lib().coverage_host_admitted(host, entries, [])
 
 
 def coverage_admitted_host(host: str, allow: list[str], deny: list[str]) -> bool:
-    """Coverage admission: an allow root covers ``host`` (or there is no allowlist)
-    and no carve-out does. The denylist always wins."""
-    if not host:
-        return False
-    if allow and not coverage_allows(host, allow):
-        return False
-    return matching_carve_out(host, deny) is None
+    """Coverage admission: exactly the CLI's ``coverage_host_admitted`` (an allow root
+    covers ``host``, a literal one its subdomains too, or there is no allowlist, and no
+    carve-out does; the denylist always wins)."""
+    entries = list(_entries(allow))
+    if allow and not entries:
+        return False  # an allowlist of entries no shape accepts admits nothing
+    return _scope_lib().coverage_host_admitted(host, entries, list(_entries(deny)))
 
 
 def unsupported_scope_entries(allow: list[str], deny: list[str]) -> list[dict[str, Any]]:

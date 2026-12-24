@@ -24,6 +24,42 @@ from ..variant_scopes import (
 )
 
 
+# Characters that break the URL path every per-agent_id route addresses a
+# dispatch by (`dispatches/{agent_id}`, `dispatch-handoffs/{agent_id}`): the
+# router decodes an escaped `/` before matching, so quoting cannot reach such a
+# row. Mirrored by the CLI's `assess.lib.client.addressable_agent_id_problem`;
+# pinned by tests/test_addressable_agent_id_mirror.py.
+_PATH_BREAKING_AGENT_ID_CHARACTERS = frozenset("/\\?#%")
+
+
+def addressable_agent_id_problem(agent_id: str) -> str:
+    """Why no per-agent_id route could address a dispatch registered as ``agent_id``, or ``""``."""
+    bad = sorted({
+        repr(char) for char in agent_id
+        if char in _PATH_BREAKING_AGENT_ID_CHARACTERS or char.isspace() or not char.isprintable()
+    })
+    if not bad and agent_id not in {".", ".."}:
+        return ""
+    what = f"contains {', '.join(bad)}" if bad else "is a path segment"
+    return (
+        f"agent_id {agent_id!r} {what}; every per-id route addresses the dispatch by its "
+        "agent_id in the URL path, so a dispatch registered under it could never be handed "
+        "off or continued. Use an agent_id without /, \\, ?, #, %, whitespace or control "
+        "characters (e.g. acme-recon-1)."
+    )
+
+
+def agent_close_command(agent_id: str, dispatch_id: int, tail: str = "") -> str:
+    """The `agent close` command that reaches this dispatch, ``tail`` appended.
+
+    An agent_id no URL path segment can carry is named by its numeric dispatch
+    id. Mirrors the CLI's `commands/dispatch/_shared.py:agent_close_command`;
+    pinned by tests/test_addressable_agent_id_mirror.py.
+    """
+    target = f"--dispatch-id {dispatch_id}" if addressable_agent_id_problem(agent_id) else agent_id
+    return f"vigil assess agent close {target}{tail}"
+
+
 
 def _json_list(value: Any) -> str:
     """Store one optional list column exactly as its creating writer stores it."""
@@ -695,6 +731,25 @@ def _dispatch_not_found_detail(connection, engagement_id: int, agent_id: str) ->
         f"and dispatch id {agent_id} is agent_id {numbered['agent_id']!r}; read it with "
         f"`vigil assess fetch dispatches/{numbered['agent_id']}`"
     )
+
+
+def dispatch_agent_id(engagement_id: int, dispatch_id: int) -> str:
+    """The agent_id of dispatch ``dispatch_id`` in this engagement, or a 404."""
+    engagement = _engagement_or_404(engagement_id)
+    with _common.get_connection() as connection:
+        row = connection.execute(
+            "SELECT agent_id FROM assessment_dispatches WHERE engagement_id = ? AND id = ?",
+            (engagement.id, dispatch_id),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=(
+                f"dispatch not found: no dispatch has dispatch id {dispatch_id} in this "
+                "engagement; list them with `vigil assess agent list`"
+            ),
+        )
+    return str(row["agent_id"])
 
 
 def get_dispatch(engagement_id: int, agent_id: str) -> dict[str, Any]:

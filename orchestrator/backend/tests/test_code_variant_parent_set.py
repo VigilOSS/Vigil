@@ -7,6 +7,9 @@ can freeze it instead of an operator copying it out of a readiness blocker.
 """
 from __future__ import annotations
 
+import json
+import shlex
+
 from app.services import code_analysis
 from app.services.variant_scopes import variant_parent_finding_set_digest
 from test_code_analysis_api import write_engagement
@@ -49,3 +52,34 @@ def test_variant_parent_read_refuses_an_unknown_repository(client, isolate_setti
     response = client.get(f"{base}/variant-parents?repo_id=9999")
     assert response.status_code == 404, response.text
     assert "9999" in response.json()["detail"]
+
+
+def test_variant_dispatch_instruction_is_a_runnable_command_naming_the_phase(
+    client, isolate_settings
+) -> None:
+    """The printed registration carries its authority grant.
+
+    The grant is the Phase 3 track phase `agent start` accepts beside
+    `--finding-slugs` (it refuses any other), spelled as the packet stores it,
+    so the command copied from a readiness blocker runs as printed.
+    """
+    engagement_key = "2026-12-24-acme-variant-parent-command"
+    write_engagement(isolate_settings["engagements_dir"], engagement_key)
+    repo, _files, base = _complete_ready_repo(client, isolate_settings, engagement_key)
+    repo_id = int(repo["id"])
+    _record_code_finding(client, engagement_key, repo_id, "VP-001", "medium")
+
+    instruction = client.get(f"{base}/variant-parents?repo_id={repo_id}").json()[
+        "dispatch_instruction"
+    ]
+    argv = shlex.split(instruction[instruction.index("vigil assess agent start"):])
+    assert argv[:4] == ["vigil", "assess", "agent", "start"]
+    # The traffic classification `agent start` requires, so it runs as printed.
+    assert argv[-1] == "--no-target-traffic"
+    options = dict(zip(argv[4:-1:2], argv[5:-1:2]))
+    assert options["--role"] == "code-variant-hunter"
+    assert options["--code-repo-id"] == str(repo_id)
+    assert options["--finding-slugs"] == "VP-001"
+    assert json.loads(options["--prompt-context-json"]) == {
+        "authorized_phase": "verify-variant"
+    }

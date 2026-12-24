@@ -105,3 +105,40 @@ def test_mutation_retryable_status_is_not_automatically_replayed(monkeypatch):
     with pytest.raises(AssessError, match="HTTP 503"):
         client._request_raw("POST", "/acme", body=b"{}", max_retries=3)
     assert len(made) == 1
+
+
+def test_a_path_http_client_refuses_is_a_client_error_that_sent_nothing():
+    """A path with a space never leaves the client (http.client raises InvalidURL
+    before writing), so the failure must not read as an uncertain write."""
+    from assess.lib.client import AssessError, AssessmentClient
+    writes = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_PATCH(self):
+            writes.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    try:
+        with AssessmentClient(f"http://127.0.0.1:{server.server_port}", "acme") as client:
+            with pytest.raises(AssessError) as result:
+                client.patch("coverage-items/101 102", {"status": "covered"})
+        assert not isinstance(result.value, AssessTransportError)
+        message = str(result.value)
+        assert "nothing was sent" in message
+        assert "uncertain" not in message
+        assert writes == []
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

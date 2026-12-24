@@ -5,7 +5,12 @@
 // its host.
 
 import { useEffect, useRef, useState } from "react";
-import { fetchCoverageItem, type CoverageItemDetail, type CoverageLedgerItem } from "../../lib/coverageApi";
+import {
+  fetchCoverageItem,
+  type CoverageBlockedTechnique,
+  type CoverageItemDetail,
+  type CoverageLedgerItem,
+} from "../../lib/coverageApi";
 import { engagementHref } from "../../lib/workspaceRoutes";
 import { KV, KVTime } from "../drawer/DrawerKit";
 import { TimeStamp } from "../formatting";
@@ -13,7 +18,7 @@ import { JsonView } from "../JsonView";
 import { RecordBody, RecordCopyLinkButton, RecordHeader, RecordTabs } from "../record/RecordView";
 import { CardSkeleton } from "../Skeletons";
 import { StatusPill, humanizeStatus, statusTone } from "../ui";
-import { coverageStatusMeaning, retryStateLabel } from "./coverageStatus";
+import { coverageStatusMeaning, isOpenWall, retryStateLabel } from "./coverageStatus";
 import { coverageTargetLabel } from "./coverageGridModel";
 
 /** The coverage record's sections (`dtab` in the URL). */
@@ -41,6 +46,14 @@ type Props = {
 
 function plural(count: number, one: string, many = `${one}s`): string {
   return `${count.toLocaleString()} ${count === 1 ? one : many}`;
+}
+
+/** "3" when every row is an open wall; "2 open walls · 1 settled" otherwise. */
+function blockedTechniqueCount(techniques: CoverageBlockedTechnique[]): string {
+  const open = techniques.filter((technique) => isOpenWall(technique.retry_state)).length;
+  const settled = techniques.length - open;
+  if (settled === 0) return open.toLocaleString();
+  return `${plural(open, "open wall")} · ${settled.toLocaleString()} settled`;
 }
 
 function WhySection({ item }: { item: CoverageLedgerItem }) {
@@ -312,7 +325,7 @@ export function CoverageItemRecord({ engagementKey, itemId, row, tab, onTabChang
             {tab === "techniques" && (
               <section className="section">
                 <p className="section-title">
-                  Blocked techniques on this host · {detail.blocked_techniques.length.toLocaleString()}
+                  Blocked techniques on this host · {blockedTechniqueCount(detail.blocked_techniques)}
                 </p>
                 {detail.blocked_techniques.length === 0 ? (
                   <p className="meta-text">No blocked technique names this item's host or endpoint.</p>

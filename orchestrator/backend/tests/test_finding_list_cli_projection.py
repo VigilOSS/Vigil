@@ -24,7 +24,10 @@ from tests.test_finding_list_view_projection import _seed_ledger
 
 def _strip_list_view(endpoint: str) -> str:
     parts = urlsplit(endpoint)
-    query = [(key, value) for key, value in parse_qsl(parts.query) if (key, value) != ("view", "list")]
+    query = [
+        (key, value) for key, value in parse_qsl(parts.query)
+        if (key, value) not in {("view", "list"), ("relations", "true")}
+    ]
     return parts.path + (f"?{urlencode(query)}" if query else "")
 
 
@@ -161,16 +164,61 @@ def test_finding_list_json_rows_are_identical_and_name_what_they_leave_out(
 
     _seed_ledger(client, isolate_settings, bulky_details=20_000)
 
+    _seed_links(client)
+
     full, full_out, projected, projected_out = _both(list_findings, client, monkeypatch, capsys, argv)
 
-    assert json.loads(projected_out.out) == json.loads(full_out.out)
+    projected_rows = json.loads(projected_out.out)
+    # Full rows carry provenance but no links; everything else is identical.
+    assert [
+        {key: value for key, value in row.items() if key != "links"} for row in projected_rows
+    ] == json.loads(full_out.out)
     assert projected_out.err == full_out.err
     assert projected.bytes_by_route["findings"] * 10 < full.bytes_by_route["findings"]
-    # The rows are list fields only; stderr names what they leave out and the
-    # point read that returns it.
-    for field in ("summary", "details", "notes", "provenance", "proof_receipts", "next_test"):
-        assert field in projected_out.err
+    assert projected.calls[0].startswith("findings?view=list&relations=true&")
+    for row in projected_rows:
+        assert row["links"] == client.get(f"{_base()}/findings/{row['slug']}").json()["links"]
+        assert "provenance" in row
+    # The rows are list fields plus provenance and links; stderr names what they
+    # carry, what they leave out, and the point read that returns the rest.
+    omitted = projected_out.err.split("every other finding field is omitted", 1)[1]
+    for field in ("summary", "details", "notes", "inbound_links", "proof_receipts", "next_test"):
+        assert field in omitted
+    assert "provenance, links and _point_read" in projected_out.err
     assert "`vigil assess finding get <slug>`" in projected_out.err
+
+
+def _seed_links(client) -> None:
+    linked = client.post(
+        f"{_base()}/findings/VA-001/links",
+        json={"link_kind": "related", "target_kind": "finding", "target_ref": "VA-002"},
+    )
+    assert linked.status_code in (200, 201), linked.text
+
+
+def test_finding_list_root_cause_json_rows_carry_links(
+    client, isolate_settings, monkeypatch, capsys
+) -> None:
+    from assess.commands import list_findings
+
+    _seed_ledger(client, isolate_settings)
+    rooted = client.put(
+        f"{_base()}/findings/VA-003/root-cause",
+        json={"root_cause_slug": "VA-001", "root_cause_effect": "eliminates_attack_path"},
+    )
+    assert rooted.status_code == 200, rooted.text
+
+    out = _run(
+        list_findings, _Bridge(client, full_rows=False), monkeypatch, capsys,
+        ["list", "--root-cause", "VA-001", "--json"],
+    )
+
+    rows = {row["slug"]: row for row in json.loads(out.out)}
+    assert set(rows) == {"VA-001", "VA-003"}
+    for slug, row in rows.items():
+        assert row["links"] == client.get(f"{_base()}/findings/{slug}").json()["links"]
+        assert "provenance" in row
+    assert any(link["link_kind"] == "root_cause" for link in rows["VA-003"]["links"])
 
 
 def test_finding_list_json_fields_are_served_by_the_list_view() -> None:
@@ -179,6 +227,7 @@ def test_finding_list_json_fields_are_served_by_the_list_view() -> None:
     # root_cause_role exists only on the --root-cause group rows.
     served = set(list_findings._JSON_LIST_FIELDS) - {"root_cause_role"}
     assert served <= set(findings_module.FINDING_LIST_VIEW_FIELDS)
+    assert list_findings._JSON_RELATION_FIELDS == findings_module.FINDING_LIST_RELATION_FIELDS
 
 
 def test_chain_list_is_identical_on_the_projected_ledger(

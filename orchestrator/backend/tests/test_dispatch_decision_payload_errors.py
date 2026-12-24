@@ -84,3 +84,37 @@ def test_a_repro_rehearsal_reaching_the_recorder_unvalidated_names_the_field(see
     assert refused.value.status_code == 422
     assert "proof_mode" in refused.value.detail
     assert "live, source, fuzz" in refused.value.detail
+
+
+@pytest.mark.parametrize("choice", [None, "", "approved"])
+def test_a_human_reach_decision_without_a_known_choice_is_refused(client, seeded, choice):
+    """The prompt-level gate reads payload.choice; a row without one of the five
+    values would read as clear, so it is refused naming the vocabulary."""
+    payload = {"endpoint": "/api/support/ticket", "action": "creates an Acme ticket"}
+    if choice is not None:
+        payload["choice"] = choice
+
+    response = _decide(client, "human_reach_decision", payload)
+
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert "payload.choice" in detail, detail
+    assert "pending, denied, approved_continue, approved_limited, not_real_recipient" in detail
+
+
+def test_a_human_reach_resolution_supersedes_the_pending_row(client, seeded):
+    pending = _decide(
+        client, "human_reach_decision",
+        {"choice": "pending", "endpoint": "/api/support/ticket"},
+    )
+    assert pending.status_code in (200, 201), pending.text
+    resolved = client.post(
+        f"{BASE}/dispatch-decisions",
+        json={
+            "kind": "human_reach_decision",
+            "payload": {"choice": "not_real_recipient", "endpoint": "/api/support/ticket"},
+            "supersedes": pending.json()["id"],
+        },
+    )
+    assert resolved.status_code in (200, 201), resolved.text
+    assert resolved.json()["supersedes_id"] == pending.json()["id"]

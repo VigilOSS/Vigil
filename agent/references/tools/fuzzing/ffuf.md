@@ -46,7 +46,7 @@ vigil assess kali exec --technique DISCOVERY \
 for prefix in /api/v1 /api/v2 /api/v3 /api/internal /api/admin /api/lotus /api/private \
   /sc/v1 /sc/v2 /admin/api /admin/api/v2 /rosetta/api /theming/api /wfm/api /qa/api \
   /sell/api /explore/api /embeddable/api /collaboration; do
-  code=$(curl -sk -o /dev/null -w "%{http_code}" -H "Authorization: $VIGIL_AUTH_USER" "https://TARGET$prefix")
+  code=$(curl -sk -o /dev/null -w "%{http_code}" -H @<(printf "%s\n" "$VIGIL_HEADERS_USER") "https://TARGET$prefix")
   [ "$code" != "404" ] && echo "$code $prefix"
 done
 '

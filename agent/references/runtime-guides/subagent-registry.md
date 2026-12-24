@@ -42,9 +42,11 @@ is printed with the receipt and rendered into the prompt, but it is not stored o
 prompt-only context fields come from `dispatch-template.md`. Unknown keys and explicitly empty
 values are refused before the row is written; an omitted field stays unknown in the packet and
 grants no authority. `authorized_phase` is the exception: an omitted one is resolved from the
-engagement's track phase, and when scope.json cannot answer unambiguously a code-track or
-lease-bearing dispatch is refused, while any other packet is marked so the specialist asks for the
-phase before phase-gated work (`vigil assess contract agent start`).
+engagement's track phase (a code-variant-hunter with `--finding-slugs` carries Phase 3 receipt
+authority, so it gets `verify-variant`), and when scope.json cannot answer unambiguously a
+code-track or lease-bearing dispatch is refused, while any other packet is marked so the specialist
+asks for the phase before phase-gated work. A role that serves no track in scope.json (a blue
+incident-response role on a web or code engagement) is refused (`vigil assess contract agent start`).
 
 Launcher-effective and provider-observed model, reasoning and client values are audit fields
 that callers cannot write. They stay `unknown`/null until a trusted launcher or session integration

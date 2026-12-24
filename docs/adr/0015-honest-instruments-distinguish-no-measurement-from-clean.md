@@ -29,8 +29,12 @@ unsupported execution are not clean negatives.
 
 Rate controls supplied to the actual tool invocation are authoritative: use the
 tool's own request-rate and concurrency flags, including any supported clamp to the
-operator-authored program ceiling. Vigil does not infer an unapproved numeric
-default or substitute a process-level lease for those controls.
+operator-authored program ceiling. Vigil does not substitute a process-level lease for
+those controls. A crawl gets a safe default rather than the tool's own: `kali katana`
+and the katana pass of `web-discovery` resolve an unset `-rl` to 10 req/s instead of
+katana's built-in 150 and clamp a higher value to 20, always under the program ceiling
+(`kali_cli.resolve_crawl_rate_limit`). Only `kali katana` lifts the 20 req/s cap, when
+the operator passes `--allow-fast-crawl`; `web-discovery` always applies it.
 
 Before target-facing execution, Vigil may show the count and latest timing of
 other lanes' recorded target-facing **commands**. That bounded cross-lane recency

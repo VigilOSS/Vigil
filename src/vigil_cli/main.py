@@ -132,7 +132,7 @@ if TYPE_CHECKING or _loads_operator_commands(sys.argv):
         OOB_ROOT,
         OobOptions,
         callback_urls,
-        classify_source_address,
+        classify_callback_source,
         clean_oob_clients,
         client_payload_host,
         interactions_for_domain,
@@ -147,7 +147,7 @@ if TYPE_CHECKING or _loads_operator_commands(sys.argv):
         poll_client_payload_host,
         read_client_log,
         sanitize_name,
-        self_resolution_suffix,
+        source_class_suffix,
         start_oob,
         start_oob_client,
         stop_oob,
@@ -1376,7 +1376,15 @@ def _main(argv: list[str], *, project_mode: str | None = None) -> None:
             f"(default 2000; max {MAX_OOB_POLL_RECORDS})."
         ),
     )
-    oob_poll.add_argument("--json", action="store_true", help="Emit matched/unmatched correlation result as JSON.")
+    oob_poll.add_argument(
+        "--json",
+        action="store_true",
+        help=(
+            "Emit matched/unmatched correlation result as JSON. Each hit carries source_class: "
+            "public, private, loopback, link_local, unknown, or relay_hop (a DNS hit through the "
+            "relay, true source unknown)."
+        ),
+    )
     oob_client = oob_sub.add_parser(
         "client",
         help="Manage per-agent interactsh listeners that receive OOB callbacks.",
@@ -3532,7 +3540,9 @@ def _oob_poll(args: argparse.Namespace, install_root: Path, options: OobOptions)
                     "nonce": pair["interaction"].nonce,
                     "protocol": pair["interaction"].protocol,
                     "remote_address": pair["interaction"].remote_address,
-                    "source_class": classify_source_address(pair["interaction"].remote_address),
+                    "source_class": classify_callback_source(
+                        pair["interaction"].protocol, pair["interaction"].remote_address
+                    ),
                     "observed_at": pair["interaction"].observed_at,
                     "duplicate": bool(pair["result"].get("duplicate")),
                     "probe": pair["result"].get("probe"),
@@ -3544,7 +3554,7 @@ def _oob_poll(args: argparse.Namespace, install_root: Path, options: OobOptions)
                     "protocol": item.protocol,
                     "full_host": item.full_host,
                     "remote_address": item.remote_address,
-                    "source_class": classify_source_address(item.remote_address),
+                    "source_class": classify_callback_source(item.protocol, item.remote_address),
                     "observed_at": item.observed_at,
                 }
                 for item in unmatched_interactions
@@ -3564,7 +3574,9 @@ def _oob_poll(args: argparse.Namespace, install_root: Path, options: OobOptions)
             interaction = pair["interaction"]
             probe = pair["result"].get("probe") or {}
             dup = " (duplicate)" if pair["result"].get("duplicate") else ""
-            source = self_resolution_suffix(classify_source_address(interaction.remote_address))
+            source = source_class_suffix(
+                classify_callback_source(interaction.protocol, interaction.remote_address)
+            )
             print(
                 f"  {interaction.nonce}\t{interaction.protocol}\tfrom={interaction.remote_address or '-'}"
                 f"\ttechnique={probe.get('technique') or '-'}\ttarget={probe.get('target_url') or '-'}{dup}{source}"
@@ -3572,7 +3584,7 @@ def _oob_poll(args: argparse.Namespace, install_root: Path, options: OobOptions)
     if unmatched_interactions:
         print("unmatched interactions:")
         for item in unmatched_interactions:
-            source = self_resolution_suffix(classify_source_address(item.remote_address))
+            source = source_class_suffix(classify_callback_source(item.protocol, item.remote_address))
             print(f"  {item.full_host}\t{item.protocol}\tfrom={item.remote_address or '-'}{source}")
     if verification is not None:
         checked = verification.describe_freshness()

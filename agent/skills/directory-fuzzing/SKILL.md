@@ -94,4 +94,4 @@ the top hits with `vigil assess kali exec … -- curl -s -i <url>`.
 
 Discovered paths with status and size; sensitive files; admin and management interfaces; the
 wordlists, rate and filters used; whether discovery was authenticated; new endpoints ingested with
-`vigil assess ingest endpoints`.
+`vigil assess ingest endpoints fuzzer --method <verb the fuzzer sent>`.

@@ -96,7 +96,8 @@ def test_a_grant_from_another_tracks_roster_is_advised_not_refused(
         ("vulnerability-analyst", "web", "consume-test"),
         ("vulnerability-analyst", "web", "verify"),
         ("code-vuln-hunter", "code", "hunt"),
-        ("code-variant-hunter", "code", "verify-variant"),
+        # Without --finding-slugs a variant hunter is Phase 2 discovery.
+        ("code-variant-hunter", "code", "hunt"),
         # A proof route grants a web phase to whichever role runs the web proof.
         ("exploit-developer", "web", "exploit"),
     ],

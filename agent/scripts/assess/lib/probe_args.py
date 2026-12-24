@@ -18,7 +18,12 @@ from assess.lib import vuln_taxonomy
 from assess.lib.client import AssessError, AssessmentClient
 from assess.lib.config import load_config
 from assess.lib.evidence_ref import warn_evidence_ref
-from assess.lib.kali_audit import _resolve_agent_name, add_agent_id_argument
+from assess.lib.kali_audit import (
+    _resolve_agent_name,
+    add_agent_id_argument,
+    bare_dollar_segment,
+    path_placeholder,
+)
 from assess.lib.schema_validation import suggest_close_match
 
 
@@ -74,7 +79,17 @@ def add_common_probe_args(parser) -> None:
     )
     parser.add_argument("--tool", dest="tool_name", default="manual", help="Tool that produced the probe (default: manual).")
     parser.add_argument("--target-host", dest="target_host", default="", help="Target host the probe hit.")
-    parser.add_argument("--target-path", dest="target_path", default="", help="Target path the probe hit.")
+    parser.add_argument(
+        "--target-path",
+        dest="target_path",
+        default="",
+        help=(
+            "Concrete target path the probe hit. A path holding placeholder-shaped "
+            "text (${...}, $(...), a backtick, {{...}}, %%s, $name) records as "
+            "written with a warning: a payload sent literally (/{{7*7}}, /$(id)) "
+            "is a real path, an unfilled placeholder is not."
+        ),
+    )
     parser.add_argument("--target-port", dest="target_port", type=int, default=None, help="Target port (int).")
     parser.add_argument(
         "--auth-context",
@@ -301,6 +316,29 @@ def _enforce_target_anchor(args, verb: str) -> None:
     ))
 
 
+def _warn_target_path_placeholder(args, verb: str) -> None:
+    """WARN (never block) when ``--target-path`` holds placeholder-shaped text.
+
+    ``/api/${uid}`` or ``/api/{{id}}`` may be text a script or template was
+    meant to fill, which names a route the request never hit. The same text is
+    also a real payload path: ``/search/${7*7}`` and ``/ssti/{{7*7}}`` probe
+    template injection, ``/ping/$(id)`` command injection, ``/fmt/%s%n`` format
+    strings, and OData's ``$metadata`` is a literal segment. The text cannot
+    tell them apart, so the path records as written and stderr says so.
+    """
+    path = (getattr(args, "target_path", "") or "").strip()
+    token = path_placeholder(path) or bare_dollar_segment(path)
+    if token:
+        print(
+            f"{verb}: --target-path {path!r} contains {token!r}; recorded as "
+            "written. If a shell, script or template was meant to fill it, record "
+            "the concrete path the request was sent to instead; a payload sent "
+            "literally (such as /{{7*7}} or /$(id)) or a literal segment such as "
+            "OData's $metadata is fine.",
+            file=sys.stderr,
+        )
+
+
 def _warn_evidence_ref_shape(args, verb: str) -> None:
     """WARN (never block) when ``--evidence-ref`` is not one engagement-owned path.
 
@@ -350,6 +388,7 @@ def enforce_required_inputs(args, verb: str) -> None:
     _enforce_input_slot(args, verb)
     _enforce_auth_context(args, verb)
     _enforce_target_anchor(args, verb)
+    _warn_target_path_placeholder(args, verb)
     _warn_evidence_ref_shape(args, verb)
 
 

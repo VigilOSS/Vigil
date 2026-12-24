@@ -2,10 +2,15 @@
 
 When a `kali_exec` finalize PATCH fails (network blip, backend restart, host
 crash mid-run), the pre-exec audit row stays at ``status=running`` forever.
-This command sweeps rows older than ``--max-age-seconds`` and either leaves
-them alone (the in-container PID is still alive), finalizes them to
-``status=lost`` (the PID is gone or the wrapper pid file is missing), or skips
-them when Docker probing itself fails and liveness is unknown.
+A run that retried its finalize to exhaustion saved its true outcome in
+``scans/kali/<run_uuid>.finalize.json``; this command replays that outcome as
+the row's terminal status at any row age (a replay the backend refuses ends the
+row ``lost`` with the refusal named). Otherwise it sweeps rows older than
+``--max-age-seconds`` and either leaves them alone (the in-container PID is
+still alive), finalizes them to ``status=lost`` (the PID is gone or the wrapper
+pid file is missing), or skips them when Docker probing itself fails and
+liveness is unknown. Younger running rows are counted (``skipped_young``) and
+probed, and one whose process is gone is reported, never silently passed over.
 
 The same sweep is the durable owner for a rarer crash window: a host-exec
 terminal row whose transaction committed with output cleanup or integrity
@@ -13,7 +18,9 @@ still ``pending`` before the request worker died.  Replaying the terminal
 PATCH asks the backend to adopt and verify that pending work idempotently.
 
 The wrapper shell in ``kali.py:_build_docker_exec`` writes the in-container
-PID to ``/tmp/vigil-pid-<run_uuid>.pid``. The canonical source of ``run_uuid``
+PID to ``/tmp/vigil-pid-<run_uuid>.pid``; a ``kali job``'s wrapper writes its
+tool's PID to ``/tmp/vigil-jobs/<uuid>.pid``, and its paired command-run row
+carries that uuid. The canonical source of ``run_uuid``
 is the DB column on ``assessment_command_runs`` (CLI-generated, written into
 the row via the pre-exec POST). The legacy regex parse against ``stdout_path``
 (``scans/kali/<run_uuid>.out``) is kept as a fallback for rows written before
@@ -38,7 +45,12 @@ from assess.lib.client import (
     require_command_run_finalize_response,
 )
 from assess.lib.config import load_config
-from assess.lib.kali_audit import _stream_output_truth
+from assess.lib.kali_audit import (
+    _stream_output_truth,
+    discard_undelivered_finalize,
+    finalize_failure_is_transient,
+    read_undelivered_finalize,
+)
 from assess.lib.kali_jobs import _job_pid_file as _job_pid_file_in_container
 from assess.lib.kali_jobs import _read_exit_marker as _read_job_exit_marker
 from assess.lib.kali_jobs import finalize_parent_command_run
@@ -52,6 +64,12 @@ from assess.lib.kali_runtime_exec import (
 from assess.lib.host_processes import reap_registered_processes
 
 _DEFAULT_MAX_AGE_SECONDS = 3600
+# The young-row note names a --max-age-seconds only at or above this age: a run
+# whose process exited more recently may still be delivering its own finalize
+# (five attempts over ~15 s, plus request timeouts).
+_YOUNG_RECONCILE_FLOOR_SECONDS = 60
+# Cap on the refusal text a refused replay writes into the lost row's preview.
+_REFUSAL_NOTE_MAX_CHARS = 1000
 _ATTENTION_ID_LIMIT = 20
 _OUTPUT_ATTENTION_ACTION = (
     "vigil assess command-run list --output-attention --json --limit 1000"
@@ -127,7 +145,14 @@ def register(subparsers) -> None:
         default=_DEFAULT_MAX_AGE_SECONDS,
         help=(
             "Rows whose started_at is older than (now - max_age_seconds) are "
-            f"candidates. Default: {_DEFAULT_MAX_AGE_SECONDS} (1 hour)."
+            f"candidates. Default: {_DEFAULT_MAX_AGE_SECONDS} (1 hour). Younger "
+            "running rows are counted as skipped_young and reported "
+            "finalizable/unverifiable when no live process backs them; stderr "
+            "names a lower value that reaches only rows probed dead or live, "
+            "when one exists. A row with no readable pid file is finalized "
+            "lost, so a value below the age of a run that is still starting "
+            "finalizes it lost. A run's saved undelivered finalize "
+            "(scans/kali/<run_uuid>.finalize.json) is replayed at any age."
         ),
     )
     # Resolve at parse time (not bound to a frozen module constant) so
@@ -310,12 +335,31 @@ def _resolve_run_uuid(row: dict) -> str | None:
     return _run_uuid_from_stdout_path(row.get("stdout_path"))
 
 
-def _read_container_pid_result(container_name: str, run_uuid: str) -> _PidReadResult:
+def _is_job_parent_row(row: dict) -> bool:
+    """True for the command-run row ``start_job`` opens for a kali job.
+
+    That row carries the job's uuid and its ``scans/kali/jobs/<uuid>.out``
+    spill, and its process is recorded in the job wrapper's pid file, not the
+    exec wrapper's."""
+    stdout_path = str(row.get("stdout_path") or "")
+    return bool(stdout_path) and Path(stdout_path).parent.parts[-3:] == (
+        "scans", "kali", "jobs"
+    )
+
+
+def _row_pid_file(row: dict, run_uuid: str) -> str:
+    """The in-container pid file that records a running row's process."""
+    if _is_job_parent_row(row):
+        return _job_pid_file_in_container(run_uuid)
+    return _container_pid_file(run_uuid)
+
+
+def _read_container_pid_result(container_name: str, row: dict, run_uuid: str) -> _PidReadResult:
     """Read the wrapper-recorded PID, preserving the diagnostic ``reason`` the
     dry-run output keys on. Delegates to the shared
     ``kali_runtime_exec._cat_container_pid_file`` core and re-wraps its
     ``(pid, reason)`` tuple into the local ``_PidReadResult``."""
-    pid, reason = _cat_container_pid_file(container_name, _container_pid_file(run_uuid))
+    pid, reason = _cat_container_pid_file(container_name, _row_pid_file(row, run_uuid))
     return _PidReadResult(pid, reason)
 
 
@@ -509,8 +553,22 @@ def _sweep_command_runs(
         # restore is a live-tenant safety signal, not a bookkeeping one.
         "mutating_terminated_abnormally": 0,
         "mutating_terminated_abnormally_warnings": [],
+        # A run whose finalize PATCH never landed left its true outcome in
+        # scans/kali/<run_uuid>.finalize.json; replayed at any row age.
+        "replayed_finalize": 0,
+        # Running rows younger than --max-age-seconds are not reconciled, but
+        # they are counted and probed so a stuck one is reported, not hidden.
+        "skipped_young": 0,
+        "young_finalizable": 0,
+        "young_unverifiable": 0,
+        # A saved finalize whose row is already terminal can never apply: it is
+        # deleted and named on stderr.
+        "stale_finalize_records": 0,
+        "max_age_seconds": max_age,
     }
     rows = _list_command_run_rows(client)
+    # (age, kind) of each young running row, for the closing note.
+    young: list[tuple[float, str]] = []
 
     for row in rows:
         row_id = row.get("id")
@@ -536,7 +594,23 @@ def _sweep_command_runs(
                 f"unparseable for id={row_id}; refusing client-time fallback",
             )
             continue
-        if age_seconds is None or age_seconds < max_age:
+        if existing_status in _RUNNING_STATUSES and run_uuid and _replay_undelivered(
+            client, summary, row, run_uuid=run_uuid, args=args,
+            engagement_root=engagement_root, now_iso=now_iso,
+        ):
+            continue
+        if existing_status not in _RUNNING_STATUSES and run_uuid:
+            _discard_stale_record(
+                summary, row, run_uuid=run_uuid, status=existing_status,
+                args=args, engagement_root=engagement_root,
+            )
+        if age_seconds is None:
+            continue
+        if age_seconds < max_age:
+            if existing_status in _RUNNING_STATUSES:
+                young.append(
+                    (age_seconds, _report_young_running(summary, row, run_uuid, args, age_seconds))
+                )
             continue
         summary["checked"] += 1
 
@@ -610,7 +684,7 @@ def _sweep_command_runs(
 
         pid_read = _PidReadResult(None, "pid-file-unknown")
         if run_uuid:
-            pid_read = _read_container_pid_result(args.container_name, run_uuid)
+            pid_read = _read_container_pid_result(args.container_name, row, run_uuid)
         container_pid = pid_read.pid
 
         alive: bool | None = False
@@ -631,6 +705,18 @@ def _sweep_command_runs(
                 f"skipped id={row_id} age={int(age_seconds)} "
                 f"reason={pid_read.reason if container_pid is None else 'liveness-probe-failed'} "
                 f"run_uuid={run_uuid or 'unknown'}"
+            )
+            continue
+        if _is_job_parent_row(row) and _read_job_exit_marker(row) is not None:
+            # The job published its exit code: the job lifecycle records it on
+            # this row, which `lost` would overwrite.
+            summary["skipped"] += 1
+            summary["skipped_unverifiable"] += 1
+            print(
+                f"skipped id={row_id} age={int(age_seconds)} reason=job-exit-marker "
+                f"run_uuid={run_uuid}: the kali job published its exit code; "
+                "`vigil assess kali job list` (or `sweep-orphans --scope jobs`) "
+                "records it on this row"
             )
             continue
 
@@ -680,7 +766,263 @@ def _sweep_command_runs(
         )
         if destructive:
             _note_mutating_abnormal(summary, row, run_id=int(row_id), status="lost")
+    if summary["skipped_young"]:
+        print(_young_rows_note(summary, young, max_age), file=sys.stderr)
     return summary
+
+
+def _young_reconcile_threshold(young: list[tuple[float, str]]) -> int | None:
+    """A --max-age-seconds that reaches dead young rows and no row without a pid.
+
+    The aged path finalizes a row with no readable pid file as lost, and a run
+    that has only just started has not written its pid file yet, so no
+    threshold is safe while any young row reads ``no-pid``. Otherwise every row
+    a threshold reaches was probed dead or live (a live one is left running),
+    or its probe failed (skipped). Rows that exited under
+    ``_YOUNG_RECONCILE_FLOOR_SECONDS`` ago are not reached: their own finalize
+    may still be in flight.
+    """
+    if any(kind == "no-pid" for _age, kind in young):
+        return None
+    ages = [
+        int(age) for age, kind in young
+        if kind == "finalizable" and age >= _YOUNG_RECONCILE_FLOOR_SECONDS
+    ]
+    return min(ages) if ages else None
+
+
+def _young_rows_note(summary: dict, young: list[tuple[float, str]], max_age: int) -> str:
+    gone = summary["young_finalizable"] + summary["young_unverifiable"]
+    note = (
+        f"note: {summary['skipped_young']} running row(s) started less than "
+        f"--max-age-seconds {max_age} ago were not reconciled"
+    )
+    if gone:
+        note += (
+            f"; {gone} of them have no confirmed live process (listed above as "
+            "finalizable/unverifiable)"
+        )
+    threshold = _young_reconcile_threshold(young)
+    if threshold is not None:
+        return note + (
+            f". `vigil assess kali sweep-orphans --max-age-seconds {threshold}` "
+            f"reconciles the finalizable row(s) aged {threshold}s or more: every "
+            "running row it reaches was probed dead or live, and a live one is "
+            "left running."
+        )
+    if any(kind == "no-pid" for _age, kind in young):
+        return note + (
+            ". Do not lower --max-age-seconds to reach them: a row listed "
+            "`unverifiable reason=pid-file-*` may be a run that has just started "
+            "and not yet written its pid file, and the sweep finalizes such a row "
+            "lost. Run the sweep again in a minute; a run that is starting will "
+            "then read live."
+        )
+    if summary["young_finalizable"]:
+        return note + (
+            f". A run that exited less than {_YOUNG_RECONCILE_FLOOR_SECONDS}s ago "
+            "may still be delivering its own finalize; run the sweep again after "
+            "that."
+        )
+    return note + "."
+
+
+def _replay_undelivered(
+    client: AssessmentClient,
+    summary: dict,
+    row: dict,
+    *,
+    run_uuid: str,
+    args,
+    engagement_root: Path,
+    now_iso: str,
+) -> bool:
+    """Replay the outcome a run saved when its own finalize PATCH never landed.
+
+    Returns True when the row was handled (replayed, would-replay, finalized
+    lost after a refused replay, or a failed replay counted as unverifiable),
+    False when no record applies.
+    """
+    record = read_undelivered_finalize(engagement_root, run_uuid)
+    if record is None:
+        return False
+    row_id = int(row["id"])
+    if record["run_id"] != row_id:
+        print(
+            f"warning: scans/kali/{run_uuid}.finalize.json names command run "
+            f"{record['run_id']}, not row id={row_id} with the same run_uuid; "
+            "not replayed. Inspect it before deleting it.",
+            file=sys.stderr,
+        )
+        return False
+    payload = record["payload"]
+    status = str(payload.get("status"))
+    outcome = f"new_status={status} return_code={payload.get('return_code')}"
+    summary["checked"] += 1
+    if args.dry_run:
+        summary["replayed_finalize"] += 1
+        print(f"would-replay id={row_id} {outcome} reason=undelivered-finalize")
+        return True
+    try:
+        response = client.patch(f"command-runs/{row_id}", payload, accept_409=True)
+        require_command_run_finalize_response(
+            response, run_id=row_id, run_uuid=run_uuid, requested_status=status
+        )
+    except (AssessError, json.JSONDecodeError) as exc:
+        if isinstance(exc, AssessError) and not finalize_failure_is_transient(exc):
+            _finalize_refused_replay(
+                client, summary, row, run_uuid=run_uuid, payload=payload,
+                refusal=exc, engagement_root=engagement_root, now_iso=now_iso,
+            )
+            return True
+        summary["skipped"] += 1
+        summary["skipped_unverifiable"] += 1
+        print(
+            f"warning: replaying the saved finalize for id={row_id} failed: {exc}; "
+            f"the outcome stays in scans/kali/{run_uuid}.finalize.json for the "
+            "next sweep.",
+            file=sys.stderr,
+        )
+        return True
+    discard_undelivered_finalize(engagement_root, run_uuid)
+    summary["replayed_finalize"] += 1
+    print(f"replayed id={row_id} {outcome} reason=undelivered-finalize")
+    if bool(row.get("destructive")) and status != "completed":
+        _note_mutating_abnormal(summary, row, run_id=row_id, status=status)
+    return True
+
+
+def _finalize_refused_replay(
+    client: AssessmentClient,
+    summary: dict,
+    row: dict,
+    *,
+    run_uuid: str,
+    payload: dict,
+    refusal: AssessError,
+    engagement_root: Path,
+    now_iso: str,
+) -> None:
+    """Finalize a row lost when the backend refuses its saved outcome.
+
+    A refusal meets the same payload on every replay, so the record is never
+    retried again. The record proves the run ended, so the row is finalized
+    ``lost`` now, at any age, with its output recovered from disk and the
+    refusal plus the saved outcome at the head of its stderr preview.
+    """
+    row_id = int(row["id"])
+    outcome = f"status={payload.get('status')} return_code={payload.get('return_code')}"
+    reason = str(refusal)[:_REFUSAL_NOTE_MAX_CHARS]
+    recovered = _recover_on_disk_output(row, engagement_root=engagement_root)
+    recovered["stderr_preview"] = (
+        f"[vigil sweep-orphans] the backend refused this run's saved finalize "
+        f"({reason}); the run recorded {outcome}. Finalized lost.\n"
+        + str(recovered.get("stderr_preview") or "")
+    )
+    try:
+        landed = _finalize_lost(
+            client, run_id=row_id, run_uuid=run_uuid, now_iso=now_iso,
+            recovered=recovered,
+        )
+    except AssessError as exc:
+        summary["skipped"] += 1
+        summary["skipped_unverifiable"] += 1
+        print(
+            f"warning: the backend refused the saved finalize for id={row_id} "
+            f"({reason}), and finalizing it lost failed too: {exc}; the outcome "
+            f"stays in scans/kali/{run_uuid}.finalize.json for the next sweep.",
+            file=sys.stderr,
+        )
+        return
+    discard_undelivered_finalize(engagement_root, run_uuid)
+    status = str(landed.get("status") or "lost")
+    summary["finalized"] += 1
+    print(
+        f"finalized id={row_id} previous_status=running new_status={status} "
+        f"reason=finalize-refused saved_status={payload.get('status')} "
+        f"saved_return_code={payload.get('return_code')}"
+    )
+    print(
+        f"warning: the backend refused the saved finalize for id={row_id} "
+        f"({reason}); the row is finalized {status}, with the refusal and the "
+        f"outcome the run recorded ({outcome}) in its stderr preview. "
+        f"scans/kali/{run_uuid}.finalize.json was removed.",
+        file=sys.stderr,
+    )
+    if bool(row.get("destructive")):
+        _note_mutating_abnormal(summary, row, run_id=row_id, status=status)
+
+
+def _discard_stale_record(
+    summary: dict,
+    row: dict,
+    *,
+    run_uuid: str,
+    status: str,
+    args,
+    engagement_root: Path,
+) -> None:
+    """Delete a saved finalize whose row is already terminal, and name it.
+
+    The backend never rewrites a terminal row, so the record can never apply:
+    either the run's own PATCH committed after its response was lost, or
+    another finalizer got there first. Its outcome is printed beside the row's
+    status so a difference stays visible.
+    """
+    record = read_undelivered_finalize(engagement_root, run_uuid)
+    if record is None or record["run_id"] != int(row["id"]):
+        return
+    payload = record["payload"]
+    summary["stale_finalize_records"] += 1
+    verb = "would remove" if args.dry_run else "removed"
+    print(
+        f"note: scans/kali/{run_uuid}.finalize.json saved status="
+        f"{payload.get('status')} return_code={payload.get('return_code')} for "
+        f"id={row['id']}, which is already terminal (status={status}); {verb} it.",
+        file=sys.stderr,
+    )
+    if not args.dry_run:
+        discard_undelivered_finalize(engagement_root, run_uuid)
+
+
+def _report_young_running(
+    summary: dict, row: dict, run_uuid: str | None, args, age_seconds: float
+) -> str:
+    """Count a running row too young to reconcile, and say if its process is gone.
+
+    Returns its kind for the closing note: ``alive``, ``finalizable`` (pid
+    dead), ``no-pid`` (no readable pid file, which the aged path finalizes
+    lost) or ``probe-failed`` (Docker probing failed, which it skips).
+    """
+    summary["skipped_young"] += 1
+    row_id = row.get("id")
+    pid_read = _PidReadResult(None, "pid-file-unknown")
+    if run_uuid:
+        pid_read = _read_container_pid_result(args.container_name, row, run_uuid)
+    if pid_read.pid is None:
+        # A just-started run may not have written its pid file yet.
+        summary["young_unverifiable"] += 1
+        print(
+            f"unverifiable id={row_id} age={int(age_seconds)} "
+            f"reason={pid_read.reason} run_uuid={run_uuid or 'unknown'}"
+        )
+        return "probe-failed" if pid_read.reason.startswith("pid-probe-failed") else "no-pid"
+    alive = _pid_alive_in_container(args.container_name, pid_read.pid)
+    if alive:
+        return "alive"
+    if alive is None:
+        summary["young_unverifiable"] += 1
+        print(
+            f"unverifiable id={row_id} age={int(age_seconds)} "
+            f"reason=liveness-probe-failed run_uuid={run_uuid or 'unknown'}"
+        )
+        return "probe-failed"
+    summary["young_finalizable"] += 1
+    print(
+        f"finalizable id={row_id} age={int(age_seconds)} reason=pid-dead "
+        f"pid={pid_read.pid} run_uuid={run_uuid or 'unknown'}"
+    )
+    return "finalizable"
 
 
 def _list_running_jobs(client: AssessmentClient) -> list[dict]:
@@ -912,13 +1254,15 @@ def run(args) -> None:
         with AssessmentClient(cfg.base_url, cfg.engagement_key) as client:
             now = _dt.datetime.now(_dt.timezone.utc)
             now_iso = _utcnow_iso()
+            # Jobs first: a finished job records its exit code on its paired
+            # command-run row, which the command-run sweep then reads terminal.
+            if scope in ("jobs", "all"):
+                job_summary = _sweep_jobs(client, args, now, now_iso, max_age)
             if scope in ("command-runs", "all"):
                 cr_summary = _sweep_command_runs(
                     client, args, now, now_iso, max_age,
                     Path(cfg.engagement_dir),
                 )
-            if scope in ("jobs", "all"):
-                job_summary = _sweep_jobs(client, args, now, now_iso, max_age)
     if scope in ("host-processes", "all"):
         host_summary = reap_registered_processes(
             cfg.engagement_dir,

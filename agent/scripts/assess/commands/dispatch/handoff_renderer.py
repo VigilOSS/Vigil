@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import sys
+from urllib.parse import urlencode
 
 from assess.commands.dispatch._shared import (
     ARTIFACT_PRESENT,
@@ -133,9 +134,13 @@ def _render_handoff(args, extra: list[str]) -> None:
         handoff_phase = str(handoff.get("phase") or "")
         packet_context = _dispatch_packet_context(client, agent_id)
         authorized_phase = str(packet_context.get("authorized_phase") or "")
-        # No queue lease means no `code-record analysis` receipt was reachable
-        # for any file the lane read, whatever its findings say.
+        # The packet names the files the lane was ASSIGNED; a lane may also lease
+        # for itself under its own agent_id, so what it actually held is read
+        # from the queue, never predicted from the packet.
         coverage_basis = lane_coverage_basis(packet_context)
+        held_leases, held_error = (
+            _queue_rows_held(client, agent_id) if role in LEASE_BEARING_ROLES else (None, "")
+        )
         skills_recorded = _handoff_recorded_skills(extras_payload)
 
         # Handoff-row provenance. Every specialist's closing sequence is "write
@@ -226,6 +231,8 @@ def _render_handoff(args, extra: list[str]) -> None:
         handoff_phase=handoff_phase,
         authorized_phase=authorized_phase,
         coverage_basis=coverage_basis,
+        held_leases=held_leases,
+        held_error=held_error,
         packet_available=bool(packet_context),
         standing_brief=packet_context.get("standing_brief"),
         handoff_status=handoff_status,
@@ -271,6 +278,8 @@ def _render_handoff_blob(
     handoff_phase: str = "",
     authorized_phase: str = "",
     coverage_basis: str = "",
+    held_leases: dict | None = None,
+    held_error: str = "",
     packet_available: bool = False,
     handoff_status: str = "",
     handoff_version: object = None,
@@ -314,7 +323,8 @@ def _render_handoff_blob(
         _handoff_phase_line(handoff_phase, authorized_phase, packet_available=packet_available),
     ]
     head.extend(_lane_basis_lines(role, coverage_basis, packet_available=packet_available,
-                                  finding_slugs=dispatch_finding_slugs))
+                                  finding_slugs=dispatch_finding_slugs, agent_id=agent_id,
+                                  held_leases=held_leases, held_error=held_error))
     if isinstance(standing_brief, dict):
         head.append(
             f"- **Captured standing brief:** {standing_brief.get('path', '(unknown)')}; "
@@ -536,17 +546,58 @@ def _handoff_phase_line(
     return line
 
 
+_QUEUE_PAGE_SIZE = 1000
+
+
+def _queue_rows_held(client, agent_id: str) -> tuple[dict | None, str]:
+    """The queue rows attributed to *agent_id*, counted, or why they could not be read.
+
+    The same rows `code-dispatch list --agent-id <agent-id>` lists: every lease
+    the lane fetched, whether through its packet's queue items or on its own,
+    with the `code-record analysis` receipts each row's current attempt carries
+    (the listing's RCPT column). Read to exhaustion, because a count cut at a
+    page would understate the lane's coverage.
+    """
+    rows: list[dict] = []
+    offset = 0
+    while True:
+        query = urlencode({"agent_name": agent_id, "limit": _QUEUE_PAGE_SIZE, "offset": offset})
+        try:
+            page = client.get(f"code/analysis-queue?{query}")
+        except AssessError as exc:
+            return None, str(exc).splitlines()[0]
+        if not isinstance(page, dict):
+            return None, "the queue listing is not an object"
+        items = [item for item in page.get("items") or [] if isinstance(item, dict)]
+        rows.extend(items)
+        if not page.get("has_more") or not items:
+            break
+        offset += len(items)
+    counts = [item.get("current_result_count") for item in rows]
+    receipts = [count for count in counts if type(count) is int and count > 0]
+    return {
+        "total": len(rows),
+        "done": sum(1 for item in rows if item.get("status") == "done"),
+        "receipted": len(receipts),
+        "receipts": sum(receipts),
+    }, ""
+
+
 def _lane_basis_lines(role: str, coverage_basis: str, *, packet_available: bool,
-                      finding_slugs: list[str] | None = None) -> list[str]:
+                      finding_slugs: list[str] | None = None, agent_id: str = "<agent-id>",
+                      held_leases: dict | None = None, held_error: str = "") -> list[str]:
     """What this lane's file coverage was anchored to, for lease-bearing roles.
 
-    A hunter dispatched with no queue items and no lane file holds no lease, so
-    ``code-record analysis`` was unreachable for every file it read: the handoff
-    reads normally while the lane added no coverage at all, and a file nobody
-    else covered is read again by the next wave. The handoff has to carry that
-    fact, because it is the only thing the next dispatch reads. It cannot say
-    what status a file has — another lane may have covered it — so it points at
-    ``code-coverage`` for that.
+    ``code-record analysis`` needs a fetched queue lease, so a hunter that held
+    none added no coverage for any file it read: the handoff reads normally, and
+    a file nobody else covered is read again by the next wave. The handoff has
+    to carry that fact, because it is the only thing the next dispatch reads.
+    The packet says which files the lane was assigned; the queue rows held
+    under its agent_id say what it actually leased, including leases it fetched
+    for itself, and only those decide "non-covering". The line cannot say what
+    status a file has — another lane may have covered it — so it points at
+    ``code-coverage`` for that, and an unreadable queue is named, never read as
+    zero rows.
 
     A code-variant-hunter's basis is its frozen parent finding set (the
     dispatch row's ``finding_slugs``): with one, its receipts bind to that set;
@@ -566,18 +617,42 @@ def _lane_basis_lines(role: str, coverage_basis: str, *, packet_available: bool,
         ]
     if role not in LEASE_BEARING_ROLES:
         return []
+    listing = f"`vigil assess code-dispatch list --agent-id {agent_id}` lists them"
+    if not packet_available:
+        assigned = "(no captured packet)"
+    elif coverage_basis:
+        assigned = f"assigned {coverage_basis}"
+    else:
+        assigned = "no queue_item_ids or lane_file in the packet"
+    if held_error:
+        return [
+            f"- **Lane basis:** {assigned}; the queue rows held under this agent_id could "
+            f"not be read ({held_error}) — {listing}; confirm with `code-coverage` before "
+            "re-dispatching its files"
+        ]
+    held = held_leases or {}
+    if held.get("total"):
+        return [
+            f"- **Lane basis:** {assigned}; {held['total']} queue row(s) held under this "
+            f"agent_id ({held.get('done', 0)} done, {held.get('receipted', 0)} carrying "
+            f"{held.get('receipts', 0)} `code-record analysis` receipt(s)) — {listing}"
+        ]
+    if packet_available and coverage_basis:
+        return [
+            f"- **Lane basis:** {assigned}; no queue row is held under this agent_id now "
+            f"(never fetched, or reclaimed by another lane) — {listing}; confirm with "
+            "`code-coverage` which of its files carry receipts"
+        ]
     if not packet_available:
         return [
-            "- **Lane basis:** (no captured packet — confirm with `code-coverage` "
-            "whether this lane's files carry receipts)"
+            f"- **Lane basis:** {assigned}; no queue row is held under this agent_id — "
+            "confirm with `code-coverage` whether this lane's files carry receipts"
         ]
-    if coverage_basis:
-        return [f"- **Lane basis:** {coverage_basis}"]
     return [
-        "- **Lane basis:** no queue lease (no queue_item_ids, no lane_file) — this "
-        "dispatch was non-covering: it recorded no `code-record analysis` receipt "
-        "and added no coverage, so each file it read keeps whatever status "
-        "`code-coverage` shows for it"
+        "- **Lane basis:** no queue lease (no queue_item_ids or lane_file in the packet, "
+        "and no queue row held under this agent_id) — this dispatch was non-covering: it "
+        "recorded no `code-record analysis` receipt and added no coverage, so each file "
+        "it read keeps whatever status `code-coverage` shows for it"
     ]
 
 
@@ -692,6 +767,31 @@ def _open_questions_section(rows: list) -> list[str]:
     return lines
 
 
+#: The keys of one handoff ``runtime_issues`` entry (`vigil assess contract agent
+#: handoff`). ``agent handoff`` refuses an entry without a ``kind`` or with any
+#: other key; a row written before that check still renders every key it holds.
+RUNTIME_ISSUE_FIELDS = ("kind", "tool_or_target", "detail", "severity")
+
+
+def _runtime_issue_line(row: dict) -> str:
+    kind = str(row.get("kind") or "").strip() or "(kind not recorded)"
+    target = str(row.get("tool_or_target") or "").strip()
+    detail = str(row.get("detail") or "")
+    severity = str(row.get("severity") or "")
+    line = kind + (f" ({target})" if target else "")
+    if detail:
+        line += f" — {detail}"
+    if severity:
+        line += f" [severity={severity}]"
+    others = [
+        f"{key}={value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}"
+        for key, value in row.items() if key not in RUNTIME_ISSUE_FIELDS
+    ]
+    if others:
+        line += " {" + "; ".join(others) + "}"
+    return line
+
+
 def _runtime_issues_section(rows: list, *, omitted_count: int = 0, complete: str = "") -> list[str]:
     if not rows and not omitted_count:
         return []
@@ -702,13 +802,7 @@ def _runtime_issues_section(rows: list, *, omitted_count: int = 0, complete: str
         return lines
     for row in rows:
         if isinstance(row, dict):
-            kind = str(row.get("kind") or "<kind>")
-            detail = str(row.get("detail") or "")
-            severity = str(row.get("severity") or "")
-            tail = f" — {detail}" if detail else ""
-            if severity:
-                tail += f" [severity={severity}]"
-            lines.append(f"  - {kind}{tail}")
+            lines.append(f"  - {_runtime_issue_line(row)}")
         else:
             lines.append(f"  - {row}")
     if omitted_count:

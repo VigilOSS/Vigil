@@ -11,6 +11,7 @@ from assess.lib.client import AssessmentClient
 from assess.lib.code_record_input import fail
 from assess.lib.config import input_path, load_config
 from assess.lib.schema_validation import collect_validation_errors, load_schema
+from assess.lib.write_envelope import print_write_envelope_notes
 
 SCHEMA_NAME = "attack-chain.schema.json"
 
@@ -96,6 +97,9 @@ def run(args) -> None:
             "the write may have committed, so inspect `vigil assess fetch attack-chains --json` "
             "and do not retry automatically",
         )
+    # An evidence_ref the backend could not index after the chain committed comes
+    # back as an advisory naming the chain and the next step.
+    print_write_envelope_notes("record-chain", response)
 
     # Emit event. Truncate the chain_key used in the event to the backend
     # task_name cap so a long title does not 422 the activity-feed emit (which

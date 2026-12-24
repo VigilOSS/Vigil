@@ -57,6 +57,7 @@ from .links import (
     _require_editing_dispatch,
     _upsert_finding_link,
     finding_link_state,
+    finding_links_by_finding,
 )
 from .proofs import (
     OPERATOR_AUTHORITY_KIND,
@@ -736,6 +737,20 @@ def _finding_state_snapshot(row: dict[str, Any] | Any) -> dict[str, str]:
         "severity": _normalize_severity(str(severity_value)),
     }
 
+# Columns every UPDATE of a finding row moves whether or not its content did.
+_WRITE_STAMP_COLUMNS = frozenset({"row_version", "updated_at", "last_seen_at"})
+
+
+def _stored_row_changed(before: Any, after: Any) -> bool:
+    """Whether an UPDATE moved any stored column besides its own write stamps."""
+    before_row = dict(before)
+    return any(
+        before_row.get(key) != after[key]
+        for key in after.keys()
+        if key not in _WRITE_STAMP_COLUMNS
+    )
+
+
 def _finding_state_changed(before: dict[str, str] | None, after: dict[str, str]) -> bool:
     if before is None:
         return True
@@ -800,38 +815,60 @@ _ENRICHMENT_AXES = _ENRICHMENT_REVIEW_AXES | {"evidence_ref.fill", "evidence_typ
 def _same_verifier_enrichment(
     connection, engagement_id, before, after, dispatch_agent_id,
     change: finding_change_policy.FindingChange,
-):
+) -> str | None:
     """Permit attributed reproduction additions without consuming another receipt.
 
     The canonical verifier of the current verdict may append reproduction steps and
     run IDs, retaining each original list as an exact prefix. Any other claim-review
     or invalidating axis, and an existing claim-review event, keeps its normal path.
+
+    Returns ``None`` when the write is no enrichment candidate (the verdict is not
+    claim-reviewed, or the write touches no enrichment axis), ``""`` when it
+    qualifies, and otherwise the condition it missed, which a claim-review
+    response names so the writer knows what would have kept the verdict.
     """
-    if not dispatch_agent_id or _row_verification_status(before) not in (
+    if _row_verification_status(before) not in (
         finding_change_policy.CLAIM_REVIEW_VERIFICATION_STATUSES
     ):
-        return False
+        return None
     if not set(change.changed_axes) & _ENRICHMENT_AXES:
-        return False
-    if any(
-        axis not in _ENRICHMENT_REVIEW_AXES
+        return None
+    if not dispatch_agent_id:
+        return (
+            "the write names no dispatch_agent_id (`--agent-id`), so it cannot be "
+            "attributed to the verifier of the current verdict"
+        )
+    outside = [
+        axis
         for axis, effect in change.axes
-        if effect is not finding_change_policy.Effect.KEEP
-    ):
-        return False
-    if _claim_review_status(connection, engagement_id, before)['claim_transition_id'] is not None:
-        return False
+        if effect is not finding_change_policy.Effect.KEEP and axis not in _ENRICHMENT_REVIEW_AXES
+    ]
+    if outside:
+        return (
+            f"it also changes {', '.join(outside)}; only appending to "
+            f"{', '.join(sorted(_ENRICHMENT_REVIEW_AXES))} (and filling an empty "
+            "evidence_ref or evidence_type) is exempt"
+        )
+    pending = _claim_review_status(connection, engagement_id, before)['claim_transition_id']
+    if pending is not None:
+        return (
+            f"a claim review is already pending on this verdict (transition {pending}); "
+            "it settles through an independent claim_equivalence review first"
+        )
     old_details, new_details = _json_object(before['details_json']), _json_object(after['details_json'])
-    for axis in _ENRICHMENT_REVIEW_AXES & set(change.changed_axes):
+    for axis in sorted(_ENRICHMENT_REVIEW_AXES & set(change.changed_axes)):
         key = axis.removeprefix("details.")
         previous, current = old_details.get(key, []), new_details.get(key)
         if key == "repro_runs":
             previous = finding_change_policy.comparable_run_ids(previous)
             current = finding_change_policy.comparable_run_ids(current)
         if not isinstance(previous, list) or not isinstance(current, list):
-            return False
+            return f"{axis} is not a list on both sides of the write"
         if current[:len(previous)] != previous:
-            return False
+            return (
+                f"{axis} does not keep the stored list as an exact prefix; only appending "
+                "is exempt, and replacing, reordering or deleting an entry needs review"
+            )
     rows = connection.execute(
         "SELECT DISTINCT d.agent_id FROM assessment_finding_proof_receipts l "
         "JOIN assessment_proof_receipts p ON p.id=l.proof_receipt_id AND p.engagement_id=l.engagement_id "
@@ -843,7 +880,19 @@ def _same_verifier_enrichment(
         "AND action IN ('verified_confirmed','verified_downgraded'))",
         (engagement_id, before['id'], engagement_id, before['id']),
     ).fetchall()
-    return len(rows) == 1 and rows[0]['agent_id'] == dispatch_agent_id
+    verifiers = sorted(str(row['agent_id']) for row in rows)
+    if verifiers == [dispatch_agent_id]:
+        return ""
+    if len(verifiers) == 1:
+        return (
+            f"dispatch {dispatch_agent_id} is not {verifiers[0]}, whose proof receipts "
+            "back the current verdict; only that verifier may enrich it without review"
+        )
+    return (
+        "the current verdict's proof receipts name "
+        + (f"several dispatches ({', '.join(verifiers)})" if verifiers else "no dispatch")
+        + ", so no single verifier may enrich it without review"
+    )
 
 
 # Detail keys whose values are command-run ids in this engagement. ``repro_runs``
@@ -2590,6 +2639,7 @@ def create_finding(
             code_snapshot_status_before = finding_code_snapshot_status(
                 connection, engagement.id, existing
             )
+        row_unchanged = False
         if existing is None:
             # CR-31: allocate the slug + INSERT under the (engagement_id, slug)
             # UNIQUE backstop. An auto-assigned slug that loses a race recomputes
@@ -2659,6 +2709,9 @@ def create_finding(
                 _raise_stale_finding_conflict()
             existing_workflow = _row_workflow_status(existing)
             existing_verification_status = _row_verification_status(existing)
+            # A patch that moves no stored value is undone whole, so it bumps
+            # neither row_version (the concurrency token) nor the timestamps.
+            connection.execute("SAVEPOINT finding_write")
             connection.execute(
                 """
                 UPDATE assessment_findings
@@ -2746,6 +2799,13 @@ def create_finding(
             if connection.execute("SELECT changes()").fetchone()[0] != 1:
                 _raise_stale_finding_conflict()
             row = connection.execute("SELECT * FROM assessment_findings WHERE id = ?", (existing["id"],)).fetchone()
+            if code_snapshot_write_mode == "patch" and not _stored_row_changed(existing, row):
+                connection.execute("ROLLBACK TO SAVEPOINT finding_write")
+                row = connection.execute(
+                    "SELECT * FROM assessment_findings WHERE id = ?", (existing["id"],)
+                ).fetchone()
+                row_unchanged = True
+            connection.execute("RELEASE SAVEPOINT finding_write")
         assert row is not None
         finding = dict(row)
         # Stamped AFTER the row lands because the attestation names the finding it
@@ -2888,13 +2948,15 @@ def create_finding(
                     "cvss_score_before": _json_object(existing["details_json"]).get("cvss_score"),
                     "cvss_score_after": _json_object(finding["details_json"]).get("cvss_score"),
                 })
-            if (
-                code_snapshot_write_mode == "patch"
-                and outcome is not finding_change_policy.Outcome.INVALIDATE
-                and _same_verifier_enrichment(
+            enrichment_unmet = (
+                _same_verifier_enrichment(
                     connection, engagement.id, existing, finding, dispatch_agent_id, change,
                 )
-            ):
+                if code_snapshot_write_mode == "patch"
+                and outcome is not finding_change_policy.Outcome.INVALIDATE
+                else None
+            )
+            if enrichment_unmet == "":
                 outcome = finding_change_policy.Outcome.KEEP
                 transition_action = "details_patched"
                 transition_reason_code = "verifier_enrichment"
@@ -2919,6 +2981,15 @@ def create_finding(
                     "needs a fresh proof run."
                 )
             elif outcome is finding_change_policy.Outcome.CLAIM_REVIEW:
+                if enrichment_unmet:
+                    advisories.append({
+                        "kind": "enrichment_exemption_unmet",
+                        "detail": (
+                            f"{existing['slug']} raised a claim review instead of a "
+                            "same-verifier reproduction enrichment, which keeps the "
+                            f"verdict without review: {enrichment_unmet}."
+                        ),
+                    })
                 transition_action = transition_action or "claim_review_pending"
                 transition_reason_code = transition_reason_code or "claim_text_changed"
                 transition_reason_text = transition_reason_text or (
@@ -3213,6 +3284,9 @@ def create_finding(
         record["code_snapshot_status_before"] = code_snapshot_status_before
     return {
         "finding": record,
+        # True only for a patch whose every value already matched the stored
+        # row: nothing on the finding row was written, row_version included.
+        "unchanged": row_unchanged,
         "links": finding_links,
         "transition": transition,
         # Always present so a caller can read it unconditionally; empty on a clean
@@ -3371,12 +3445,19 @@ def patch_finding(
     )
 
     engagement = _engagement_or_404(engagement_id)
+    # Imported here: code_analysis imports this module.
+    from ..code_analysis import finding_accounts_for_files, finding_anchor_lapse_advisories
+
     with _common.get_connection() as connection:
         slug = _resolve_existing_finding_slug(connection, engagement.id, slug)
         existing = connection.execute(
             "SELECT * FROM assessment_findings WHERE engagement_id = ? AND slug = ?",
             (engagement.id, slug),
         ).fetchone()
+        # A status move announces un-accounted files only when this finding's
+        # anchors still accounted for them; a move between two non-reportable
+        # statuses un-accounts nothing new.
+        accounted_before = finding_accounts_for_files(connection, engagement.id, int(existing["id"]))
 
     existing_workflow = _row_workflow_status(existing)
     existing_verification = _row_verification_status(existing)
@@ -3517,6 +3598,12 @@ def patch_finding(
         ),
     )
     result["finding"]["verification_invalidated"] = bool(result.get("verification_invalidated"))
+    if accounted_before and result["finding"].get("workflow_status") != existing_workflow:
+        # A kill (any move off a reportable status) stops this finding accounting
+        # for the files its `finding` receipts alone held.
+        lapsed = finding_anchor_lapse_advisories(engagement.id, slug)
+        if lapsed:
+            result["advisories"] = [*(result.get("advisories") or []), *lapsed]
     return result
 
 # Documented (not hard-enforced) vocabulary for what a blocked finding is
@@ -3761,19 +3848,50 @@ def _resume_verification_artifacts(
             engagement_id, slug, evidence_ref, "evidence", source_name, advisories,
         )
         if indexed:
-            with _common.get_connection() as connection:
-                cursor = connection.execute(
-                    "UPDATE assessment_findings SET evidence_artifact_id=? "
-                    "WHERE id=? AND row_version=? AND evidence_ref=?",
-                    (artifact_id, result["finding"]["id"], result["finding"]["row_version"], evidence_ref),
-                )
-                if cursor.rowcount:
-                    result["finding"]["evidence_artifact_id"] = artifact_id
+            try:
+                with _common.get_connection() as connection:
+                    cursor = connection.execute(
+                        "UPDATE assessment_findings SET evidence_artifact_id=? "
+                        "WHERE id=? AND row_version=? AND evidence_ref=?",
+                        (artifact_id, result["finding"]["id"], result["finding"]["row_version"], evidence_ref),
+                    )
+                    if cursor.rowcount:
+                        result["finding"]["evidence_artifact_id"] = artifact_id
+            except sqlite3.OperationalError as exc:
+                if not _is_lock_contention(exc):
+                    raise
+                # As in create_finding: the back-fill self-heals on the next
+                # record/verify write, and the index row readiness keys on landed.
     if artifact_ref:
         _index_after_commit(
             engagement_id, slug, artifact_ref, "verification-artifact", source_name, advisories,
         )
+    advisories.extend(_replayed_kill_anchor_lapses(engagement_id, slug, result))
     return result
+
+
+def _replayed_kill_anchor_lapses(
+    engagement_id: int, slug: str, replay: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The `finding_anchor_lapsed` advisories the replayed write's lost response carried.
+
+    A replayed verify that moved the finding off a reportable status was a kill,
+    and the original response named the files it un-accounted; the replay names
+    them again from current state.
+    """
+    # Imported here: code_analysis imports this module.
+    from ..code_analysis import finding_anchor_lapse_advisories, finding_has_live_variant_parent
+    from ..code_analysis_support import _REPORTABLE_FINDING_STATUSES
+
+    transition = replay.get("transition") or {}
+    before, after = transition.get("from_workflow_status"), transition.get("to_workflow_status")
+    if before == after or before not in _REPORTABLE_FINDING_STATUSES:
+        return []
+    # A variant child accounted for nothing before the kill either (the live
+    # path's `finding_accounts_for_files` reads the same root condition).
+    if finding_has_live_variant_parent(engagement_id, slug):
+        return []
+    return finding_anchor_lapse_advisories(engagement_id, slug)
 
 
 def _is_lock_contention(exc: sqlite3.OperationalError) -> bool:
@@ -3790,23 +3908,55 @@ def _index_after_commit(
 ) -> tuple[bool, int | None]:
     """Index a path a committed finding write cites, as a side-effect registration.
 
-    Runs as its own writer after the finding transaction committed, so database
+    See :func:`register_after_commit`; a finding write must not be repeated (a
+    repeat records a second row or splits the history), so the contention remedy
+    is the explicit registration.
+    """
+    return register_after_commit(
+        engagement_id,
+        path,
+        advisories,
+        committed=f"the {slug} write committed",
+        refused_next_step="Do not repeat the finding write.",
+        contention_next_step=(
+            f"Do not repeat the finding write: index it with `vigil assess artifact register "
+            f"{path} --kind {kind} --finding {slug}`."
+        ),
+        kind=kind,
+        producer_agent_role=source_name or None,
+        related_finding_slug=slug,
+    )
+
+
+def register_after_commit(
+    engagement_id: int,
+    path: str,
+    advisories: list[dict[str, Any]],
+    *,
+    committed: str,
+    refused_next_step: str,
+    contention_next_step: str,
+    **metadata: Any,
+) -> tuple[bool, int | None]:
+    """Implicitly register ``path`` after the write that cites it committed.
+
+    Runs as its own writer after the owning transaction committed, so database
     contention or an index refusal here must not fail the request (a 503 "retry
     shortly" or a 409 reads as a failed write and invites a repeat or a split).
-    It returns ``(False, None)`` and names the committed write and what did not
-    land in ``advisories``; ``(True, artifact_id)`` otherwise.
+    It returns ``(False, None)`` and names the committed write (``committed``),
+    what did not land, and the next step in ``advisories``; ``(True,
+    artifact_id)`` otherwise.
     """
     try:
         return True, _common._register_artifact_reference(
-            engagement_id, path, kind=kind, producer_agent_role=source_name or None,
-            related_finding_slug=slug, implicit=True,
+            engagement_id, path, implicit=True, **metadata,
         )
     except HTTPException as exc:
         advisories.append({
             "kind": "artifact_index_refused",
             "detail": (
-                f"the {slug} write committed; the artifact index refused {path}: "
-                f"{exc.detail}. Do not repeat the finding write."
+                f"{committed}; the artifact index refused {path}: {exc.detail}. "
+                f"{refused_next_step}"
             ),
         })
         return False, None
@@ -3816,10 +3966,8 @@ def _index_after_commit(
         advisories.append({
             "kind": "artifact_index_contention",
             "detail": (
-                f"the {slug} write committed; indexing {path} as its {kind} artifact met "
-                "database write contention and did not land. Do not repeat the finding "
-                f"write: index it with `vigil assess artifact register {path} --kind {kind} "
-                f"--finding {slug}`."
+                f"{committed}; indexing {path} as its {metadata.get('kind')} artifact met "
+                f"database write contention and did not land. {contention_next_step}"
             ),
         })
         return False, None
@@ -4864,6 +5012,13 @@ def merge_findings(
         if source is None or target is None:
             missing = source_slug if source is None else target_slug
             raise _finding_not_found(connection, engagement.id, missing)
+        # The merge un-accounts files only when the source still accounted for
+        # them; a source already killed or a variant child un-accounts nothing new.
+        from ..code_analysis import finding_accounts_for_files
+
+        source_accounted_before = finding_accounts_for_files(
+            connection, engagement.id, int(source["id"])
+        )
         if (
             expected_source_row_version is not None
             and int(source["row_version"]) != expected_source_row_version
@@ -5346,8 +5501,21 @@ def merge_findings(
         # the source carries a stronger technical claim the merge did not take, or
         # the canonical carries a pre-existing CVSS defect.
         "warnings": merge_warnings,
+        "advisories": (
+            _merged_source_anchor_lapses(engagement.id, str(source_record["slug"]))
+            if source_accounted_before
+            else []
+        ),
         **finding_change_policy.response_fields(change, outcome),
     }
+
+
+def _merged_source_anchor_lapses(engagement_id: int, source_slug: str) -> list[dict[str, Any]]:
+    """Files the merged source's `finding` receipts alone accounted for, now unaccounted."""
+    # Imported here: code_analysis imports this module.
+    from ..code_analysis import finding_anchor_lapse_advisories
+
+    return finding_anchor_lapse_advisories(engagement_id, source_slug)
 
 def _validated_enum_filter(
     field: str, value: str | None, allowed: Collection[Any]
@@ -5569,6 +5737,10 @@ FINDING_LIST_VIEW_FIELDS = (
     "updated_at",
     "block_reason",
 )
+# What ``relations=true`` adds to each ``view=list`` row: the parsed provenance
+# (equal to the full row's) and the links recorded on the finding, retired
+# history included (equal to ``GET /findings/{slug}``'s ``links``).
+FINDING_LIST_RELATION_FIELDS = ("provenance", "links")
 
 # The details body leaves SQLite only for a row whose stored status is not
 # exactly one of the other canonical statuses, which is every blocked row and
@@ -5589,6 +5761,7 @@ def list_finding_list_rows(
     *,
     limit: int | None = None,
     offset: int = 0,
+    relations: bool = False,
     **filters: Any,
 ) -> list[dict[str, Any]]:
     """The ``list_findings`` rows, filters, order and window as list fields only.
@@ -5596,8 +5769,9 @@ def list_finding_list_rows(
     The SELECT names the list columns, so ``notes`` and the other bodies never
     leave SQLite (``details_json`` only for a blocked row, for its block_reason),
     and none of the full projection's per-read receipt, next-test or evidence
-    work runs. ``provenance_json`` is read (and
-    dropped) because ``code_snapshot_status`` classifies its binding.
+    work runs. ``provenance_json`` is read because ``code_snapshot_status``
+    classifies its binding; it is dropped unless ``relations`` asks for the
+    ``FINDING_LIST_RELATION_FIELDS``, whose links cost one batched read.
     """
     engagement = _engagement_or_404(engagement_id)
     where, params = _finding_list_predicates(engagement.id, **filters)
@@ -5630,10 +5804,19 @@ def list_finding_list_rows(
         if not rows:
             return []
         repo_states = load_code_repo_snapshot_states(connection, engagement.id)
-        return [
-            _serialize_finding_list_row(connection, engagement.id, row, repo_states)
+        records = [
+            _serialize_finding_list_row(
+                connection, engagement.id, row, repo_states, relations=relations
+            )
             for row in rows
         ]
+        if relations:
+            links = finding_links_by_finding(
+                connection, engagement.id, [int(record["id"]) for record in records]
+            )
+            for record in records:
+                record["links"] = links[int(record["id"])]
+        return records
 
 
 def _serialize_finding_list_row(
@@ -5641,6 +5824,8 @@ def _serialize_finding_list_row(
     engagement_id: int,
     row: sqlite3.Row,
     repo_states: dict[int, dict[str, Any]],
+    *,
+    relations: bool = False,
 ) -> dict[str, Any]:
     record = dict(row)
     details_json = record.pop("maybe_blocked_details_json")
@@ -5655,7 +5840,10 @@ def _serialize_finding_list_row(
         _json_object(details_json).get("block_reason")
         if record["verification_status"] == "blocked" else None
     )
-    return {field: record[field] for field in FINDING_LIST_VIEW_FIELDS}
+    projected = {field: record[field] for field in FINDING_LIST_VIEW_FIELDS}
+    if relations:
+        projected["provenance"] = record["provenance"]
+    return projected
 
 
 def get_finding(engagement_id: int, slug: str) -> dict[str, Any]:

@@ -103,9 +103,9 @@ def test_request_observations_bulk_validation_error_returns_per_row_outcomes() -
     results = post_request_observations_bulk(
         Client(),
         [
-            {"url": "https://ok.example/one"},
-            {"url": "https://bad.example/two"},
-            {"url": "https://ok.example/three"},
+            {"url": "https://ok.example/one", "method": "GET"},
+            {"url": "https://bad.example/two", "method": "GET"},
+            {"url": "https://ok.example/three", "method": "GET"},
         ],
         warn_prefix="test",
         fallback_individual=True,

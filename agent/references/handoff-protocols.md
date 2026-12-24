@@ -65,9 +65,9 @@ stats`, then advance with `vigil assess transition-phase`.
 4. Mark the batch done (`vigil assess work-buffer done <ids>`) and continue the Phase 4 loop
    (`agent/phases/phase-4-consume-test.md`).
 
-**fuzzer:** ingest new paths with `vigil assess ingest endpoints <source> --file <urls-file>`, send
-anomalous responses to vulnerability-analyst, and check that confirmed findings (valid credentials,
-for example) were recorded.
+**fuzzer:** ingest new paths with `vigil assess ingest endpoints fuzzer --method <verb the fuzzer sent>
+--file <urls-file>`, send anomalous responses to vulnerability-analyst, and check that confirmed
+findings (valid credentials, for example) were recorded.
 
 ## Phase 5 Returns (VERIFY)
 

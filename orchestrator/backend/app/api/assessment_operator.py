@@ -23,6 +23,7 @@ from ..services.state_manager.coverage_readiness import PER_HOST_OBJECTIVES
 from ..services.state_manager.phase_readiness import PIPELINE_STAGES
 from ..services.state_manager.dispatches import (
     HANDOFF_SUMMARY_MAX_CHARS,
+    addressable_agent_id_problem,
     list_dispatch_client_bindings,
     record_dispatch_client_binding,
 )
@@ -121,6 +122,14 @@ class DispatchCreate(BaseModel):
     identity: str | None = Field(default=None, max_length=128)
     prompt_packet: DispatchPromptPacket | None = None
     continued_from_dispatch_id: int | None = Field(default=None, gt=0)
+
+    @field_validator("agent_id", mode="after")
+    @classmethod
+    def _require_addressable_agent_id(cls, value: str) -> str:
+        problem = addressable_agent_id_problem(value)
+        if problem:
+            raise ValueError(problem)
+        return value
 
     @model_validator(mode="after")
     def _validate_instruction_identity(self) -> DispatchCreate:
@@ -593,6 +602,16 @@ GATED_DECISION_KINDS = frozenset(
         "vuln_family_exclusion",
     }
 )
+# The values a human_reach_decision's payload.choice takes: the open gate
+# (pending) and the operator's four resolutions. The side-effect preflight reads
+# the newest current row per endpoint/action, so each value is validated here.
+HUMAN_REACH_CHOICES = (
+    "pending",
+    "denied",
+    "approved_continue",
+    "approved_limited",
+    "not_real_recipient",
+)
 # Kinds that satisfy no gate, mapped to the gated kind that does their job. The
 # kind and its near misses are refused naming that kind, so a caller is led to a
 # kind that is accepted; stored rows of these kinds stay readable data.
@@ -672,7 +691,9 @@ class DecisionCreate(BaseModel):
     # whose gate depends on the payload shape has it validated at POST time —
     # here, or by its state-manager recorder — so a malformed payload cannot
     # silently neuter that gate or be blindly approved and executed later. The
-    # CLI sends every kind's payload unchanged and relies on this validation.
+    # one ungated kind validated here is human_reach_decision, whose
+    # payload.choice the prompt-level side-effect gate reads. The CLI sends
+    # every kind's payload unchanged and relies on this validation.
     kind: str = Field(min_length=1, max_length=128)
     payload: dict[str, Any]
     surfaced_to_user: bool = False
@@ -788,6 +809,19 @@ class DecisionCreate(BaseModel):
             self.payload = {
                 **self.payload, "verdict": folded.verdict, "proof_mode": folded.proof_mode,
             }
+        elif self.kind == "human_reach_decision":
+            choice = self.payload.get("choice")
+            if choice not in HUMAN_REACH_CHOICES:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=(
+                        f"human_reach_decision not recorded: payload.choice must be one of "
+                        f"{', '.join(HUMAN_REACH_CHOICES)} (got {choice!r}); the side-effect "
+                        "gate reads it, and a row without one reads as clear. Record the open "
+                        "gate as pending and a resolution as a new row with "
+                        "`--supersedes <pending row id>`"
+                    ),
+                )
         return self
 
 
@@ -922,6 +956,22 @@ async def patch_dispatch(
     )
     await _broadcast(engagement.key, "dispatch", record)
     return record
+
+
+@router.patch("/dispatches/by-id/{dispatch_id}")
+async def patch_dispatch_by_id(
+    engagement_key: str,
+    dispatch_id: int,
+    request: DispatchUpdate,
+) -> dict[str, Any]:
+    """The same write as ``PATCH /dispatches/{agent_id}``, addressed by numeric id.
+
+    Reaches a row whose agent_id no path segment can carry (one registered
+    before ``DispatchCreate`` refused such ids), so it can still be closed.
+    """
+    engagement = await _offload(get_engagement_or_404, engagement_key)
+    agent_id = await _offload(state_manager.dispatch_agent_id, engagement.id, dispatch_id)
+    return await patch_dispatch(engagement_key, agent_id, request)
 
 
 @router.post(

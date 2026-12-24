@@ -33,10 +33,18 @@ const RETRY_STATE_LABELS: Record<string, string> = {
   blocked: "Blocked",
   blocked_on_dependency: "Waiting on a dependency",
   needs_authorization: "Needs authorization",
+  settled: "Settled, not an open wall",
 };
 
 export function retryStateLabel(state: string): string {
   return RETRY_STATE_LABELS[state] ?? state.replace(/_/g, " ");
+}
+
+/** `SETTLED_RETRY_STATES` in `app/retry_state.py`: every other state is a standing wall. */
+const SETTLED_RETRY_STATES = new Set(["settled"]);
+
+export function isOpenWall(state: string): boolean {
+  return !SETTLED_RETRY_STATES.has(state);
 }
 
 /** A facet value as shown on a chip ("" is the bucket of items without one). */

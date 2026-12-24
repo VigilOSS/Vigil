@@ -429,6 +429,30 @@ def test_attempts_renders_only_when_blocked_items_exist():
     assert "## Attempts" in out
 
 
+def test_attempts_lists_open_walls_before_settled_rows():
+    lines: list = []
+    resume_brief._render_attempts(lines, {
+        "blocked_techniques": [
+            {
+                "id": 1, "technique": "CMDI", "retry_state": "settled",
+                "target_kind": "endpoint", "target_ref": "e", "reason": "spent", "notes": "",
+            },
+            {
+                "id": 2, "technique": "SSRF", "retry_state": "pending",
+                "target_kind": "host", "target_ref": "h", "reason": "wall", "notes": "",
+            },
+        ],
+        "blocked_techniques_count": 2,
+        "blocked_techniques_open_count": 1,
+        "roe_blocked_findings": [], "roe_blocked_findings_count": 0,
+    })
+    assert "- blocked techniques (2; 1 open wall):" in lines
+    rows = [line for line in lines if line.startswith("  - #")]
+    assert rows[0].startswith("  - #2 SSRF [pending]")
+    assert rows[1].startswith("  - #1 CMDI [settled")
+    assert "not an open wall" in rows[1]
+
+
 def test_finding_line_appends_blocked_reason_for_provisioning_block():
     # resume-brief _finding_summary shape: a status='blocked' finding is active,
     # so the base line says what happened but not why. The
@@ -687,6 +711,28 @@ def test_recent_dispatches_and_latest_handoffs_render_under_dispatches():
     assert "- latest handoffs (1):" in out
     assert "confirmed reflected XSS on /search" in out
     assert "… showing 1 of 12 handoffs" in out
+
+
+def test_a_dispatch_with_no_attributed_activity_renders_as_its_own_state():
+    """A registered lane whose agent was never launched read like a running one."""
+    out = resume_brief._render_markdown(
+        {
+            "engagement": {"key": "eng"},
+            "dispatches": {
+                "no_activity_dispatches": [
+                    {"agent_id": "acme-idle", "agent_role": "recon-specialist", "age_minutes": 42},
+                ],
+                "no_activity_dispatches_count": 12,
+                "no_activity_grace_minutes": 15,
+            },
+        }
+    )
+
+    [line] = [row for row in out.splitlines() if "acme-idle" in row]
+    assert "no-activity" in line and "age_m=42" in line
+    assert "vigil assess agent close acme-idle --status failed" in line
+    assert "showing 1 of 12" in out
+    assert "no stale in-progress dispatches" not in out
 
 
 def test_decision_dispatch_and_handoff_values_render_in_full_with_bounded_rows():

@@ -407,24 +407,36 @@ def test_minified_content_is_re_admitted_by_include_minified(tmp_path):
 
 
 def test_include_minified_re_admits_a_shipped_bundle_of_any_size(tmp_path):
-    """A recovered bundle repository is minified by line shape and routinely
-    holds multi-megabyte chunks. The included-skipped size cap guards a
-    name-skipped artifact; it must not turn `--include-minified` into a partial
-    remedy for files no name rule ever skipped.
+    """A recovered bundle repository routinely holds multi-megabyte chunks,
+    whether a name rule (.min.*, .bundle.*, hashed chunks) or the line shape
+    skipped them. The included-skipped size cap bounds other skipped artifacts;
+    it must not turn `--include-minified` into a partial remedy.
     """
     repo = tmp_path / "repo"
     _write(repo, "bundles/acme-console.js", _minified_js(64_000))
     _write(repo, "vendor-dist/acme.min.js", _minified_js(64_000))
+    _write(repo, "static/vendor.bundle.js", _minified_js(64_000))
 
     args = _args(repo, include_minified=True, max_included_skipped_bytes=16_000)
 
-    assert _admitted(repo, args) == ["bundles/acme-console.js"]
-    assert _excluded(repo, args) == {
-        "vendor-dist/acme.min.js": (
-            "minified_or_bundle; include requested by include_minified but size "
-            f"{(repo / 'vendor-dist/acme.min.js').stat().st_size} exceeds max 16000"
-        )
-    }
+    assert _admitted(repo, args) == [
+        "bundles/acme-console.js",
+        "static/vendor.bundle.js",
+        "vendor-dist/acme.min.js",
+    ]
+    assert _excluded(repo, args) == {}
+    _assert_partition_verifies(repo, args)
+
+
+def test_an_include_path_names_a_minified_bundle_of_any_size(tmp_path):
+    repo = tmp_path / "repo"
+    _write(repo, "vendor-dist/acme.min.js", _minified_js(64_000))
+
+    args = _args(
+        repo, include_path=["vendor-dist/acme.min.js"], max_included_skipped_bytes=16_000
+    )
+
+    assert _admitted(repo, args) == ["vendor-dist/acme.min.js"]
     _assert_partition_verifies(repo, args)
 
 
@@ -484,6 +496,7 @@ class _FakeClient(StubClient):
                 "repo_id": 7,
                 "repo_generation": 1,
                 "repo_role": "analysis",
+                "identical_content_repos": [],
                 "source_manifest_digest": "d" * 64,
                 "retired": 0,
             }
@@ -533,6 +546,28 @@ def test_the_ingest_summary_prints_repo_id_and_the_follow_up_commands(
     assert f"vigil assess code-index build --repo-id 7 {quoted}" in out
     assert "vigil assess code-index sync --repo-id 7" in out
 
+
+
+def test_the_ingest_warns_when_the_commit_names_an_identical_repository(
+    monkeypatch, tmp_path, capsys
+):
+    repo, engagement = _offline_ingest(monkeypatch, tmp_path)
+
+    class _DuplicateClient(_FakeClient):
+        def post(self, endpoint: str, payload: dict, **options):
+            result = super().post(endpoint, payload, **options)
+            if endpoint == "code/repos/7/refresh/commit":
+                result["identical_content_repos"] = [
+                    {"repo_id": 3, "repo_key": "acme-reports-original", "repo_role": "analysis"}
+                ]
+            return result
+
+    monkeypatch.setattr(code_ingest, "AssessmentClient", _DuplicateClient)
+    code_ingest.run(_args(repo, name="acme-reports", dry_run=False, engagement_dir=str(engagement)))
+
+    err = capsys.readouterr().err
+    assert "WARN code-ingest: repo 7 holds the same file hashes as repo 3" in err
+    assert "--role reference" in err
 
 
 def test_the_ingest_summary_prints_bytes_beside_loc(monkeypatch, tmp_path, capsys):

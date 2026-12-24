@@ -6,8 +6,8 @@ skill: code-architecture-mapping
 # Code Architecture Artifacts
 
 Load this from `agent/skills/code-architecture-mapping/SKILL.md` when you write
-`tools/analysis-state/call-graph.json`, the ranked entry-point chains, or
-`tools/analysis-state/cve-bug-shapes.jsonl`. The skill's steps stay authoritative; these are the
+`tools/analysis-state/architecture/<repo-id>/<generation>/call-graph.json`, the ranked entry-point chains, or
+`tools/analysis-state/architecture/<repo-id>/<generation>/cve-bug-shapes.jsonl`. The skill's steps stay authoritative; these are the
 shapes. No verb validates the call graph or chains; `vigil assess code-history check-shapes` checks
 the bug shapes.
 
@@ -62,7 +62,7 @@ The entry's `trust_level` supplies reachability, `target_type` supplies impact s
 
 ## Historical CVE bug shapes
 
-`tools/analysis-state/cve-bug-shapes.jsonl` holds one compact JSON object per physical line:
+`cve-bug-shapes.jsonl` holds one compact JSON object per physical line:
 
 - `shape_id`, `cwe`
 - `affected_paths` — every entry is a file the fix changed

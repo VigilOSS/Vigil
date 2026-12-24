@@ -13,6 +13,7 @@ import pytest
 
 from assess.commands import code_coverage, code_ingest
 from assess.lib.contracts import CODE_REPO_ROLES, render_contract
+from _fake_client import StubClient
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -127,3 +128,37 @@ def test_unqueued_blocker_repair_offers_the_reference_role(capsys):
 
     out = capsys.readouterr().out
     assert "--role reference" in out
+
+
+def test_ingest_warns_when_another_repository_holds_the_same_files(capsys):
+    class _Client(StubClient):
+        def get(self, endpoint):
+            assert endpoint == "code/repos/review-progress?repo_id=9"
+            return [{"repo_id": 9, "identical_content_repos": [
+                {"repo_id": 3, "repo_key": "acme-portal", "repo_role": "analysis"}]}]
+
+    identical = code_ingest._identical_content_repos(_Client(), 9)
+    code_ingest._warn_identical_content(
+        identical, repo_id=9, repo_key="acme-portal-copy", repo_path="/src/acme portal", admitted=2
+    )
+    err = capsys.readouterr().err
+
+    assert "WARN code-ingest: repo 9 holds the same file hashes as repo 3 acme-portal (analysis)" in err
+    assert "its 2 admitted file(s) owe review a second time" in err
+    assert "vigil assess code-ingest '/src/acme portal' --repo-key acme-portal-copy --role reference" in err
+
+
+def test_ingest_says_so_when_the_duplicate_check_cannot_run(capsys):
+    class _Client(StubClient):
+        def get(self, endpoint):
+            raise code_ingest.AssessError("HTTP 503: backend busy")
+
+    identical = code_ingest._identical_content_repos(_Client(), 9)
+    code_ingest._warn_identical_content(
+        identical, repo_id=9, repo_key="acme", repo_path="/src/acme", admitted=2
+    )
+    err = capsys.readouterr().err
+
+    assert "could not check whether another repository holds the same files" in err
+    assert "HTTP 503: backend busy" in err
+    assert "vigil assess code-coverage" in err

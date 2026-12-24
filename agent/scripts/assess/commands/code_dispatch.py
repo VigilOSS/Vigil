@@ -87,8 +87,11 @@ TRIGGER_PRINT_PAGE = 200
 
 _ACTION_HELP: dict[str, str] = {
     "stats": (
-        "Usage: vigil assess code-dispatch stats\n\n"
+        "Usage: vigil assess code-dispatch stats [--repo-id ID]\n\n"
         "Print current and historical analysis-queue counts.\n"
+        "--repo-id ID counts only that published repository's rows; an id that "
+        "names no published repository is refused. `vigil assess code-coverage` "
+        "prints every repository's admitted, finished and reviewed files.\n"
     ),
     "list": (
         "Usage: vigil assess code-dispatch list [--status STATUS] [--agent-id ID] [--repo-id ID] "
@@ -333,7 +336,7 @@ def run(args) -> None:
     cfg = load_config(args.engagement_dir)
 
     if action == "stats":
-        _stats(cfg)
+        _stats(cfg, _parse_stats_options(extra).get("repo_id"))
     elif action == "list":
         filters, output = _parse_list_filters(extra)
         _list(cfg, filters, output)
@@ -578,12 +581,26 @@ def _validate_single_id(value: str) -> int:
     return int(value)
 
 
-def _stats(cfg) -> None:
+def _parse_stats_options(tokens: list[str]) -> dict[str, Any]:
+    """Parse `stats`'s only option; any other token refuses before a request."""
+    return _parse_verb_options(
+        tokens,
+        verb="stats",
+        fields={"--repo-id": "repo_id"},
+        int_options={"repo_id": _IntOption(minimum=1)},
+    )
+
+
+def _stats(cfg, repo_id: int | None = None) -> None:
+    endpoint = 'code/analysis-queue/stats'
+    if repo_id is not None:
+        endpoint += f"?{urlencode({'repo_id': repo_id})}"
     with AssessmentClient(cfg.base_url, cfg.engagement_key) as client:
-        result = client.get('code/analysis-queue/stats')
+        result = client.get(endpoint)
 
     if isinstance(result, dict):
-        print("=== Code Analysis Queue Stats ===")
+        scope = f" (repo {repo_id})" if repo_id is not None else ""
+        print(f"=== Code Analysis Queue Stats{scope} ===")
         for key in ('pending', 'processing', 'done', 'error', 'needs_context'):
             val = result.get(key, 0)
             print(f"  {key}: {val}")
@@ -596,7 +613,7 @@ def _stats(cfg) -> None:
         for key, val in result.items():
             if key not in (
                 'pending', 'processing', 'done', 'error', 'needs_context', 'total',
-                'reference_repo_items',
+                'reference_repo_items', 'repo_id',
             ):
                 print(f"  {key}: {val}")
         if reference_items:
@@ -615,7 +632,13 @@ def _stats(cfg) -> None:
                     f"{row.get('queue_items')} row(s) — see "
                     f"`vigil assess code-dispatch list --repo-id {repo_id}`"
                 )
-        if not total:
+        if not total and repo_id is not None and not reference_items:
+            print(
+                f"\nRepo {repo_id} has no current queue rows: none of its files has been "
+                "queued for review. Classification does not populate the queue; "
+                "`vigil assess code-dispatch queue <queue-items-json-file>` does."
+            )
+        elif not total and repo_id is None:
             # An all-zero queue reads like lost work. It is not: the queue has
             # exactly one writer, and classification is not it.
             print(
@@ -1321,6 +1344,17 @@ def _progress(cfg, item_id: str, *, as_json: bool) -> None:
         )
         for warning in [*blockers, *advisories]:
             print(f"    - {warning}")
+    # Readiness accounting, apart from bookkeeping: a done item whose receipts
+    # agree can still leave its file unaccounted (a killed or variant finding
+    # anchor), which only this line says.
+    if "accounted" in result:
+        if result.get("accounted"):
+            print("  file accounted for readiness: yes")
+        else:
+            print(
+                "  file accounted for readiness: NO — "
+                f"{result.get('unaccounted_reason') or 'no reason given'}"
+            )
 
 
 def _dispatch_scratch_relative(*, queue_item_id: int, lease_token: str) -> Path:

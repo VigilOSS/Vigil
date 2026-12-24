@@ -69,7 +69,8 @@ contract finding record`) and the technique-level wall with `vigil assess block-
 `blocked` finding stays out of the report — unlike an ROE-blocked candidate, the primitive was never
 reached — but the unblock path is first-class: when a later finding or chain would satisfy the block,
 link them (`vigil assess contract finding link` and `contract block-technique` carry both
-directions).
+directions). Once the technique is spent and its question answered, re-record the row with
+`--retry-state settled` so it stops reading as an open wall.
 
 ### Re-derive a blocked record before accepting it
 
@@ -247,8 +248,9 @@ dispositioning.
 behavior.** An unquoted header value in curl argv shell-splits into separate tokens; the resulting
 error is a Kali-side artifact. Replay with `--verbose` and confirm the header went out as one token.
 
-An OOB callback from a private or Kali-runtime address is self-resolution, not a target callback
-(`ssrf-testing` skill, "OOB self-resolution").
+An OOB HTTP callback from a private or Kali-runtime address is self-resolution, not a target
+callback; a relayed DNS hit (`relay_hop`) has no known source (`ssrf-testing` skill, "OOB
+self-resolution").
 
 **Re-derive inherited dispositions from raw evidence.** A prior agent's "tested / clean / disproven"
 note is a view to re-verify, not ground truth. Before accepting a negative on a protected op, re-open

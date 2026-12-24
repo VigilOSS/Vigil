@@ -706,7 +706,9 @@ def test_the_driver_argv_clears_kali_attribution_and_tool_policy(engagement, ver
         cmd, tool_name=tool, engagement_dir=engagement.root, execution_phase=kwargs["phase"],
     )
 
-    assert report["required_header_status"] == "declared_no_target_requests"
+    # The staged driver is read (``-I`` no longer hides it) and names no
+    # declared target, so the run proceeds without the fallback statement.
+    assert report["required_header_status"] == "not_applicable_no_in_scope_url"
     assert policy["target_facing"] is False
 
 

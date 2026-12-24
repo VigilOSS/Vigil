@@ -119,7 +119,7 @@ Before your dispatch returns, run in this order:
 1. `vigil assess finding record source-analyzer <finding-json> --agent-id <your-agent_id>` for each finding (already required)
 2. `vigil assess intel record <type> <intel-json>` for each intel row (tech-component for fingerprints, note for prose, etc.)
 3. `vigil assess record-surface <type> <target> <source> [--rationale TEXT]` for each surface candidate
-4. `vigil assess ingest endpoints source-analysis --file <urls-file>` for newly extracted requestable endpoints (or pipe URL lines on stdin)
+4. `vigil assess ingest endpoints source-analysis --file <urls-file>` for newly extracted requestable endpoints (or pipe URL lines on stdin), as `METHOD URL` lines where the code names the verb; a bare URL records method UNKNOWN
 5. `vigil assess agent handoff --agent-id <agent-id> --from-json <path>` to capture summary, coverage gaps, next steps, runtime issues, working artifacts, open questions, and role-specific extras (e.g. `routes_extracted`, `secrets_found`, `app_version`)
 
 Schema for `--from-json`: `agent/references/runtime-guides/handoff-schema.md`.

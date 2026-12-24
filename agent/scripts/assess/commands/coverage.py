@@ -2,7 +2,12 @@
 
 A READ-ONLY, REPORTING projection: per in-scope host it shows route count,
 real_app?, dedicated_lane?, finding verdict, the computed coverage-state, and
-the C40 objectives — so an uncovered in-scope host is obvious at a glance.
+the C40 objectives — so an uncovered in-scope host is obvious at a glance. A
+host with no route recorded as live or dead reads ``discovery_incomplete`` (not
+measured), never ``excluded``; ``--state <state>`` lists the hosts in one state. Hosts are
+admitted as the report gate reads scope, so a subdomain of a literal scope host
+that the scope oracle (``scope explain``) does not admit is listed and flagged
+``exec-refused``, never dropped.
 
 The ledger joins three sources:
   * backend work buffer  → distinct LIVE url_path (route count) +
@@ -12,7 +17,7 @@ The ledger joins three sources:
   * the dispatch list (``dispatches``) → which hosts had a dedicated lane.
 
 A host is "covered" ONLY with a RECORDED OUTCOME, read by the same rule as the
-report gate (ADR 0049): a finding whose verification is confirmed, downgraded,
+report gate (ADR 0011): a finding whose verification is confirmed, downgraded,
 false_positive or blocked, or a tested-clean host verdict
 (``vigil assess host-verdict record``) whose probe runs still back it — NOT an
 unverified finding and NOT a mere completed dispatch. This command does NOT gate
@@ -31,7 +36,7 @@ from assess.lib.client import AssessError, AssessmentClient
 from assess.lib.config import load_config
 from assess.lib.finding_render import warn_untrusted_data
 from assess.lib.list_output import ListPage, lookahead_limit, page_from_backend, report_page
-from assess.lib.scope import load_scope
+from assess.lib.scope import load_scope, scope_entries
 
 
 _MAX_ATTEMPTS_LIMIT = 5000
@@ -72,6 +77,19 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "real_app on routes alone (default: 6). BLUNT heuristic; a small "
             "high-value API/auth/GraphQL surface UNDER the threshold is still "
             "treated as a real_app via OR-inclusion. (default per-host view only.)"
+        ),
+    )
+    p.add_argument(
+        "--state",
+        dest="state",
+        default="",
+        choices=cc.COVERAGE_STATES,
+        help=(
+            "(default per-host view only) List only the hosts in this coverage-state; "
+            "the summary still counts every host. discovery_incomplete = no route "
+            "recorded as live or dead (not measured); excluded = every recorded path "
+            "answered dead, or some live routes under --route-threshold and no "
+            "API/auth/GraphQL surface."
         ),
     )
     p.add_argument(
@@ -196,6 +214,26 @@ def _fetch_by_family(cfg, *, host: str = "", path_prefix: str = "") -> dict:
     return payload
 
 
+def _execution_refused_advisory(cfg, payload: dict) -> list[str]:
+    """Advisory lines naming grid units on hosts the scope oracle does not admit (nothing is dropped).
+
+    Without a readable scope.json the check cannot run; stderr says so and the grid
+    still renders.
+    """
+    try:
+        scope_data = load_scope(cfg.engagement_dir)
+        refused = cc.execution_refused_units(payload.get("units") or [], scope_data)
+        scope_lists_no_hosts = not scope_entries(scope_data)
+    except (SystemExit, OSError, ValueError) as exc:
+        print(
+            f"coverage: execution-scope check skipped ({exc}); units on hosts the scope oracle "
+            "does not admit are not named",
+            file=sys.stderr,
+        )
+        return []
+    return cc.render_execution_refused_advisory(refused, scope_lists_no_hosts=scope_lists_no_hosts)
+
+
 def _run_for_dispatch(args: argparse.Namespace, cfg) -> None:
     host = (getattr(args, "host", "") or "").strip()
     if not host:
@@ -207,6 +245,9 @@ def _run_for_dispatch(args: argparse.Namespace, cfg) -> None:
         sys.exit(2)
     path_prefix = (getattr(args, "path_prefix", "") or "").strip()
     payload = _fetch_by_family(cfg, host=host, path_prefix=path_prefix)
+    # Operator advice, not part of the block a specialist receives: stderr.
+    for line in _execution_refused_advisory(cfg, payload):
+        print(f"coverage: {line}", file=sys.stderr)
     if getattr(args, "as_json", False):
         # The backend scoped the grid, and its totals, to --host
         # [--path-prefix]; the JSON keeps that scope and those units (the ones
@@ -230,11 +271,18 @@ def _run_by_family(args: argparse.Namespace, cfg) -> None:
         host=(getattr(args, "host", "") or "").strip(),
         path_prefix=(getattr(args, "path_prefix", "") or "").strip(),
     )
+    advisory = _execution_refused_advisory(cfg, payload)
     if getattr(args, "as_json", False):
         print(json.dumps(payload, indent=2, ensure_ascii=False))
+        for line in advisory:
+            print(f"coverage: {line}", file=sys.stderr)
         return
     for line in cc.render_family_ledger_text(payload):
         print(line)
+    if advisory:
+        print("")
+        for line in advisory:
+            print(line)
 
 
 # ── --attempts: the read side of the probe ledger (folded in from list-attempts)
@@ -432,7 +480,8 @@ def _refuse_unscoped_view(args: argparse.Namespace) -> None:
     """Refuse a scope flag the chosen view cannot apply, rather than ignore it.
 
     --host and --path-prefix scope --by-family and --for-dispatch; --attempts
-    takes --host as its target-host filter; the per-host ledger lists every host.
+    takes --host as its target-host filter; the per-host ledger lists every host,
+    or the hosts in one ``--state``.
     """
     attempts = getattr(args, "attempts", False)
     scoped_views = getattr(args, "for_dispatch", False) or getattr(args, "by_family", False)
@@ -441,6 +490,7 @@ def _refuse_unscoped_view(args: argparse.Namespace) -> None:
         for flag, value, applies in (
             ("--host", getattr(args, "host", ""), scoped_views or attempts),
             ("--path-prefix", getattr(args, "path_prefix", ""), scoped_views),
+            ("--state", getattr(args, "state", ""), not (scoped_views or attempts)),
         )
         if (value or "").strip() and not applies
     ]
@@ -448,7 +498,7 @@ def _refuse_unscoped_view(args: argparse.Namespace) -> None:
         print(
             f"coverage: {' and '.join(flags)} cannot scope this view. --host and --path-prefix "
             "scope --by-family and --for-dispatch; --attempts takes --host as its target-host "
-            "filter; the default per-host ledger lists every host.",
+            "filter; the default per-host ledger lists every host and takes --state alone.",
             file=sys.stderr,
         )
         sys.exit(2)
@@ -520,6 +570,10 @@ def run(args: argparse.Namespace) -> None:
         dispatched_hosts=dispatched_hosts,
         route_threshold=args.route_threshold,
     )
+    state = (getattr(args, "state", "") or "").strip()
+    if state:
+        ledger["state_filter"] = state
+        ledger["hosts"] = [row for row in ledger["hosts"] if row["coverage_state"] == state]
 
     if args.as_json:
         print(json.dumps(ledger, indent=2, ensure_ascii=False))

@@ -89,7 +89,9 @@ response should explain the connections and the outcome, not just list IDs.
 ### `runtime_issues`
 
 `kind` is a category: `tool_failed`, `rate_limited`, `egress_blocked`, `runtime_image_missing_dep`,
-`dependency_failure`, `scope_blocker` and so on. `severity` is `info` / `warning` / `error` /
+`dependency_failure`, `scope_blocker` and so on. It is required, every value is text, and
+`agent handoff` refuses any other key before writing, because `agent render-handoff` shows each
+entry by its `kind`. `severity` is `info` / `warning` / `error` /
 `blocker`. A `blocker` means the objective could not be completed, and the next dispatch should know
 that before it retries the same approach.
 

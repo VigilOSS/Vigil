@@ -71,6 +71,22 @@ def test_log_records_into_the_engagement_the_root_flag_selects(
     ]
 
 
+def test_log_prints_the_created_activity_id_on_one_stdout_line(
+    tmp_path: Path, recorded, capsys
+) -> None:
+    """A write verb confirms what it wrote: the row id is the handle to read it back."""
+    engagement = _engagement(tmp_path, "2026-11-16-acme-web")
+
+    cli.main([
+        "--engagement-dir", str(engagement), "log",
+        "analyst-1", "IDOR sweep", "probed /orders as member", "1 signal",
+    ])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1, lines
+    assert json.loads(lines[0]) == {"id": 1, "actor_kind": "agent", "actor_name": "analyst-1"}
+
+
 def test_log_keeps_the_engagement_positional(monkeypatch, tmp_path: Path, recorded) -> None:
     engagement = _engagement(tmp_path, "2026-11-16-acme-web")
     monkeypatch.chdir(_engagement(tmp_path, "2026-11-16-acme-other"))
@@ -435,7 +451,8 @@ def test_replay_reruns_the_logging_hook_with_its_stale_claim_cleared(
     engagement = _engagement(tmp_path, "2026-11-16-acme-web")
     monkeypatch.chdir(engagement)
     digest = "d" * 64
-    claim = engagement / f".hook_tool_use_{digest}"
+    claim = engagement / ".vigil-hook-claims" / digest
+    claim.parent.mkdir()
     claim.write_text("", encoding="utf-8")
     hook_payload = _hook_input("curl https://acme.example", tool_use_id="toolu_1", session_id="s1")
     (engagement / _SPOOL).write_text(_spool_row(hook_payload, digest) + "\n", encoding="utf-8")

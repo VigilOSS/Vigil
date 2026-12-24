@@ -72,7 +72,8 @@ context-isolation, contract reads, finding-recording format, and closing-sequenc
 
 Write the owning rule for the agent doing the work now, not as repository archaeology. Historical
 mechanisms, superseded names, migration rationale, and commentary addressed to a future editor
-belong in plans, ADRs, or history—not in the runtime prompt. Keep rationale that tells the agent
+belong in plans or Git history—not in the runtime prompt, and not in an ADR, which states only the
+decision that holds now. Keep rationale that tells the agent
 what breaks during the engagement; remove rationale whose only purpose is to explain what an older
 prompt used to say.
 

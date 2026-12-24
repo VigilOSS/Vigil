@@ -816,6 +816,20 @@ def test_interpreter_option_value_does_not_hide_foreign_engagement_script(
         )
 
 
+@pytest.mark.parametrize("flags", [["-I"], ["-Iu"], ["-u", "-B"]])
+def test_interpreter_flags_do_not_hide_foreign_engagement_script(
+    tmp_path: Path, flags: list[str]
+) -> None:
+    eng = _engagement(tmp_path, {"engagement_type": "web", "hosts": ["example.test"]})
+
+    with pytest.raises(scope.ScopePolicyError, match="other-engagement"):
+        scope.enforce_execution_policy(
+            ["python3", *flags, "/engagements/other-engagement/scripts/probe.py"],
+            tool_name="python3",
+            engagement_dir=eng,
+        )
+
+
 def test_readable_script_does_not_claim_target_facing_completeness(
     tmp_path: Path,
 ) -> None:

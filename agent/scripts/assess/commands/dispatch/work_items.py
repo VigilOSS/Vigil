@@ -326,7 +326,7 @@ def _requeue(client) -> None:
     import json as _json
 
     from assess.lib.classify_buckets import CLASSIFIER_VERSION, classify_from_fields
-    from assess.lib.params import extract_url_path, generate_params_sig
+    from assess.lib.params import extract_url_path, generate_params_sig, recorded_method
 
     items: list[dict] = []
     for line in sys.stdin:
@@ -334,7 +334,7 @@ def _requeue(client) -> None:
         if not line:
             continue
         row = _json.loads(line)
-        method = row.get("method") or "GET"
+        method = recorded_method(row.get("method"))
         url = row.get("url") or ""
         url_path_val = row.get("url_path") or ""
         case_type = row.get("type") or "unknown"
@@ -360,8 +360,6 @@ def _requeue(client) -> None:
         coverage_item_id = row.get("coverage_item_id")
         queue_key = row.get("queue_key") or ""
 
-        if method == "null":
-            method = "GET"
         if url == "null":
             url = ""
         if case_type == "null":
@@ -602,6 +600,7 @@ def _reclassify_retype(client, *, batch: int, retype_all: bool) -> None:
     from assess.lib.classify import classify_type
     from assess.lib.classify_buckets import CLASSIFIER_VERSION
     from assess.lib.classify_buckets import classify_row as _classify_row
+    from assess.lib.params import recorded_method
 
     rows = client.get_all_pages("work-items")
     scanned = 0
@@ -615,7 +614,7 @@ def _reclassify_retype(client, *, batch: int, retype_all: bool) -> None:
             continue
         scanned += 1
         old_type = row_type
-        method = row.get("method") or "GET"
+        method = recorded_method(row.get("method"))
         content_type = _reclassify_row_get(row, "content_type", "") or ""
         body_snippet = _reclassify_row_get(row, "body", "") or ""
         new_type = classify_type(method, row.get("url_path") or "", content_type, body_snippet)

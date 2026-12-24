@@ -462,7 +462,9 @@ vigil assess agent close <agent-id>
 `agent close` closes a dispatch whose handoff is `ready` or `blocked`, copies the handoff's
 finding slugs onto the dispatch, and records a `dispatch_closed_from_handoff` decision. With no
 final handoff, use `agent close <agent-id> --status failed --reason "<observed return>"` (nothing
-usable came back) or `--status blocked --reason "..."`. Reserve `agent done` for a dispatch that
+usable came back) or `--status blocked --reason "..."`. A lane that did finish its scope with its
+handoff left `checkpointed` closes completed once that checkpoint is promoted to `ready`; the close
+refusal prints the `agent handoff` payload that does it. Reserve `agent done` for a dispatch that
 has no handoff row to close from.
 
 ### Iteration-mode (dispatch_mode) Declaration

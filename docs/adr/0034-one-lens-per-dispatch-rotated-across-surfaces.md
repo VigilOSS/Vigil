@@ -6,10 +6,11 @@
 
 ## Context
 
-ADR 0009 stopped the operator from naming the bug: the operator supplies the surface and rules,
-and the specialist originates the hypothesis. Two gaps remained. Dispatches still carried menus
-of lenses, which a specialist works through shallowly, and they carried self-imposed restraints
-("don't enumerate", "use only data the app hands you") that cost real severity. In one recorded
+ADR 0009 keeps the operator from naming the bug: the operator supplies the surface and rules,
+and the specialist originates the hypothesis. Two further failure shapes cost depth: a dispatch
+that carries a menu of lenses, which a specialist works through shallowly, and a dispatch that
+carries self-imposed restraints ("don't enumerate", "use only data the app hands you") that cost
+real severity. In one recorded
 case an idea list aimed at the wrong bug class produced twelve dispatches and one Low.
 
 ## Decision

@@ -55,8 +55,11 @@ def register(subparsers) -> None:
     p.add_argument(
         "ids",
         nargs="+",
-        help="One or more backend row ids. Batch: every listed id gets the same "
-             "--status/--rationale/flags (resilient loop with a per-id failure tally).",
+        type=_row_id,
+        help="One or more backend row ids (positive integers, one per argument). "
+             "Batch: every listed id gets the same --status/--rationale/flags "
+             "(resilient loop with a per-id failure tally). A value that is not "
+             "a positive integer refuses the whole batch before anything is written.",
     )
     p.add_argument(
         "--status",
@@ -70,7 +73,7 @@ def register(subparsers) -> None:
     p.add_argument(
         "--rationale",
         required=True,
-        help="Reason for the resolution; appended to the existing rationale/notes for the audit trail. Required (surface: at most 4096 characters).",
+        help="Reason for the resolution; appended to the existing rationale/notes for the audit trail. Required; at most 4096 characters.",
     )
     p.add_argument(
         "--source-name",
@@ -91,6 +94,28 @@ def register(subparsers) -> None:
         ),
     )
     p.set_defaults(func=run)
+
+
+def _row_id(raw: str) -> int:
+    """argparse type for one row id: a positive integer, refused by name otherwise.
+
+    A shell that does not word-split an unquoted list (zsh's ``$IDS``) delivers
+    the whole list as one argument; refusing it here keeps it from becoming a
+    malformed URL that fails mid-batch.
+    """
+    token = raw.strip()
+    if token.isascii() and token.isdigit() and int(token) > 0:
+        return int(token)
+    hint = ""
+    if any(ch.isspace() for ch in raw):
+        hint = (
+            " It holds whitespace, so the shell passed a whole id list as one "
+            "argument: pass each id as its own argument (in zsh use an array or "
+            "${=IDS}, which split; a plain $IDS does not)."
+        )
+    raise argparse.ArgumentTypeError(
+        f"{raw!r} is not a row id (a positive integer).{hint}"
+    )
 
 
 def _fail(message: str) -> None:
@@ -131,7 +156,7 @@ def _validate(target_kind: str, status: str) -> None:
         )
 
 
-def _endpoint(target_kind: str, row_id: str) -> str:
+def _endpoint(target_kind: str, row_id: int | str) -> str:
     return f"surfaces/{row_id}" if target_kind == "surface" else f"coverage-items/{row_id}"
 
 
@@ -155,8 +180,11 @@ def run(args) -> None:
     _validate(target_kind, status)
     if not args.rationale.strip():
         _fail("--rationale must be non-empty")
-    if target_kind == "surface" and len(args.rationale) > 4096:
-        _fail("resolve surface: --rationale must be at most 4096 characters")
+    if len(args.rationale) > 4096:
+        _fail(
+            f"resolve {target_kind}: --rationale must be at most 4096 characters "
+            f"(got {len(args.rationale)}); nothing was written"
+        )
     if target_kind == "surface" and len(args.followup_condition) > 4096:
         _fail("resolve surface: --followup-condition must be at most 4096 characters")
     if (

@@ -419,3 +419,15 @@ def test_ingest_candidates_surface_refs_dropped_with_warning_on_service_only_res
     assert "dropping 1 surface_refs link(s)" in err
     assert "Created 0 surface link(s)" in out
     assert "skipped 1" in out
+
+
+def test_a_candidate_record_with_no_method_is_recorded_unknown_never_get(
+    tmp_path, monkeypatch, capsys
+):
+    record = {"url": "https://good.example.com/api/v1/voicemails/7/mark-deleted"}
+    records_file, fake_client = _single_record_setup(tmp_path, monkeypatch, record)
+
+    ingest_candidates.run(_ns(records_file, str(tmp_path)))
+
+    assert fake_client.observations[0]["method"] == "UNKNOWN"
+    assert "recorded with method UNKNOWN" in capsys.readouterr().err

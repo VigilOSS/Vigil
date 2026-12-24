@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 from collections import OrderedDict
@@ -11,6 +12,7 @@ from typing import Any
 from fastapi import HTTPException, status
 
 from ... import db
+from ...config import settings
 from ...finding_merge import strict_finding_id
 from ..artifact_index import _normalize_relative_path
 from ..events import _engagement_or_404
@@ -24,6 +26,7 @@ from ._common import (
     _serialize_finding_record,
 )
 from .coverage import coverage_readiness, web_uncovered_high_route_hosts
+from .dispatches import agent_close_command
 from .cvss import CvssVectorError, base_score
 from .findings import (
     _claim_review_status,
@@ -35,7 +38,9 @@ from .findings import (
 from .finding_snapshots import (
     closest_snapshot_path,
     code_snapshot_binding,
+    namesakes_list_read,
     snapshot_location_problem,
+    snapshot_namesakes,
 )
 from .links import _root_cause_link_metadata
 from .proofs import (
@@ -52,6 +57,39 @@ _MARKDOWN_PATH_REFERENCE_RE = re.compile(
     r"(?![A-Za-z0-9_.-])",
     re.IGNORECASE,
 )
+
+# A path component that is a template placeholder (`versions/NNNN/...`), not a name.
+_PLACEHOLDER_COMPONENT_RE = re.compile(r"N{3,}|X{3,}")
+
+
+def _note_markdown_citations(text: str) -> tuple[str, ...]:
+    """The markdown paths a note's text cites, without template placeholders.
+
+    A token that follows a `<...>` or `{...}` placeholder or a `$VAR` shell
+    variable is the tail of a template (`<slug>-rederivation.md` yields
+    `-rederivation.md`, `$ENGAGEMENT_DIR/report.md` yields
+    `ENGAGEMENT_DIR/report.md`), and so is a
+    token whose name starts with `-`; a component spelled as a placeholder run
+    (`NNNN`, `XXX`) names no directory. Neither cites a file.
+    """
+    cited: list[str] = []
+    for match in _MARKDOWN_PATH_REFERENCE_RE.finditer(text):
+        token = match.group(1)
+        start = match.start(1)
+        if start and text[start - 1] in ">}$":
+            continue
+        components = token.split("/")
+        if components[0].startswith("-") or any(
+            _PLACEHOLDER_COMPONENT_RE.fullmatch(component) for component in components
+        ):
+            continue
+        cited.append(token)
+    return tuple(cited)
+
+
+# How many same-named sealed files a citation blocker names; the rest are counted
+# in ``admitted_namesake_count`` and listed by ``admitted_namesakes_full_list``.
+READINESS_NAMESAKES_SHOWN = 10
 
 # The free-text ``details`` keys whose own schema descriptions TEACH the
 # ``<path>:<line>`` convention — ``details.sink``'s description is literally
@@ -507,6 +545,7 @@ def _details_citation_blockers(
     roster_cache: dict[tuple[int, int], list[str]] = {}
     basename_cache: dict[tuple[int, int], dict[str, list[str]]] = {}
     closest_cache: dict[tuple[int, int, str, bool], str | None] = {}
+    namesake_cache: dict[tuple[int, int, str], list[str]] = {}
     for row in candidates:
         binding = code_snapshot_binding(row)
         if binding is None:
@@ -544,43 +583,70 @@ def _details_citation_blockers(
                 seen.add((key, path, line, end_line))
                 if path in outside_by_repo[repo_id]:
                     continue
+                lookup_caches = {
+                    "roster_cache": roster_cache,
+                    "basename_cache": basename_cache,
+                    "closest_cache": closest_cache,
+                    "namesake_cache": namesake_cache,
+                }
                 file_row, problem = snapshot_location_problem(
                     connection, engagement_id, repo_id, generation, path, line,
-                    end_line=end_line, roster_cache=roster_cache, basename_cache=basename_cache,
-                    closest_cache=closest_cache, same_basename_only=True,
+                    end_line=end_line, same_basename_only=True, **lookup_caches,
                 )
                 if not problem:
                     continue
-                closest = (
-                    path
-                    if file_row is not None
-                    else closest_snapshot_path(
+                if file_row is not None:
+                    closest: str | None = path
+                    namesakes = [path]
+                else:
+                    if "/" not in path:
+                        continue
+                    closest = closest_snapshot_path(
+                        connection, engagement_id, repo_id, generation, path,
+                        same_basename_only=True, **lookup_caches,
+                    )
+                    if closest is None:
+                        continue
+                    namesakes = snapshot_namesakes(
                         connection, engagement_id, repo_id, generation, path,
                         roster_cache=roster_cache, basename_cache=basename_cache,
-                        closest_cache=closest_cache, same_basename_only=True,
+                        namesake_cache=namesake_cache,
                     )
+                update = (
+                    f"`vigil assess finding update {slug} --details-inline "
+                    f"'{{\"{key}\": \"...\"}}'`"
                 )
-                if file_row is None and (
-                    "/" not in path
-                    or closest is None
-                    or closest.rsplit("/", 1)[-1] != path.rsplit("/", 1)[-1]
-                ):
-                    continue
+                if len(namesakes) > 1:
+                    remedy = (
+                        "open each admitted namesake, find the one whose cited line "
+                        f"holds the cited code, and correct the citation to it with {update}"
+                    )
+                else:
+                    remedy = (
+                        f"correct the citation to the admitted location ({closest}) with "
+                        f"{update} once the cited code is confirmed at the cited line there"
+                    )
                 blockers.append(_item(
                     "finding_details_citation_unresolved",
                     f"finding {slug} cites {path}:{line} in details.{key}, "
                         f"but {problem}. The sealed generation is what a "
-                        "verifier opens, so correct the citation to the "
-                        f"admitted location ({closest}) with "
-                        f"`vigil assess finding update {slug} --details-inline "
-                        f"'{{\"{key}\": \"...\"}}'`, or re-review the finding "
-                        "against the current source if the code moved.",
+                        f"verifier opens, so {remedy}, or re-review the finding "
+                        "against the current source if the code moved. This gate "
+                        "re-checks only that the cited path is a file in the "
+                        "generation and the line lies inside it, not the code at "
+                        "that line.",
                     slug=slug,
                     title=row.get("title", ""),
                     detail_key=key,
                     path=path,
                     line=line,
                     closest_admitted_path=closest,
+                    admitted_namesakes=namesakes[:READINESS_NAMESAKES_SHOWN],
+                    admitted_namesake_count=len(namesakes),
+                    **(
+                        {"admitted_namesakes_full_list": namesakes_list_read(repo_id, path)}
+                        if len(namesakes) > READINESS_NAMESAKES_SHOWN else {}
+                    ),
                 ))
     return blockers
 
@@ -612,15 +678,118 @@ def _is_durable_markdown_path(path: str) -> bool:
     )
 
 
-def _cited_markdown_exists(engagement_root: Path, cited_path: str) -> bool:
-    """Return true only for a real citation contained by the engagement."""
-    root = engagement_root.resolve()
+def _contained_file(root: Path, cited_path: str) -> bool:
+    """Return true only for a real file ``cited_path`` names inside ``root``."""
     candidate = (root / cited_path).resolve()
     try:
         candidate.relative_to(root)
     except ValueError:
         return False
     return candidate.is_file()
+
+
+# Directories under the application agent root that hold no methodology a note
+# could cite: engagement run trees (the default engagements directory lives
+# here), generated client wrappers (dot directories) and build caches.
+_AGENT_TREE_SKIPPED_DIRS = frozenset({"engagements", "node_modules", "__pycache__"})
+
+
+class _MarkdownCitationRoots:
+    """Where a durable note's markdown citation may resolve.
+
+    The engagement's own router names the engagement directory as only the
+    run-artifact root: prompts, rules and references resolve through the
+    application root and its agent root, so a note citing
+    ``agent/rules/hunting.md`` (or ``hunting.md``, the name the rule is read
+    by) cites a present file. A bare file name or a path whose first directory
+    exists under no root also resolves by its tail inside the agent tree, which
+    is walked once per readiness call and only when such a citation occurs.
+    """
+
+    def __init__(self, engagement_root: Path) -> None:
+        self.roots = [
+            engagement_root.resolve(),
+            Path(settings.application_dir).expanduser().resolve(),
+            Path(settings.agent_source_dir).expanduser().resolve(),
+        ]
+        self._agent_markdown: list[str] | None = None
+
+    def describe(self) -> str:
+        engagement, application, agent = self.roots
+        return (
+            f"engagement directory ({engagement}), application root ({application}) "
+            f"or application agent root ({agent})"
+        )
+
+    def citation_form(self, cited_path: str) -> str:
+        """``bare_name``, ``partial_path`` (first directory under no root) or ``path``."""
+        if "/" not in cited_path:
+            return "bare_name"
+        first = cited_path.split("/", 1)[0]
+        if any((root / first).is_dir() for root in self.roots):
+            return "path"
+        return "partial_path"
+
+    def _agent_tree_markdown(self) -> list[str]:
+        if self._agent_markdown is None:
+            agent_root = self.roots[2]
+            found: list[str] = []
+            for directory, subdirs, files in os.walk(agent_root):
+                subdirs[:] = [
+                    name for name in subdirs
+                    if not name.startswith(".") and name not in _AGENT_TREE_SKIPPED_DIRS
+                ]
+                relative = Path(directory).relative_to(agent_root).as_posix()
+                prefix = "" if relative == "." else f"{relative}/"
+                found.extend(
+                    f"{prefix}{name}" for name in files
+                    if name.lower().endswith((".md", ".markdown"))
+                )
+            self._agent_markdown = found
+        return self._agent_markdown
+
+    def resolves(self, cited_path: str) -> bool:
+        if any(_contained_file(root, cited_path) for root in self.roots):
+            return True
+        if self.citation_form(cited_path) == "path":
+            return False
+        suffix = f"/{cited_path}"
+        return any(
+            candidate == cited_path or candidate.endswith(suffix)
+            for candidate in self._agent_tree_markdown()
+        )
+
+
+def _missing_cited_markdown_detail(
+    cited_path: str, form: str, roots: _MarkdownCitationRoots, candidates: list[str]
+) -> str:
+    """The advisory text for a citation no searched root resolves."""
+    if candidates:
+        named = ", ".join(candidates[:5])
+        if len(candidates) > 5:
+            named += f", and {len(candidates) - 5} more in registered_candidates"
+        candidate_text = f" Registered engagement artifacts ending in it: {named}."
+    else:
+        candidate_text = ""
+    if form == "path":
+        return (
+            f"markdown artifact '{cited_path}' is cited by durable engagement state "
+            f"but resolves to no file from the {roots.describe()}.{candidate_text} "
+            "Restore it or correct the citations before treating the referenced "
+            "backlog or evidence as empty."
+        )
+    what = (
+        "by file name alone"
+        if form == "bare_name"
+        else f"by a partial path (its first directory '{cited_path.split('/', 1)[0]}' "
+        "exists under no searched root)"
+    )
+    return (
+        f"markdown artifact '{cited_path}' is cited by durable engagement state {what}, "
+        f"and it resolves to no file from the {roots.describe()}, nor by name inside "
+        "the application agent tree. An unqualified citation does not show the file is "
+        f"missing.{candidate_text} Cite it by its path from the engagement directory."
+    )
 
 
 
@@ -701,7 +870,7 @@ def _indexed_note_citations(
             ).fetchall()
         }
         for artifact_id in batch:
-            computed = tuple(_MARKDOWN_PATH_REFERENCE_RE.findall(texts.get(artifact_id, "")))
+            computed = _note_markdown_citations(texts.get(artifact_id, ""))
             if artifact_id in texts:
                 _cache_note_citations(missing[artifact_id], computed)
             citations[artifact_id] = computed
@@ -1358,10 +1527,10 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
     # A terminal verdict reached on the operator's OWN out-of-snapshot evidence
     # cites no proof receipt, so every receipt-shaped check below passes it in
     # silence and the verdict reads exactly like a dispatch-verified one. ADR
-    # 0019 lets the operator weaken a gate over their own engagement; what it
+    # 0043 lets the operator weaken this gate over their own engagement; what it
     # does not permit is doing so invisibly, so readiness names the finding and
     # the intel row the waiver rests on. ADVISORY, never a blocker: the waiver
-    # is legitimate, and gating it would take back the authority ADR 0019
+    # is legitimate, and gating it would take back the authority ADR 0043
     # grants. Read across every non-merged finding, not just the reportable
     # candidates, because an operator-authority ``false_positive`` leaves the
     # report entirely and is the most consequential waiver of the three.
@@ -1488,13 +1657,22 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
         # finding that carries no reproduction at all, while this one says the
         # steps cannot be told apart from a reconstruction — real, but not worth
         # gating every finding recorded before ``repro_runs`` existed. It fires
-        # only where there is something to back up, and never for a source-derived
-        # code finding, whose steps are backed by its source proof receipts.
+        # only where there is something to back up, and never for a finding whose
+        # current verdict rests only on source_observation receipts (a
+        # source-derived file finding, or a statically verified one at a URL):
+        # no command run stands behind such a verdict, so none can be cited.
+        row_receipt_kinds = [
+            str(receipt.get("evidence_kind") or "")
+            for receipt in current_receipts.get(int(row["id"])) or []
+        ]
+        source_only = bool(row_receipt_kinds) and all(
+            kind == "source_observation" for kind in row_receipt_kinds
+        )
         if (
             not is_blue
             and details.get("steps_to_reproduce")
             and not details.get("repro_runs")
-            and row.get("reproduction_basis") != "source"
+            and not source_only
         ):
             advisories.append(_item(
                 "finding_repro_runs_missing",
@@ -1693,6 +1871,7 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
             connection, engagement_id, markdown_artifacts
         )
         missing_citations: dict[str, set[str]] = {}
+        citation_roots = _MarkdownCitationRoots(engagement_root)
         for artifact in markdown_artifacts.values():
             artifact_path = str(artifact["relative_path"])
             if not bool(artifact.get("present")):
@@ -1723,19 +1902,28 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
                     path=artifact_path,
                 ))
             for cited_path in note_citations[int(artifact["id"])]:
-                if cited_path == artifact_path or _cited_markdown_exists(
-                    engagement_root, cited_path
-                ):
+                if cited_path in missing_citations:
+                    missing_citations[cited_path].add(artifact_path)
                     continue
-                missing_citations.setdefault(cited_path, set()).add(artifact_path)
+                if cited_path == artifact_path or citation_roots.resolves(cited_path):
+                    continue
+                missing_citations[cited_path] = {artifact_path}
         for cited_path, citing_paths in sorted(missing_citations.items()):
+            citation_form = citation_roots.citation_form(cited_path)
+            registered_candidates = sorted(
+                path for path in artifact_ids_by_path
+                if citation_form != "path" and path.endswith(f"/{cited_path}")
+            )
             advisories.append(_item(
                 "missing_cited_markdown_artifact",
-                f"markdown artifact '{cited_path}' is cited by durable engagement state "
-                    f"but is absent on disk. Restore it or correct the citations before treating "
-                    "the referenced backlog or evidence as empty.",
+                _missing_cited_markdown_detail(
+                    cited_path, citation_form, citation_roots, registered_candidates
+                ),
                 path=cited_path,
                 cited_by=sorted(citing_paths),
+                citation_form=citation_form,
+                searched_roots=[str(root) for root in citation_roots.roots],
+                registered_candidates=registered_candidates,
             ))
         for row in candidates:
             slug = str(row.get("slug", ""))
@@ -1767,7 +1955,7 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
                             f"index last saw nothing at that path. VERIFY the path first — do NOT recreate "
                             f"or overwrite anything there. If the evidence IS present, re-index it with "
                             f"`vigil assess artifact register {linked_evidence_artifact.get('relative_path', '')} --finding {slug}` "
-                            f"(a directory of captured evidence is valid). If it genuinely moved, repoint "
+                            f"(the index accepts a directory; a final submission export needs one file). If it genuinely moved, repoint "
                             f"the finding via "
                             f"`vigil assess finding update {slug} --evidence-ref <relative-path>`.",
                         slug=slug,
@@ -1814,7 +2002,7 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
                         f"last saw nothing at that path. VERIFY the path first — do NOT recreate or "
                         f"overwrite anything there. If the evidence IS present, re-index it with "
                         f"`vigil assess artifact register {indexed_evidence_ref} --finding {slug}` "
-                        f"(a directory of captured evidence is valid). If it genuinely moved, repoint "
+                        f"(the index accepts a directory; a final submission export needs one file). If it genuinely moved, repoint "
                         f"the finding via "
                         f"`vigil assess finding update {slug} --evidence-ref <relative-path>`.",
                     slug=slug,
@@ -1839,38 +2027,93 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
         # to a reportable finding slug. The schema legitimately permits
         # evidence/access/credential links (relation != 'step'); those attach
         # supporting context, not path steps, so they must NOT be flagged as
-        # unlinked finding-steps.
+        # unlinked finding-steps. No verb removes a chain link (a record-chain
+        # re-record adds or updates links and never drops one), so a step whose
+        # finding was later killed or merged is stated as an advisory rather
+        # than a blocker nothing could clear.
         chain_links = connection.execute(
             """
-            SELECT chains.chain_key, links.entity_kind, links.entity_ref
+            SELECT chains.chain_key, links.entity_kind, links.entity_ref,
+                findings.status AS finding_status,
+                findings.verification_status AS finding_verification_status,
+                merged.slug AS merged_into_slug
             FROM assessment_attack_chain_links AS links
             JOIN assessment_attack_chains AS chains ON chains.id = links.chain_id
+            LEFT JOIN assessment_findings AS findings
+              ON findings.engagement_id = links.engagement_id
+             AND findings.slug = links.entity_ref
+            LEFT JOIN assessment_findings AS merged
+              ON merged.id = findings.merged_into_finding_id
             WHERE links.engagement_id = ?
               AND links.relation = 'step'
             """,
             (engagement_id,),
         ).fetchall()
+        no_link_removal = (
+            "a step cannot be taken off a chain (`vigil assess record-chain` adds or "
+            "updates links and never drops one)"
+        )
         for link in chain_links:
             if str(link["entity_kind"]) != "finding":
                 blockers.append(_item(
                     "chain_step_not_finding_linked",
                     f"chain step entity_kind={link['entity_kind']} must link to a "
-                        "finding slug; read the chain with `vigil assess chain list` and "
-                        "re-record it with finding steps through `vigil assess "
-                        "record-chain <agent> <chain.json>`",
+                        "finding slug; read the chain with `vigil assess chain list`. "
+                        f"Re-recording the chain does not clear this: {no_link_removal}.",
                     chain_key=link["chain_key"],
                 ))
                 continue
             entity_ref = str(link["entity_ref"] or "")
-            if not entity_ref or entity_ref not in candidate_slugs:
-                blockers.append(_item(
-                    "chain_step_missing_finding",
-                    f"finding step {entity_ref or '<empty>'} is not reportable; read "
-                        f"it with `vigil assess finding get {entity_ref or '<slug>'}` and "
-                        "verify or promote it, or re-record the chain without it through "
-                        "`vigil assess record-chain <agent> <chain.json>`",
+            if entity_ref and entity_ref in candidate_slugs:
+                continue
+            finding_status = str(link["finding_status"] or "")
+            if entity_ref and finding_status in {"false_positive", "merged"}:
+                merged_into = str(link["merged_into_slug"] or "")
+                if finding_status == "merged":
+                    retired = (
+                        f"was merged into {merged_into}" if merged_into else "was merged"
+                    )
+                    follow_up = (
+                        f"; its claim now lives in {merged_into}, so if the chain "
+                        f"depends on it, re-record the chain naming {merged_into} as a step"
+                        if merged_into else ""
+                    )
+                else:
+                    retired = "was killed (false_positive)"
+                    follow_up = ""
+                advisories.append(_item(
+                    "chain_step_finding_retired",
+                    f"chain {link['chain_key']} step {entity_ref} {retired}. It is not a "
+                        "report section, so the chain names it by reference; confirm the "
+                        "chain's path still holds without it (`vigil assess chain list`)"
+                        f"{follow_up}. Not a report blocker: {no_link_removal}.",
                     chain_key=link["chain_key"],
+                    slug=entity_ref,
+                    workflow_status=finding_status,
+                    merged_into_slug=merged_into or None,
                 ))
+                continue
+            if entity_ref and finding_status:
+                state = (
+                    f" (workflow_status={finding_status}, verification_status="
+                    f"{link['finding_verification_status']})"
+                )
+                remedy = (
+                    f"read it with `vigil assess finding get {entity_ref}` and verify or "
+                    "promote it. A step whose finding is killed (false_positive) or merged "
+                    "is reported as an advisory instead"
+                )
+            else:
+                state = " (no finding in this engagement has that slug)"
+                remedy = "read the chain with `vigil assess chain list`"
+            blockers.append(_item(
+                "chain_step_missing_finding",
+                f"finding step {entity_ref or '<empty>'} is not reportable{state}; "
+                    f"{remedy}. Re-recording the chain does not clear this: "
+                    f"{no_link_removal}.",
+                chain_key=link["chain_key"],
+                slug=entity_ref or None,
+            ))
 
         handoff_rows = connection.execute(
             """
@@ -1909,7 +2152,8 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
 
         stale_ready = connection.execute(
             """
-            SELECT dispatches.agent_id, dispatches.agent_role, handoffs.handoff_status
+            SELECT dispatches.id, dispatches.agent_id, dispatches.agent_role,
+                   handoffs.handoff_status
             FROM assessment_dispatches AS dispatches
             JOIN assessment_dispatch_handoffs AS handoffs
               ON handoffs.engagement_id = dispatches.engagement_id
@@ -1925,7 +2169,7 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
                 "stale_dispatch_ready_handoff",
                 f"{row['agent_role']} dispatch {row['agent_id']} has a "
                     f"{row['handoff_status']!r} handoff but is still in-progress. "
-                    f"Close with `vigil assess agent close {row['agent_id']}` "
+                    f"Close with `{agent_close_command(str(row['agent_id']), int(row['id']))}` "
                     "or bulk-close ready/blocked stales with "
                     "`vigil assess agent reconcile-stale`.",
                 agent_id=row["agent_id"],
@@ -1940,7 +2184,7 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
         # (1) uncovered_high_route_hosts — an in-scope real-app host (recorded
         # routes, or an API/auth/GraphQL surface) that no verified or blocked
         # finding, tested-clean host verdict, or completeness deferral clears
-        # (ADR 0011 as amended by ADR 0049).
+        # (ADR 0011).
         for row in web_uncovered_high_route_hosts(engagement_id):
             host = str(row.get("host", ""))
             blockers.append(_item(
@@ -2073,8 +2317,13 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
                 advisories.append(_item(
                     "killed_finding_settling_test_outstanding",
                     f"killed finding {slug} names a settling test that was never "
-                        f"run: {blocked_items}. If the experiment could not start, "
-                        "`--status blocked` keeps it visible instead.",
+                        f"run: {blocked_items.rstrip('.')}. If the experiment could not start, "
+                        "`--status blocked` keeps it visible instead. If nothing is owed "
+                        "after all, remove details.required_followup by sending the complete "
+                        "details object without it: `vigil assess finding update "
+                        f"{slug} --details-replace --details-inline '<details without "
+                        "required_followup>' --expected-row-version <n>` (a details merge "
+                        "cannot remove a key).",
                     slug=slug,
                     title=title,
                 ))
@@ -2126,7 +2375,7 @@ def _report_record(record: dict[str, Any], report_id: str) -> dict[str, Any]:
     # The waiver behind the verdict, projected to the top level beside
     # ``verification_status`` because that field alone cannot tell a
     # dispatch-verified `downgraded` from one the operator reached on their own
-    # out-of-snapshot evidence. ADR 0019 lets the operator weaken a gate over
+    # out-of-snapshot evidence. ADR 0043 lets the operator weaken this gate over
     # their own engagement; delivering the result as indistinguishable from
     # proof is the laundering that permission does not extend to. The WHOLE
     # stamp travels — ``intel_id`` and ``reason`` are what make the verdict

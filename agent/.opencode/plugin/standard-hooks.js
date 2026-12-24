@@ -14,7 +14,8 @@
 //       logged. Off the tool's path: a logging failure never fails or delays the
 //       call (see the logger queue below), and a row the logger did not finish is
 //       kept in the engagement's `.vigil-activity-unrecorded.jsonl`.
-//   - session compaction  -> scripts/hooks/pre-compact.sh steers the native summary.
+//   - session compaction  -> scripts/hooks/pre-compact.sh steers the native summary;
+//       a specialist or child session's summary gets the specialist contract.
 //   - session context     -> scripts/hooks/post-compact-resume.sh, run once per
 //       visible native summary for the operator session; its text is repeated on
 //       later requests for that summary.
@@ -414,13 +415,33 @@ function contextHook(path, payload) {
 const hookFailure = (error) => error.killed ? `did not finish within ${HOOK_TIMEOUT_MS} ms`
   : Number.isInteger(error.code) ? `exited ${error.code}` : error.signal ? `ended on ${error.signal}` : error.message
 
+// The operator entrypoints the renderer ships as OpenCode primaries: `operator` and its
+// opposite-tier sibling (render-operator-prompts.sh opencode_variant_name_suffix). Every other
+// agent is a specialist.
+const operatorAgent = (name) => /^operator(?:-pro|-flash)?$/.test(String(name ?? ""))
+
+// The native agent a summary belongs to when it is not the operator's root session
+// ("" for the operator), so pre-compact.sh steers a specialist's summary as its own.
+async function specialistAgent(event) {
+  if (!operatorAgent(event.agent)) return text(event.agent) ? event.agent : "specialist"
+  try {
+    const info = await host.session.get({ sessionID: event.sessionID })
+    return info?.id === event.sessionID && info.parentID ? "subagent" : ""
+  } catch (error) {
+    console.error(`[vigil] compaction of ${event.sessionID} could not read its session; steering it as the operator's: ${error.message}`)
+    return ""
+  }
+}
+
 // Extends a native summary request with the preservation contract. Empty output means
 // no live engagement; an unresolvable hook is already reported by resolveHook.
 async function compacting(event) {
   const path = resolveHook("pre-compact.sh")
   if (!path) return
   try {
-    const contract = await contextHook(path, { hook_event_name: "PreCompact", trigger: "native" })
+    const agentType = await specialistAgent(event)
+    const contract = await contextHook(path, { hook_event_name: "PreCompact", trigger: "native",
+      ...(agentType ? { agent_type: agentType } : {}) })
     if (contract.trim()) event.system.push({ type: "text", text: contract })
   } catch (error) {
     console.error(`[vigil] pre-compact.sh failed: ${String(error.stderr || error.message).trim()}`)
@@ -451,7 +472,7 @@ async function runRecovery(entry, path) {
 }
 // Operator recovery after a native summary. A specialist or child session gets none.
 async function restoring(event) {
-  if (event.agent !== "operator") return
+  if (!operatorAgent(event.agent)) return
   const info = await host.session.get({ sessionID: event.sessionID })
   if (info?.id !== event.sessionID || info.parentID) return
   let messages = await host.session.context({ sessionID: event.sessionID })

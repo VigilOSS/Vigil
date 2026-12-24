@@ -28,6 +28,24 @@ def default_runtime_container() -> str:
     return os.environ.get("VIGIL_RUNTIME_CONTAINER", "vigil")
 
 
+# Characters that break the URL path every per-agent_id route addresses a
+# dispatch by (`dispatches/{agent_id}`, `dispatch-handoffs/{agent_id}`).
+# Mirrors the backend's `state_manager/dispatches.py:addressable_agent_id_problem`;
+# pinned by orchestrator/backend/tests/test_addressable_agent_id_mirror.py.
+_PATH_BREAKING_AGENT_ID_CHARACTERS = frozenset("/\\?#%")
+
+
+def addressable_agent_id_problem(agent_id: str) -> str:
+    """Why no per-agent_id route can address ``agent_id`` (e.g. "contains '/'"), or ``""``."""
+    bad = sorted({
+        repr(char) for char in agent_id
+        if char in _PATH_BREAKING_AGENT_ID_CHARACTERS or char.isspace() or not char.isprintable()
+    })
+    if bad:
+        return f"contains {', '.join(bad)}"
+    return "is a path segment" if agent_id in {".", ".."} else ""
+
+
 class AssessError(Exception):
     """Raised on non-recoverable API errors."""
     pass
@@ -666,6 +684,16 @@ class AssessmentClient:
 
             except AssessError:
                 raise
+            except http.client.InvalidURL as exc:
+                # http.client validates the request line before writing a byte,
+                # so this is the caller's malformed path, not a transport failure
+                # or an uncertain write; retrying cannot change it.
+                self._reset_conn()
+                raise AssessError(
+                    f"{method.upper()} {path!r}: the request path is not a valid URL "
+                    f"({exc}); nothing was sent. A path holding whitespace usually "
+                    "means an id list reached the command as one argument."
+                ) from exc
             except (ConnectionError, socket.error, http.client.HTTPException, OSError) as exc:
                 last_error = exc
                 stale_keepalive_drop = reused_conn and isinstance(
@@ -1007,10 +1035,33 @@ class AssessmentClient:
         )
 
     def update_dispatch(self, agent_id: str, patch: dict) -> dict:
+        if addressable_agent_id_problem(agent_id):
+            # No path segment carries this agent_id: write the listed row by id.
+            row = self.get_dispatch(agent_id)
+            if row is None:
+                raise AssessError(
+                    f"dispatch not found: no dispatch has agent_id {agent_id!r}; list them "
+                    "with `vigil assess agent list`"
+                )
+            return require_write_result(
+                self.patch(f"dispatches/by-id/{int(row['id'])}", patch),
+                operation="update dispatch",
+                expected={"id": int(row["id"]), "agent_id": agent_id},
+                positive_ids=("id",),
+            )
         return require_write_result(
             self.patch(f"dispatches/{agent_id}", patch),
             operation="update dispatch",
             expected={"agent_id": agent_id},
+            positive_ids=("id",),
+        )
+
+    def update_dispatch_by_id(self, dispatch_id: int, patch: dict) -> dict:
+        """The same write addressed by numeric id, for an agent_id no path can carry."""
+        return require_write_result(
+            self.patch(f"dispatches/by-id/{int(dispatch_id)}", patch),
+            operation="update dispatch",
+            expected={"id": int(dispatch_id)},
             positive_ids=("id",),
         )
 
@@ -1031,8 +1082,28 @@ class AssessmentClient:
         rows = self.get(endpoint)
         return _require_read_shape(rows, endpoint=endpoint, expected=list)
 
+    @staticmethod
+    def _listed_row(rows: list[Any], field: str, value: Any) -> dict | None:
+        """The listed row whose ``field`` equals ``value``.
+
+        The read for a dispatch or handoff no per-agent_id path can address (an
+        agent_id registered before such ids were refused). Callers walk the
+        listing to exhaustion and this matches exactly; agent_id and id are
+        unique per engagement, so at most one row matches.
+        """
+        for row in rows:
+            if isinstance(row, dict) and row.get(field) == value:
+                return row
+        return None
+
     def get_dispatch(self, agent_id: str) -> dict | None:
+        if addressable_agent_id_problem(agent_id):
+            return self._listed_row(self.get_all_pages("dispatches"), "agent_id", agent_id)
         return self._get_row(f"dispatches/{agent_id}")
+
+    def get_dispatch_by_id(self, dispatch_id: int) -> dict | None:
+        """The dispatch with this numeric id (the `id` `agent list` prints), or ``None``."""
+        return self._listed_row(self.get_all_pages("dispatches"), "id", int(dispatch_id))
 
     def list_dispatches(self, **filters: Any) -> list[dict]:
         return self._list_rows("dispatches", filters)
@@ -1098,6 +1169,20 @@ class AssessmentClient:
             return self.update_handoff(str(agent_id), patch)
 
     def update_handoff(self, agent_id: str, patch: dict) -> dict:
+        problem = addressable_agent_id_problem(agent_id)
+        if problem:
+            # Handoff writes have no by-id route, so say what does reach the row
+            # instead of sending a request the router cannot match.
+            row = self.get_dispatch(agent_id)
+            dispatch_id = row.get("id") if row else None
+            target = dispatch_id if type(dispatch_id) is int else "<id from `vigil assess agent list`>"
+            raise AssessError(
+                f"handoff of agent_id {agent_id!r} cannot be updated: the agent_id {problem}, "
+                "and every handoff write addresses it in the URL path. Close its dispatch with "
+                f"`vigil assess agent close --dispatch-id {target}` (it consumes a ready or "
+                "blocked handoff; add --status failed|blocked --reason \"<observed state>\" "
+                "for an observed return)."
+            )
         return require_write_result(
             self.patch(f"dispatch-handoffs/{agent_id}", patch),
             operation="update handoff",
@@ -1106,6 +1191,10 @@ class AssessmentClient:
         )
 
     def get_handoff(self, agent_id: str) -> dict | None:
+        if addressable_agent_id_problem(agent_id):
+            return self._listed_row(
+                self.get_all_pages("dispatch-handoffs"), "agent_id", agent_id
+            )
         return self._get_row(f"dispatch-handoffs/{agent_id}")
 
     def list_handoffs(self, **filters: Any) -> list[dict]:

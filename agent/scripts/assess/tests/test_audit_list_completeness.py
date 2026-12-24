@@ -384,3 +384,22 @@ def test_coverage_attempts_rejects_malformed_envelope(
 
     with pytest.raises(AssessError, match="coverage --attempts: malformed backend response"):
         coverage._run_attempts(args, _config())
+
+
+def test_artifact_search_linked_finding_sends_the_exact_link_filter(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class Client(_PagedClient):
+        rows = [_artifact_row(1), _artifact_row(2), _artifact_row(3)]
+        endpoints: list[str] = []
+
+    monkeypatch.setattr(artifact, "AssessmentClient", Client)
+    monkeypatch.setattr(artifact, "load_config", lambda _path: _config())
+    args = _args(artifact, "artifact", ["search", "--linked-finding", "VA-002", "--limit", "2", "--json"])
+
+    args.func(args)
+
+    captured = capsys.readouterr()
+    assert parse_qs(urlparse(Client.endpoints[0]).query)["linked_finding"] == ["VA-002"]
+    assert "artifact search --linked-finding VA-002 --limit 2 --offset 2" in captured.err

@@ -6,6 +6,7 @@ import sys
 
 from assess.lib.client import AssessmentClient, require_write_result, verdict_effect_line
 from assess.lib.config import load_config
+from assess.lib.write_envelope import print_write_envelope_notes
 
 
 def register(subparsers) -> None:
@@ -71,5 +72,6 @@ def run(args) -> None:
     effect = verdict_effect_line("finding merge", args.target_slug, result)
     if effect:
         print(effect, file=sys.stderr)
+    print_write_envelope_notes("finding merge", result)
 
     print(f"Merged {args.source_slug} into {args.target_slug}")

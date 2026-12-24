@@ -1059,11 +1059,16 @@ _DEFAULT_NONCE_LENGTH = 16
 # recorded nonce is a substring of it (handles both shapes). A bare
 # ``<nonce>.oob.example.com`` is NOT minted anymore — it never reaches the
 # per-client log ``poll`` reads (see :func:`callback_urls`).
+# ``remote`` is whatever interactsh recorded as the source: one address, or for a
+# relayed HTTP hit the X-Forwarded-For chain (``client, proxy``), which can hold
+# any text a client sent, `` at <timestamp>`` included. So the observed time is
+# only the timestamp-shaped tail of the line, and ``_source_hops`` keeps only
+# the chain's IP-address entries.
 _INTERACTSH_VERBOSE_RE = re.compile(
     r"Received\s+(?P<protocol>[A-Za-z0-9]+)\s+interaction"
     r"(?:\s*\((?P<qtype>[^)]*)\))?"
-    r".*?\bfrom\s+(?P<remote>[0-9a-fA-F:.]+)"
-    r"(?:\s+at\s+(?P<observed>.+?))?\s*$",
+    r".*?\bfrom\s+(?P<remote>\S.*?)"
+    r"(?:\s+at\s+(?P<observed>\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}\S*))?\s*$",
     re.IGNORECASE,
 )
 
@@ -1088,11 +1093,22 @@ class OobInteraction:
     nonce: str = ""
 
 
-# A callback from one of these source classes came from the operator side of the
-# wire (the Kali runtime, its Docker network or the host resolving the payload
-# itself), not from the target reaching out.
+# Where a callback's true source can be read. HTTP crosses the relay edge
+# (Caddy -> frps HTTP vhost -> frpc), and frps appends the peer it saw to
+# X-Forwarded-For; interactsh-server records that header as the remote address
+# (`-origin-ip-header`, see `_server_watch_source`). An HTTP hit whose source
+# is still non-public came from the runtime, its Docker network or the host
+# fetching directly, unless the relay edge itself saw a private client.
 SELF_RESOLUTION_SOURCE_CLASSES = frozenset({"private", "loopback", "link_local"})
 SELF_RESOLUTION_MARKER = "(private/runtime source: likely self-resolution)"
+# DNS reaches interactsh through the edge DNS forwarder and frp's UDP proxy,
+# neither of which carries the querier's address: every relayed lookup, a
+# target's and the runtime's own alike, arrives from the runtime's frpc hop.
+RELAY_HOP_SOURCE_CLASS = "relay_hop"
+RELAY_HOP_MARKER = (
+    "(relay hop: true source unknown; relayed DNS arrives from the runtime's own "
+    "address, so target and self lookups look the same)"
+)
 
 # RFC 1918 plus IPv6 unique-local. Docker's default bridge and address pools
 # (172.17.0.0/16 onward, 192.168.0.0/16) and Docker Desktop's VM network sit
@@ -1119,13 +1135,21 @@ def _parse_source_ip(address: str) -> ipaddress.IPv4Address | ipaddress.IPv6Addr
     return ip
 
 
-def classify_source_address(address: str) -> str:
-    """Classify a callback's remote address: ``loopback``, ``link_local``,
-    ``private`` (RFC 1918 / unique-local, Docker bridges included), ``public``,
-    or ``unknown`` when it is empty or not an IP address.
+def _source_hops(remote_address: str) -> str:
+    """The IP-address entries of a recorded remote address, in order.
 
-    The first three are :data:`SELF_RESOLUTION_SOURCE_CLASSES`: a hit from them
-    is most likely the runtime resolving or fetching its own payload."""
+    A relayed hit's X-Forwarded-For chain carries whatever a client sent left
+    of the hops the relay appended; an entry that is not an IP address
+    (``unknown``, free text) is dropped rather than stored or printed."""
+    hops = [hop.strip() for hop in (remote_address or "").split(",")]
+    return ", ".join(hop for hop in hops if _parse_source_ip(hop) is not None)
+
+
+def classify_source_address(address: str) -> str:
+    """Classify one address: ``loopback``, ``link_local``, ``private`` (RFC 1918 /
+    unique-local, Docker bridges included), ``public``, or ``unknown`` when it is
+    empty or not an IP address. :func:`classify_callback_source` applies it to a
+    callback."""
     ip = _parse_source_ip(address)
     if ip is None:
         return "unknown"
@@ -1138,8 +1162,37 @@ def classify_source_address(address: str) -> str:
     return "public"
 
 
-def self_resolution_suffix(source_class: str) -> str:
-    """The text-output marker for a hit whose source class is self-resolution."""
+def callback_source_address(remote_address: str) -> str:
+    """The source address in interactsh's recorded remote address.
+
+    A relayed HTTP hit records the X-Forwarded-For chain. Reading from the
+    right, private and loopback entries are the relay's own hops and the first
+    public entry is the peer the relay edge saw; entries left of it are only
+    what the client claimed. A chain with no public entry yields its first
+    entry. A single address is returned as is."""
+    hops = [hop.strip() for hop in (remote_address or "").split(",") if hop.strip()]
+    if len(hops) <= 1:
+        return hops[0] if hops else ""
+    for hop in reversed(hops):
+        if classify_source_address(hop) == "public":
+            return hop
+    return hops[0]
+
+
+def classify_callback_source(protocol: str, remote_address: str) -> str:
+    """A callback's ``source_class``: the :func:`classify_source_address` class
+    of its :func:`callback_source_address`, except that a DNS hit from a
+    non-public address is ``relay_hop`` (true source unknown)."""
+    source_class = classify_source_address(callback_source_address(remote_address))
+    if (protocol or "").lower() == "dns" and source_class in SELF_RESOLUTION_SOURCE_CLASSES:
+        return RELAY_HOP_SOURCE_CLASS
+    return source_class
+
+
+def source_class_suffix(source_class: str) -> str:
+    """The text-output marker for a relay-hop or self-resolution source class."""
+    if source_class == RELAY_HOP_SOURCE_CLASS:
+        return f" {RELAY_HOP_MARKER}"
     return f" {SELF_RESOLUTION_MARKER}" if source_class in SELF_RESOLUTION_SOURCE_CLASSES else ""
 
 
@@ -1327,7 +1380,9 @@ def _parse_json_interaction(line: str) -> OobInteraction | None:
         protocol=str(payload.get("protocol") or "").lower(),
         full_host=full_host,
         label=label,
-        remote_address=str(payload.get("remote-address") or payload.get("remote-addr") or ""),
+        remote_address=_source_hops(
+            str(payload.get("remote-address") or payload.get("remote-addr") or "")
+        ),
         query_type=str(payload.get("q-type") or payload.get("query-type") or ""),
         observed_at=str(payload.get("timestamp") or ""),
         raw_line=line,
@@ -1355,7 +1410,7 @@ def _parse_verbose_interaction(line: str) -> OobInteraction | None:
         protocol=match.group("protocol").lower(),
         full_host=full_host,
         label=label,
-        remote_address=match.group("remote") or "",
+        remote_address=_source_hops(match.group("remote") or ""),
         query_type=(match.group("qtype") or "").strip(),
         observed_at=(match.group("observed") or "").strip(),
         raw_line=line,
@@ -2094,8 +2149,13 @@ while True:
         subprocess.run(["pkill", "-f", "interactsh-server"], check=False)
         current_ip = new_ip
         log = open("/data/oob/server.log", "ab", buffering=0)
+        # HTTP arrives through the relay from frpc's address; frps's HTTP vhost
+        # appends the peer it saw to X-Forwarded-For, which becomes the source.
         process = subprocess.Popen(
-            ["interactsh-server", "-d", DOMAIN, "-listen-ip", "0.0.0.0", "-ip", current_ip, "-skip-acme", "-v", "-debug"],
+            [
+                "interactsh-server", "-d", DOMAIN, "-listen-ip", "0.0.0.0", "-ip", current_ip,
+                "-origin-ip-header", "X-Forwarded-For", "-skip-acme", "-v", "-debug",
+            ],
             stdout=log,
             stderr=subprocess.STDOUT,
         )

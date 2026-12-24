@@ -276,3 +276,62 @@ def test_same_verifier_replacing_evidence_type_requires_review(client, confirmed
     finding = client.get(f'{BASE}/findings/VA-905').json()
     assert finding['verification_status'] == 'confirmed'
     assert finding['verification_audit']['claim_review_pending'] is True
+
+
+def _unmet_exemption(response) -> str:
+    [advisory] = [
+        row for row in response.json()['advisories'] if row['kind'] == 'enrichment_exemption_unmet'
+    ]
+    return advisory['detail']
+
+
+@pytest.mark.parametrize(('editor', 'condition'), [
+    (None, 'dispatch_agent_id'),
+    ('HUNT-1', 'VERIFY-1'),
+])
+def test_a_claim_review_names_the_enrichment_condition_the_write_missed(
+    client, confirmed, editor, condition,
+):
+    body = {'details': {'steps_to_reproduce': ['Run the Acme request']}}
+    if editor:
+        body['dispatch_agent_id'] = editor
+    response = client.patch(f'{BASE}/findings/VA-905', json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()['verification_effect'] == 'claim_review'
+    assert condition in _unmet_exemption(response)
+
+
+def test_a_claim_review_names_a_non_prefix_reproduction_edit(client, confirmed):
+    original = ['Request the Acme object', 'Observe the Acme response']
+    assert client.patch(f'{BASE}/findings/VA-905', json={
+        'dispatch_agent_id': 'VERIFY-1', 'details': {'steps_to_reproduce': original},
+    }).status_code == 200
+    response = client.patch(f'{BASE}/findings/VA-905', json={
+        'dispatch_agent_id': 'VERIFY-1', 'details': {'steps_to_reproduce': list(reversed(original))},
+    })
+    assert response.status_code == 200, response.text
+    detail = _unmet_exemption(response)
+    assert 'details.steps_to_reproduce' in detail
+    assert 'prefix' in detail
+
+
+def test_a_claim_review_names_an_already_pending_review(client, confirmed):
+    assert client.patch(f'{BASE}/findings/VA-905', json={
+        'dispatch_agent_id': 'HUNT-1', 'details': {'steps_to_reproduce': ['Run the Acme request']},
+    }).status_code == 200
+    response = client.patch(f'{BASE}/findings/VA-905', json={
+        'dispatch_agent_id': 'VERIFY-1',
+        'details': {'steps_to_reproduce': ['Run the Acme request', 'Observe the Acme response']},
+    })
+    assert response.status_code == 200, response.text
+    assert 'claim review is already pending' in _unmet_exemption(response)
+
+
+def test_a_qualifying_enrichment_carries_no_unmet_exemption_advisory(client, confirmed):
+    response = client.patch(f'{BASE}/findings/VA-905', json={
+        'dispatch_agent_id': 'VERIFY-1', 'details': {'steps_to_reproduce': ['Run the Acme request']},
+    })
+    assert response.status_code == 200, response.text
+    assert not [
+        row for row in response.json()['advisories'] if row['kind'] == 'enrichment_exemption_unmet'
+    ]

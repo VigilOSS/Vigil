@@ -2,8 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-24
-- Amends: [ADR 0045](0045-report-writer-deliverables-pass-independent-qc.md), whose rule that a
-  verdict stays current only while every packet input matches is narrowed for the rubric input.
+- Relates to: [ADR 0045](0045-report-writer-deliverables-pass-independent-qc.md)
 
 ## Context
 
@@ -14,12 +13,12 @@ SHA-256 under `inputs.verdict_rubric`. Final submission export and its readiness
 matches its packet: body, platform, platform fields, recipient guidance, attachments, program
 brief and rubric.
 
-The rubric comparison used those bytes. The skill file also carries routing text, examples,
-command lines and wording that do not change what a reviewer accepts. Any edit to it, including
-a typo fix or a reworded paragraph shipped in a release, made every recorded Accept stale. Each
-affected finding then needed a new packet and a fresh blind reviewer although nothing a verdict
-depends on had changed. Repeated re-review of unchanged submissions spends the independent
-reviewer on churn and teaches operators to treat the blocker as noise.
+The skill file also carries routing text, examples, command lines and wording that do not change
+what a reviewer accepts. Compared by bytes, any edit to it, including a typo fix or a reworded
+paragraph shipped in a release, would make every recorded Accept stale, and each affected finding
+would need a new packet and a fresh blind reviewer although nothing a verdict depends on changed.
+Repeated re-review of unchanged submissions spends the independent reviewer on churn and teaches
+operators to treat the blocker as noise.
 
 ## Decision
 
@@ -39,19 +38,20 @@ reviewer on churn and teaches operators to treat the blocker as noise.
    the reviewer is told to read) increments `rubric_version` in the same change. Edits that
    cannot change a verdict leave it alone.
 
-4. **Packets from before the version existed keep the byte comparison.** A packet without
+4. **A packet without a version keeps the byte comparison.** A packet that records no
    `rubric_version` is current only while the installed rubric's bytes match the recorded
-   digest, applied as before only to verdicts that name their reviewer dispatch. Recorded
-   Accepts are neither invalidated nor silently upgraded by this change.
+   digest, and that comparison applies only to verdicts that name their reviewer dispatch. A
+   recorded Accept is neither invalidated nor silently upgraded to a version it was not reviewed
+   under.
 
 ## Consequences
 
-- Wording, routing and example edits to the blind-triage skill no longer force re-review of
+- Wording, routing and example edits to the blind-triage skill do not force re-review of
   submissions whose content did not change.
-- Packets built before the version existed still compare the skill's bytes, so any byte edit to
-  the skill, including the release that introduced `rubric_version`, makes their Accepts stale.
-  Those findings need one new packet and review; the packets built after it carry the version.
-- Currency now depends on the maintainer bumping the version for substantive edits. A
+- A packet without a version compares the skill's bytes, so any byte edit to the skill makes an
+  Accept that names its reviewer dispatch stale; one new packet and review carry the version
+  from then on.
+- Currency depends on the maintainer bumping the version for substantive edits. A
   substantive edit shipped without a bump leaves earlier Accepts current under a changed bar.
   Reviewers of a change to the skill check the bump the same way they check the content.
 - The backend (`submission_versions.py`) and the packet builder (`export_triage_packet.py`)
@@ -71,7 +71,7 @@ reviewer on churn and teaches operators to treat the blocker as noise.
 
 ## Relationship to other decisions
 
-- Amends ADR 0045: the packet-currency rule stands for every input except the rubric, which is
-  compared by version under decision 2.
+- ADR 0045 binds blind triage and submission QC to a packet; every packet input except the
+  rubric is compared by digest, and submission QC does not compare the rubric at all.
 - ADR 0025 keeps final external communications versioned and immutable; this decision changes
   only when an existing review covers a new export, not what an export records.

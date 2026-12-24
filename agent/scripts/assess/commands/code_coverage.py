@@ -451,7 +451,10 @@ def _print_debt_summary(readiness: dict, *, show_all: bool) -> None:
         f"{name}={statuses[name]}" for name in sorted(statuses)
     ) or "none"
     print(f"  debt by classification: {class_text}")
-    print(f"  debt by structural status: {status_text}; truncated={truncated['truncated']}")
+    print(
+        f"  debt by structural status: {status_text}; "
+        f"artifact truncated={truncated['truncated']}"
+    )
     limit = len(debt) if show_all else _STRUCTURAL_DEBT_PREVIEW_LIMIT
     shown = debt[:limit]
     if shown:
@@ -466,8 +469,29 @@ def _print_debt_summary(readiness: dict, *, show_all: bool) -> None:
                 f"    repo {item.get('repo_id', '?')}: {item.get('file_path', '?')} "
                 f"classification={item.get('classification') or 'unclassified'} "
                 f"structural={item.get('structural_analysis_status') or 'unknown'}"
-                f"{' truncated' if item.get('structural_artifact_truncated') is True else ''}"
+                f"{' artifact-truncated' if item.get('structural_artifact_truncated') is True else ''}"
             )
+
+
+_NEXT_GATE_BLOCKER_CODES = 3
+
+
+def _blocker_code_summary(blockers: list) -> str:
+    """Each distinct blocker code with the repositories it names, first seen first."""
+    repos_by_code: dict[str, set[int]] = {}
+    for item in blockers:
+        if not isinstance(item, dict):
+            continue
+        repos = repos_by_code.setdefault(str(item.get("code")), set())
+        if isinstance(item.get("repo_id"), int):
+            repos.add(item["repo_id"])
+    parts = [
+        f"{code} (repo {', '.join(str(repo) for repo in sorted(repos))})" if repos else code
+        for code, repos in repos_by_code.items()
+    ]
+    shown = ", ".join(parts[:_NEXT_GATE_BLOCKER_CODES])
+    more = len(parts) - _NEXT_GATE_BLOCKER_CODES
+    return shown + (f" +{more} more blocker code(s)" if more > 0 else "")
 
 
 def _print_next_gate(target: str, readiness: dict, *, debt_paths: bool) -> None:
@@ -475,8 +499,7 @@ def _print_next_gate(target: str, readiness: dict, *, debt_paths: bool) -> None:
     print(f"\nNext hard gate ({target}): {'READY' if ready else 'BLOCKED'}")
     blockers = readiness.get("blockers")
     if isinstance(blockers, list) and blockers:
-        codes = [str(item.get("code")) for item in blockers if isinstance(item, dict)]
-        print(f"  blockers: {', '.join(codes[:3])}" + (f" +{len(codes) - 3} more" if len(codes) > 3 else ""))
+        print(f"  blockers: {_blocker_code_summary(blockers)}")
     debt_count = readiness.get("structural_debt_count")
     if isinstance(debt_count, int):
         print(f"  structural debt: {debt_count} file(s)")
@@ -640,6 +663,7 @@ def run(args) -> None:
     _print_review_quality(result, full=False)
     _print_depth_advisories(result, full=False)
     _print_context_tags_unrecorded(result)
+    _print_reviewed_structural_debt(result)
     _print_client_bundle_advisories(result)
     _print_untriggered_depth_shortfalls(result)
     _print_depth_floor_retired_files(result)
@@ -823,6 +847,7 @@ def _run_cwe_matrix(cfg, args) -> tuple[bool, list[str]]:
     _print_review_quality(result, full=True)
     _print_depth_advisories(result, full=True)
     _print_context_tags_unrecorded(result)
+    _print_reviewed_structural_debt(result)
     _print_client_bundle_advisories(result)
     _print_untriggered_depth_shortfalls(result)
     _print_depth_floor_retired_files(result)
@@ -1257,6 +1282,45 @@ def _print_context_tags_unrecorded(data: dict) -> None:
     print(f"  Fix: {unrecorded.get('fix')}")
 
 
+def _print_reviewed_structural_debt(data: dict) -> None:
+    """Name files reviewed while their structural index could not vouch for them.
+
+    A successful review clears a file from structural debt, so without this a
+    review over a degraded, unsupported or truncated index reads exactly like
+    one over a complete index. A pointer, never a gate.
+    """
+    gate = data.get('gate')
+    reviewed = gate.get('reviewed_structural_debt') if isinstance(gate, dict) else None
+    if not isinstance(reviewed, dict) or not reviewed.get('count'):
+        return
+    statuses = ", ".join(
+        f"{status} {count}" for status, count in (reviewed.get('by_status') or {}).items()
+    )
+    tiers = ", ".join(
+        f"{tier} {count}" for tier, count in (reviewed.get('by_classification') or {}).items()
+    )
+    print(
+        f"\nReviewed Over Structural Debt: {reviewed['count']} reviewed file(s) whose "
+        f"structural index could not vouch for them ({statuses}; artifact truncated "
+        f"{reviewed.get('artifact_truncated', 0)}) ({tiers}); the index's function and "
+        "call-site counts do not describe these files (pointer; never gates)"
+    )
+    for entry in reviewed.get('sample') or []:
+        if not isinstance(entry, dict):
+            continue
+        size = int(entry.get('structural_source_size') or 0)
+        size_text = f", {size:,} bytes" if size else ""
+        print(
+            f"  - repo {entry.get('repo_id', '?')}: {entry.get('file_path', '?')} "
+            f"{entry.get('classification', '?')} {entry.get('structural_analysis_status', '?')}"
+            f"{' artifact-truncated' if entry.get('structural_artifact_truncated') else ''}"
+            f"{size_text}, {int(entry.get('loc') or 0):,} lines"
+        )
+    if reviewed.get('omitted'):
+        print(f"  ... +{reviewed['omitted']} more")
+    print(f"  Every file: {reviewed.get('full_list')}")
+
+
 def _print_client_bundle_advisories(data: dict) -> None:
     """Name the families client-bundle tags make optional, and tags that look wrong.
 
@@ -1478,32 +1542,59 @@ def _print_analysis_status(data: dict) -> None:
     )
 
 
-def _print_source_identity(data: dict) -> None:
-    """Surface per-repo binding state here, where it is cheap to discover.
+def _print_repo_progress(data: dict) -> None:
+    """One line per analysis repository: admitted, queued, finished, reviewed.
 
-    The structural-index binding is written by exactly one verb (`code-index
-    sync`) and read as a hard gate by a much later one (`agent start`), so
-    without this block the gap is only discovered at dispatch-composition time.
+    The engagement-wide buckets above cannot show a repository nobody queued
+    or hunted; this names it without the operator knowing its id.
     """
-    repos = data.get('repos')
-    if not isinstance(repos, list) or not repos:
+    progress = data.get('repo_progress')
+    if not isinstance(progress, list) or not progress:
         return
-    print("\nSource Identity:")
-    for repo in repos:
+    print("\nRepository Progress:")
+    for repo in progress:
         if not isinstance(repo, dict):
             continue
         repo_id = repo.get('repo_id', '?')
-        generation = repo.get('active_generation', '?')
-        quality = repo.get('source_snapshot_quality') or 'unknown'
-        structural_bound = bool(repo.get('structural_index_bound'))
-        threat_bound = bool(repo.get('threat_model_bound'))
-        print(
-            f"  repo {repo_id}: generation {generation} | snapshot {quality} | "
-            f"structural index {'bound' if structural_bound else 'UNBOUND'} | "
-            f"threat model {'bound' if threat_bound else 'unbound'}"
+        name = repo.get('name') or repo.get('repo_key') or ''
+        admitted = int(repo.get('admitted_files') or 0)
+        queued = int(repo.get('queued_files') or 0)
+        finished = int(repo.get('finished_files') or 0)
+        reviewed = int(repo.get('reviewed_files') or 0)
+        lanes = repo.get('queue_lanes') or {}
+        lane_text = (
+            " (" + ", ".join(f"{lane} {count}" for lane, count in lanes.items()) + ")"
+            if lanes else ""
         )
-        if not structural_bound:
-            print(f"      {_BLOCKER_REPAIRS['structural_index_stale'](repo_id)}")
+        print(
+            f"  repo {repo_id} {name}: {admitted} admitted | {queued} queued{lane_text} | "
+            f"{finished} finished | {reviewed} reviewed"
+        )
+        if queued < admitted:
+            print(
+                f"      {admitted - queued} admitted file(s) have no current queue row: "
+                f"vigil assess fetch 'code/files?accounting=unqueued&repo_id={repo_id}' "
+                "lists them; `vigil assess code-dispatch queue <queue-items-json-file>` "
+                "queues them"
+            )
+        if queued and not reviewed and not lanes.get('processing'):
+            print(
+                "      no queued file has been reviewed and none is being reviewed: "
+                f"`vigil assess code-dispatch list --repo-id {repo_id}` shows its rows"
+            )
+        for reason in repo.get('finished_not_reviewed') or []:
+            if isinstance(reason, dict):
+                print(f"      {reason.get('message')}")
+        for other in repo.get('identical_content_repos') or []:
+            if not isinstance(other, dict):
+                continue
+            print(
+                f"      same file hashes as repo {other.get('repo_id', '?')} "
+                f"{other.get('repo_key', '')} ({other.get('repo_role', '?')}): if this copy is "
+                "not the one under review, `vigil assess code-ingest <repo-path> --repo-key "
+                f"{repo.get('repo_key', '<repo-key>')} --role reference` keeps it indexed and "
+                "citable and stops it owing coverage"
+            )
 
 
 def _print_open_leases(data: dict) -> None:
@@ -1600,18 +1691,8 @@ def _print_coverage(
                 print(f"  {tier:10s}: {tier_data:>4} files")
 
     _print_analysis_status(data)
+    _print_repo_progress(data)
     _print_open_leases(data)
-    _print_source_identity(data)
-
-    func_level = data.get('function_level', {})
-    if func_level:
-        total_ctx = func_level.get('total_contexts', 0)
-        analyzed_ctx = func_level.get('analyzed', 0)
-        needs_ctx = func_level.get('needs_context', 0)
-        pending_ctx = func_level.get('pending', 0)
-        print("\nFunction-Level:")
-        print(f"  Total contexts: {total_ctx}")
-        print(f"  Analyzed: {analyzed_ctx} | Needs context: {needs_ctx} | Pending: {pending_ctx}")
 
     findings = data.get('findings_summary', {})
     if findings:

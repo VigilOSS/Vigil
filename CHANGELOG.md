@@ -525,7 +525,7 @@ the family `not_applicable`.
 - Per-file structural artifacts are compact JSON with one top-level key or array record per line
   and `call_sites` last. A call site carries `receiver` and `passes_caller_params` only when set.
 - Source that is not valid UTF-8 is parsed with replacement; only a UTF-16 or UTF-32 byte order
-  mark falls back ([ADR 0042](docs/adr/0042-non-utf8-source-is-parsed-with-replacement.md)).
+  mark falls back (ADR 0029).
 - Per-family review effort is measured at medium as well as critical and high, and a medium file
   under its threshold is reported in review quality, readiness advisories and the resume brief
   without refusing the coverage gate. Critical and high still refuse it

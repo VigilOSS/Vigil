@@ -78,7 +78,10 @@ from .kali_audit import (
     _resolve_engagement_dir,
     _validate_inputs,
     _write_failed_audit_marker,
+    FinalizeUndelivered,
     audit_phase_tag,
+    target_path_placeholder,
+    write_undelivered_finalize,
 )
 from .kali_cli import (
     ScopedErrorParser,
@@ -258,8 +261,9 @@ def _emit_probe_run(
 
     This is the linchpin that makes depth observable: every typed kali call
     already carries a vuln-class ``--technique`` and a ``--probe-kind``, so a
-    completed real-attack probe honestly records "this vuln class was tested
-    against this host" WITHOUT any new specialist behavior.
+    completed real-attack probe records its outcome for that vuln class against
+    this host WITHOUT any new specialist behavior, covering the class only when
+    the run's own output measured the response.
 
     Emission rules (each derived from durable run state, never a blind default):
       * WEB-ONLY GUARD: skip unless the engagement has a web track — no
@@ -273,19 +277,22 @@ def _emit_probe_run(
       * result_status: timed_out → "error"; a run the WAF guard labelled
         (``waf_challenge``) → "blocked", because a WAF/edge wall answered
         instead of the application; any other return_code not in (0, None) →
-        "error"; otherwise "tested". Neither "error" nor "blocked" is in
-        PROBE_RESULT_STATUSES_COVERING, so a failed or blocked probe never
-        counts as covered (S4). Operational/fingerprint probes are already
-        excluded, so a completed real-attack probe = the class was honestly
-        tested.
+        "error"; otherwise the HTTP status below decides. Neither "error" nor
+        "blocked" is in PROBE_RESULT_STATUSES_COVERING, so a failed or blocked
+        probe never counts as covered (S4).
       * observed_http_status: recovered from the run's OWN output when the probe
         surfaced headers (``curl -i``/``-D -``, ``httpx -json``), else null —
-        never invented. A recovered 4xx/5xx demotes "tested" to "error" for every
-        family EXCEPT access-control/auth, because a request that 404s or is
-        rejected at the edge never reached the code path the class lives in, and
-        crediting coverage for it is how a blind spot gets closed on paper. For
-        access-control and auth an explicit 401/403 IS the measurement, so it
-        stands; other 4xx/5xx responses remain errors.
+        never invented. Only a recovered status lets the row cover the class
+        ("tested"): exit 0 says the process finished, not what the target
+        answered (a ``curl -s`` that fetched a 404 exits 0), so a run with no
+        recovered status is "attempted", which covers nothing, and the stderr
+        note points at ``record-probe`` for the author's verdict. A recovered
+        4xx/5xx is "error" for every family EXCEPT access-control/auth, because
+        a request that 404s or is rejected at the edge never reached the code
+        path the class lives in, and crediting coverage for it is how a blind
+        spot gets closed on paper. For access-control and auth an explicit
+        401/403 IS the measurement, so it stands; other 4xx/5xx responses
+        remain errors.
       * The row is bound to its run (``command_run_id``), and the backend keys it
         per run: a later run's row never re-attributes, re-points or downgrades
         this one, and no auto row ever overwrites a deliberate ``record-probe``.
@@ -331,13 +338,11 @@ def _emit_probe_run(
             family in _HTTP_DENIAL_TOLERANT_FAMILIES
             and observed_http_status in _HTTP_DENIAL_STATUS_CODES
         )
-        if (
-            result_status == "tested"
-            and observed_http_status is not None
-            and observed_http_status >= 400
-            and not is_auth_denial
-        ):
-            result_status = "error"
+        if result_status == "tested":
+            if observed_http_status is None:
+                result_status = "attempted"
+            elif observed_http_status >= 400 and not is_auth_denial:
+                result_status = "error"
         target_host, target_path, target_port = _extract_target_anchor(tool_name, cmd)
         if not target_host:
             target_host = _extract_target_host(tool_name, cmd)
@@ -351,6 +356,18 @@ def _emit_probe_run(
                 "names no single target host (a list file or a run-time URL), so the "
                 "row could not map to any host. Record each target's outcome with "
                 "`vigil assess record-probe --target-host <host> ...`.",
+                file=sys.stderr,
+            )
+            return
+        placeholder = target_path_placeholder(cmd, target_path)
+        if placeholder:
+            print(
+                f"note: no probe row recorded for this {attack_family} run: its target "
+                f"path {target_path!r} holds {placeholder!r}, which its shell script "
+                "expands at run time, so the written path is not the route the request "
+                "hit. Record each concrete path's outcome with "
+                "`vigil assess record-probe --target-host "
+                f"{target_host} --target-path <path> ...`.",
                 file=sys.stderr,
             )
             return
@@ -376,6 +393,16 @@ def _emit_probe_run(
                 f"note: probe row for this {attack_family} run on {target_host} recorded "
                 "as `blocked`: a WAF/edge block answered instead of the application, "
                 "so no coverage credited.",
+                file=sys.stderr,
+            )
+        elif result_status == "attempted":
+            print(
+                f"note: probe row for this {attack_family} run on {target_host} recorded "
+                "as `attempted` (no coverage credited): its output shows no HTTP status, "
+                "so the run did not measure what the target answered. Send curl with "
+                "`-i` (or httpx with `-json`) to let the row carry the status, or record "
+                "your verdict with `vigil assess record-probe --input-slot <slot> "
+                "--result-status <status> ...`.",
                 file=sys.stderr,
             )
     except Exception as exc:  # noqa: BLE001 — best-effort, must never break a run
@@ -753,8 +780,10 @@ def _script_identity_env_remedy(identity: str) -> str:
     """The carrier that does reach a script file: the --identity-env exports."""
     return (
         f"Pass `--identity-env A={identity}` instead of --identity and have the "
-        "script send `$VIGIL_HEADERS_A` (or `$VIGIL_COOKIE_A` / `$VIGIL_AUTH_A`) "
-        "on its requests; the run is then recorded as that identity"
+        "script send every line of `$VIGIL_HEADERS_A` on its requests (e.g. "
+        "`curl -H @<(printf '%s\\n' \"$VIGIL_HEADERS_A\")`; `$VIGIL_COOKIE_A` alone "
+        "drops the CSRF token and custom headers); the run is then recorded as "
+        "that identity"
     )
 
 
@@ -1331,7 +1360,76 @@ def resolve_identity_env(
             )
         pairs.extend(exported)
         names.append(str(resolved_name or requested))
+    _warn_identity_env_projection_only(cmd, pairs, engagement_dir=engagement_dir)
     return pairs, names
+
+
+def _identity_env_reference_text(cmd: list[str], engagement_dir: Path) -> str:
+    """The argv plus, for a script-file argv, the engagement-owned script's text."""
+    text = "\n".join(str(token) for token in cmd)
+    script = interpreter_script_argv(cmd)
+    if not script:
+        return text
+    try:
+        path = scope_lib.execution_script_path(script, engagement_dir)
+    except scope_lib.ScopePolicyError:
+        return text
+    if path is None:
+        return text
+    try:
+        return text + "\n" + path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return text
+
+
+# The header each single-header identity export carries.
+_IDENTITY_ENV_PROJECTIONS = {"COOKIE": "cookie", "AUTH": "authorization"}
+
+
+def _warn_identity_env_projection_only(
+    cmd: list[str], pairs: list[tuple[str, str]], *, engagement_dir: Path
+) -> None:
+    """Warn when a run reads VIGIL_COOKIE_/VIGIL_AUTH_<N> but not VIGIL_HEADERS_<N>.
+
+    The two projections carry only the Cookie and Authorization headers. An
+    identity that also holds a CSRF token or a custom header loses it, and the
+    target's refusal then reads as an authorization denial. A token check on the
+    argv and script text, never a gate: the run proceeds.
+    """
+    exported = dict(pairs)
+    prefix = "VIGIL_HEADERS_"
+    lanes = [key[len(prefix):] for key in exported if key.startswith(prefix)]
+    if not lanes:
+        return
+    text = _identity_env_reference_text(cmd, engagement_dir)
+    for lane in lanes:
+        def referenced(kind: str) -> bool:
+            return re.search(rf"VIGIL_{kind}_{re.escape(lane)}(?![A-Za-z0-9_])", text) is not None
+
+        if referenced("HEADERS"):
+            continue
+        used = [kind for kind in _IDENTITY_ENV_PROJECTIONS if referenced(kind)]
+        if not used:
+            continue
+        covered_names = {_IDENTITY_ENV_PROJECTIONS[kind] for kind in used}
+        dropped = [
+            line.split(":", 1)[0].strip()
+            for line in exported[f"{prefix}{lane}"].splitlines()
+            if ":" in line and line.split(":", 1)[0].strip().lower() not in covered_names
+        ]
+        if not dropped:
+            continue
+        sent = " and ".join(f"$VIGIL_{kind}_{lane}" for kind in used)
+        print(
+            f"warning: this command reads {sent} but not ${prefix}{lane}, so identity "
+            f"'{exported.get(f'VIGIL_IDENTITY_{lane}', lane)}' will not send its "
+            f"{', '.join(dropped)} header(s), and a refusal may then come from the "
+            f"missing header rather than from authorization. Send every line of ${prefix}{lane} instead, e.g. "
+            f"curl -H @<(printf '%s\\n' \"${prefix}{lane}\") ... (in a script: "
+            f"args=(); while IFS= read -r h; do args+=(-H \"$h\"); done "
+            f"<<<\"${prefix}{lane}\"; curl \"${{args[@]}}\" ...).",
+            file=sys.stderr,
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -1856,7 +1954,7 @@ def _inline_program(cmd: list[str]) -> tuple[str, str] | None:
     effective = scope_lib._unwrap_launcher_argv([str(token) for token in cmd])
     if not effective:
         return None
-    head = os.path.basename(effective[0]).lower()
+    head = scope_lib.interpreter_head(effective[0])
     if head in _SHELL_BINARIES:
         index = _wrapped_shell_script_index(cmd)
         return (head, cmd[index]) if index is not None else None
@@ -1942,7 +2040,7 @@ def _verify_required_headers_in_script(
     """
     root = Path(engagement_dir).resolve()
     effective = scope_lib._unwrap_launcher_argv([str(token) for token in cmd])
-    script_head = os.path.basename(effective[0]).lower() if effective else ""
+    script_head = scope_lib.interpreter_head(effective[0]) if effective else ""
     if script_head == "wafw00f" and tool_name.lower() == "wafw00f":
         return _attribute_wafw00f(
             cmd, root=root, headers=headers,
@@ -2059,11 +2157,21 @@ def _require_attribution(
         if report is not None:
             report["no_target_requests_reason"] = reason
         return "declared_no_target_requests"
-    why = {
-        "warned": (
+    effective = scope_lib._unwrap_launcher_argv([str(token) for token in cmd])
+    head = scope_lib.interpreter_head(effective[0]) if effective else ""
+    warned = (
+        f"'{head}' runs no script file Vigil can identify in its argv (inline, module "
+        "or stdin source Vigil cannot read, or an interpreter option Vigil does not "
+        "parse before the script path; name the script directly after the "
+        "interpreter, or move that option into the environment)"
+        if head in scope_lib._SCRIPT_FILE_EXECUTORS
+        else (
             f"tool '{tool_name}' has no header option Vigil can fill and no program "
             "text Vigil can read"
-        ),
+        )
+    )
+    why = {
+        "warned": warned,
         "unknown_dynamic_target": (
             "the program builds its request targets at run time, so Vigil cannot "
             "tell whether they reach a declared target, and it never references the headers"
@@ -2104,8 +2212,10 @@ def prepare_execution_command(
 
     Returns the audit ``auth_context``. Program-required attribution headers are
     injected when the tool supports them. A readable script with a literal
-    in-scope request but no header reference is refused; an uninspectable or
-    dynamic shape remains warning/unknown and proceeds without a false claim.
+    in-scope request but no header reference is refused, and so is a run whose
+    requests cannot be shown to carry them (an uninspectable, unreadable or
+    dynamic shape, :func:`_require_attribution`) unless ``no_target_requests``
+    states that it sends no request to a declared target.
 
     ``identity_target`` names the tool whose header convention the argv actually
     follows, for the case where the derived tool name is not one Vigil knows
@@ -2255,6 +2365,7 @@ def _audit_execution_policy_refusal(
     """Best-effort durable evidence for a policy-denied, never-started run."""
     policy = {"policy_refusal": reason}
     client = AssessmentClient(cfg.base_url, eng_key)
+    run_id = None
     try:
         row = _post_pre_exec_row(
             client,
@@ -2296,12 +2407,61 @@ def _audit_execution_policy_refusal(
                 peak_rss_bytes=None,
                 cpu_user_seconds=None,
                 cpu_system_seconds=None,
+                # The refusal is already decided: one attempt, then the saved
+                # record, rather than holding it through the retry schedule.
+                retry_delays=(),
             )
     except Exception as exc:  # noqa: BLE001 - refusal still blocks if audit is unavailable
+        if isinstance(exc, FinalizeUndelivered) and run_id is not None:
+            _keep_undelivered_finalize(
+                eng_dir, run_id=int(run_id), run_uuid=run_uuid, exc=exc
+            )
         print(f"warning: could not audit execution-policy refusal: {exc}", file=sys.stderr)
         _write_failed_audit_marker(eng_dir, run_uuid=run_uuid, error=str(exc))
     finally:
         client.close()
+
+
+def _keep_undelivered_finalize(
+    eng_dir: Path, *, run_id: int, run_uuid: str, exc: FinalizeUndelivered
+) -> None:
+    """Save a terminal outcome the backend never accepted and say how it replays."""
+    payload = exc.payload
+    outcome = (
+        f"status={payload.get('status')} return_code={payload.get('return_code')}"
+    )
+    path = write_undelivered_finalize(
+        eng_dir, run_id=run_id, run_uuid=run_uuid, payload=payload, error=str(exc)
+    )
+    if path is None:
+        print(
+            f"warning: finalize PATCH for command run {run_id} failed after "
+            f"{exc.attempts} attempt(s): {exc}. The row stays running, and its "
+            f"outcome ({outcome}) could not be saved for replay; it is in this "
+            "run's JSON result. `vigil assess kali sweep-orphans` will finalize "
+            "the row as lost with its output recovered.",
+            file=sys.stderr,
+        )
+        return
+    if not exc.transient:
+        print(
+            f"warning: the backend refused the finalize PATCH for command run "
+            f"{run_id} ({exc}); it was not retried. The row stays running for now; "
+            f"its true outcome ({outcome}) is saved in {path}. `vigil assess kali "
+            "sweep-orphans` replays it once more and, if it is refused again, "
+            "finalizes the row lost with this refusal and the saved outcome in its "
+            "stderr preview, at any row age.",
+            file=sys.stderr,
+        )
+        return
+    print(
+        f"warning: finalize PATCH for command run {run_id} failed after "
+        f"{exc.attempts} attempt(s): {exc}. The row stays running for now; its "
+        f"true outcome ({outcome}) is saved in {path}. Run `vigil assess kali "
+        "sweep-orphans` once the backend answers: it replays that outcome as the "
+        "row's terminal status, at any row age.",
+        file=sys.stderr,
+    )
 
 
 def _rotate_failed_attempt(stdout_path: Path, stderr_path: Path) -> None:
@@ -2640,8 +2800,14 @@ def kali_exec(
                         cpu_system_seconds=None,
                         stdout_path=stdout_path,
                         stderr_path=stderr_path,
+                        # We are already dying: one attempt, then the record.
+                        retry_delays=(),
                     )
                 except Exception as exc:  # noqa: BLE001 — we are already dying
+                    if isinstance(exc, FinalizeUndelivered):
+                        _keep_undelivered_finalize(
+                            eng_dir, run_id=int(run_id), run_uuid=run_uuid, exc=exc
+                        )
                     print(
                         f"warning: finalize PATCH after {name} failed: {exc}; "
                         "the row needs `vigil assess kali sweep-orphans`.",
@@ -3033,49 +3199,58 @@ def kali_exec(
                 finalized = True
                 finalize_ok = True
             except AssessError as exc:
-                # 409 races are now handled inside _patch_finalize; reaching
-                # this branch means a real failure (network, 4xx other than
-                # 409, 5xx exhaustion) and the row may genuinely need sweep.
+                # 409 races and transient 429/5xx/transport failures are
+                # handled inside _patch_finalize; reaching this branch means a
+                # refusal or retry exhaustion. Keep the true outcome on disk so
+                # the row is not left to read running and later lost.
                 finalize_ok = False
-                print(
-                    f"warning: finalize PATCH failed: {exc}; row stays running and may need orphan sweep.",
-                    file=sys.stderr,
-                )
+                if isinstance(exc, FinalizeUndelivered):
+                    _keep_undelivered_finalize(
+                        eng_dir, run_id=int(run_id), run_uuid=run_uuid, exc=exc
+                    )
+                else:
+                    print(
+                        f"warning: finalize PATCH failed: {exc}; the row stays "
+                        "running until `vigil assess kali sweep-orphans` reconciles it.",
+                        file=sys.stderr,
+                    )
 
-            if finalize_ok:
-                # The run's single stdout file — after a CR-36 retry it holds
-                # the attempt the verdict was actually derived from, so the
-                # probe-run, the audit row and the artifact index all reference
-                # the same bytes.
-                evidence_ref = (
-                    f"{container_working_dir}/scans/kali/{stdout_path.name}"
-                )
-                _emit_probe_run(
+            # The probe verdict comes from this run's own exit and output, not
+            # from the audit row's status, so it is recorded even when the
+            # finalize did not land (the row is bound by id either way).
+            # The run's single stdout file — after a CR-36 retry it holds
+            # the attempt the verdict was actually derived from, so the
+            # probe-run, the audit row and the artifact index all reference
+            # the same bytes.
+            evidence_ref = (
+                f"{container_working_dir}/scans/kali/{stdout_path.name}"
+            )
+            _emit_probe_run(
+                client,
+                engagement_type=_engagement_type(eng_dir),
+                technique=technique,
+                probe_kind=probe_kind,
+                auth_context=auth_context,
+                tool_name=derived_tool_name,
+                agent_name=resolved_agent,
+                return_code=return_code,
+                timed_out=timed_out,
+                cmd=cmd,
+                evidence_ref=evidence_ref,
+                stdout_preview=stdout_preview,
+                command_run_id=int(run_id),
+                waf_challenge=waf_challenge,
+            )
+            if waf_challenge:
+                _record_waf_observation(
                     client,
-                    engagement_type=_engagement_type(eng_dir),
-                    technique=technique,
-                    probe_kind=probe_kind,
-                    auth_context=auth_context,
+                    run_id=int(run_id),
+                    reason=waf_challenge_detail,
+                    evidence_ref=evidence_ref,
                     tool_name=derived_tool_name,
                     agent_name=resolved_agent,
-                    return_code=return_code,
-                    timed_out=timed_out,
                     cmd=cmd,
-                    evidence_ref=evidence_ref,
-                    stdout_preview=stdout_preview,
-                    command_run_id=int(run_id),
-                    waf_challenge=waf_challenge,
                 )
-                if waf_challenge:
-                    _record_waf_observation(
-                        client,
-                        run_id=int(run_id),
-                        reason=waf_challenge_detail,
-                        evidence_ref=evidence_ref,
-                        tool_name=derived_tool_name,
-                        agent_name=resolved_agent,
-                        cmd=cmd,
-                    )
 
         return KaliResult(
             run_id=run_id,

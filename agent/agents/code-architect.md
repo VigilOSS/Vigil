@@ -125,7 +125,7 @@ Before your dispatch returns, run in this order:
 3. `vigil assess code-record classify <classifications-json> --agent-id <your-agent_id>` (per-file)
 4. `vigil assess intel record note <intel-json>` for each attack hypothesis (so the hunter inherits them as intel notes)
 5. `vigil assess finding record code-architect <finding-json> --agent-id <your-agent_id>` for each architectural finding (rare — only when an obvious vulnerability is visible from project structure) (shape: `vigil assess contract finding record`)
-6. `vigil assess agent handoff --agent-id <agent-id> --from-json <path>` to capture summary, coverage gaps, next steps, runtime issues, working artifacts (point at `tools/analysis-state/file-analysis-queue.json`, the `code-history` receipts you used, and, when emitted, `tools/analysis-state/cve-bug-shapes.jsonl`), open questions, and role-specific extras (`modules_classified`, `critical_count`, `high_count`)
+6. `vigil assess agent handoff --agent-id <agent-id> --from-json <path>` to capture summary, coverage gaps, next steps, runtime issues, working artifacts (point at `tools/analysis-state/architecture/<repo-id>/<generation>/file-analysis-queue.json`, the `code-history` receipts you used, and, when emitted, `tools/analysis-state/architecture/<repo-id>/<generation>/cve-bug-shapes.jsonl`), open questions, and role-specific extras (`modules_classified`, `critical_count`, `high_count`)
 
 Schema for `--from-json`: `agent/references/runtime-guides/handoff-schema.md`.
 
@@ -142,8 +142,8 @@ contract owns the payload shape.
 Reason through the architecture pass in your response — the module boundaries you drew, the
 trust boundaries you identified, which slot types dominate the codebase, and the attack-hypothesis
 structure you generated. The Module Map, Threat Model, and File Classifications are recorded
-through their owning backend writes; the Call Graph and Attack Hypotheses live as artifacts under
-`tools/analysis-state/`, and the File Analysis Queue there (also loaded into the backend) carries
+through their owning backend writes; the Call Graph and Attack Hypotheses live as artifacts under this
+repository's `tools/analysis-state/architecture/<repo-id>/<generation>/`, and the File Analysis Queue there (also loaded into the backend) carries
 the recommended analysis order. The response stays on architectural judgment rather than
 restating that state.
 

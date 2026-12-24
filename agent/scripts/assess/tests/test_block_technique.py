@@ -117,6 +117,7 @@ def test_block_technique_roundtrip_default_retry_state_pending(tmp_path, monkeyp
         "blocked",
         "blocked_on_dependency",
         "needs_authorization",
+        "settled",
     ],
 )
 def test_block_technique_parser_accepts_reviewed_retry_states(retry_state: str) -> None:
@@ -389,3 +390,138 @@ def test_list_blocked_techniques_history_uses_bounded_audit_endpoint(
     block_technique.run_list(args)
 
     assert json.loads(capsys.readouterr().out) == fake.history
+
+
+def test_list_flags_one_technique_and_target_recorded_under_two_keys(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    fake = _FakeClient()
+    _install(monkeypatch, tmp_path, fake)
+    for key, state in (("sqli-rescoped", "retryable"), ("sqli:surface:42", "no_retry")):
+        fake.post(
+            "blocked-techniques",
+            {
+                "technique_key": key,
+                "technique": "SQLI",
+                "target_kind": "surface",
+                "target_ref": "42",
+                "reason": "WAF",
+                "retry_state": state,
+            },
+        )
+    fake.post(
+        "blocked-techniques",
+        {
+            "technique_key": "ssrf:host:api-example-com",
+            "technique": "SSRF",
+            "target_kind": "host",
+            "target_ref": "api.example.com",
+            "reason": "egress",
+            "retry_state": "pending",
+        },
+    )
+
+    block_technique.run_list(_parse(["list-blocked-techniques"], str(tmp_path)))
+
+    out = capsys.readouterr().out
+    conflict = [line for line in out.splitlines() if line.startswith("- SQLI on surface 42:")]
+    assert len(conflict) == 1
+    assert "#1 sqli-rescoped [retryable]" in conflict[0]
+    assert "#2 sqli:surface:42 [no_retry]" in conflict[0]
+    assert not any(line.startswith("- SSRF on ") for line in out.splitlines())
+    assert "--technique-key" in out
+
+
+def test_list_shows_settled_rows_apart_from_open_walls(tmp_path, monkeypatch, capsys) -> None:
+    fake = _FakeClient()
+    _install(monkeypatch, tmp_path, fake)
+    for key, technique, state in (
+        ("cmdi:endpoint:sessions", "CMDI", "settled"),
+        ("ssrf:host:api-example-com", "SSRF", "retryable"),
+    ):
+        fake.post(
+            "blocked-techniques",
+            {
+                "technique_key": key,
+                "technique": technique,
+                "target_kind": "host",
+                "target_ref": "api.example.com",
+                "reason": "recorded wall",
+                "retry_state": state,
+            },
+        )
+
+    block_technique.run_list(_parse(["list-blocked-techniques"], str(tmp_path)))
+
+    lines = capsys.readouterr().out.splitlines()
+    open_line = next(i for i, line in enumerate(lines) if "[retryable]" in line)
+    settled_heading = next(i for i, line in enumerate(lines) if line.startswith("## "))
+    settled_line = next(i for i, line in enumerate(lines) if "[settled]" in line)
+    assert open_line < settled_heading < settled_line
+    assert "1" in lines[settled_heading]
+
+
+def test_list_says_when_every_row_is_settled(tmp_path, monkeypatch, capsys) -> None:
+    fake = _FakeClient()
+    _install(monkeypatch, tmp_path, fake)
+    fake.post(
+        "blocked-techniques",
+        {
+            "technique_key": "cmdi:endpoint:sessions",
+            "technique": "CMDI",
+            "target_kind": "endpoint",
+            "target_ref": "https://api.example.com/sessions",
+            "reason": "spent",
+            "retry_state": "settled",
+        },
+    )
+
+    block_technique.run_list(_parse(["list-blocked-techniques"], str(tmp_path)))
+
+    lines = capsys.readouterr().out.splitlines()
+    first_heading = next(i for i, line in enumerate(lines) if line.startswith("## "))
+    assert any(line.startswith("- none") for line in lines[:first_heading])
+
+
+def test_list_marks_a_cut_reason_and_names_the_full_read(tmp_path, monkeypatch, capsys) -> None:
+    fake = _FakeClient()
+    _install(monkeypatch, tmp_path, fake)
+    reason = "Acme WAF answers 403 to every encoded payload. " * 8
+    fake.post(
+        "blocked-techniques",
+        {
+            "technique_key": "sqli:endpoint:search",
+            "technique": "SQLI",
+            "target_kind": "endpoint",
+            "target_ref": "https://api.example.com/search",
+            "reason": reason,
+            "retry_state": "retryable",
+        },
+    )
+
+    block_technique.run_list(_parse(["list-blocked-techniques"], str(tmp_path)))
+
+    [line] = [line for line in capsys.readouterr().out.splitlines() if "reason:" in line]
+    hidden = len(reason.strip()) - 200
+    assert line.startswith(f"  - reason: {reason.strip()[:200]}")
+    assert f"{hidden} more characters" in line
+    assert "list-blocked-techniques --json" in line
+
+
+@pytest.mark.parametrize(
+    ("bad_flag", "hint"),
+    [("--technique-id", "--technique"), ("--status", "--retry-state")],
+)
+def test_misspelled_flag_is_answered_at_the_verb_with_the_flag_it_meant(bad_flag, hint, capsys):
+    """A misspelled flag is named at block-technique's own scope with the flag it
+    meant, even while required arguments are still missing, instead of a root-level
+    `unrecognized arguments` with the whole-tree usage."""
+    from assess import cli
+
+    argv = ["block-technique", bad_flag, "x", "--reason", "WAF"]
+    with pytest.raises(SystemExit) as excinfo:
+        cli._build_parser("block-technique", argv).parse_args(argv)
+    assert excinfo.value.code == 2
+    err = capsys.readouterr().err
+    assert f"block-technique: unrecognized option(s): {bad_flag} (did you mean {hint}?)" in err
+    assert "vigil assess contract block-technique" in err

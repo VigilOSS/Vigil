@@ -2,8 +2,9 @@
 
 Owns the orchestrator-backend interactions tied to the audit pipeline:
 the pre-exec ``command-runs`` POST that registers a ``running`` row before
-docker-exec starts, the finalize PATCH that writes the terminal status,
-and the ``failed-audit`` marker file written when the POST itself fails.
+docker-exec starts, the finalize PATCH that writes the terminal status (with
+the undelivered-outcome record ``sweep-orphans`` replays when every attempt
+fails), and the ``failed-audit`` marker file written when the POST itself fails.
 Also hosts the input-validation helpers (``--phase`` enum, agent-name
 resolution, engagement-dir resolution) because they gate whether a row
 makes it onto the wire at all.
@@ -13,9 +14,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import ipaddress
+import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -30,6 +33,7 @@ from .audit_enums import (
 from .client import (
     AssessError,
     AssessmentClient,
+    AssessTransportError,
     require_command_run_finalize_response,
 )
 from .phases import AUDIT_PHASE_TAGS, CODE_PHASES, code_audit_tag
@@ -586,6 +590,115 @@ def _extract_target_anchor(tool_name: str, cmd: list[str]) -> tuple[str, str, in
     return host, path[:MAX_TARGET_PATH_LEN], port
 
 
+# Placeholder-shaped text in a recorded path: ``${name}``, ``$(cmd)``, a
+# backtick, ``{{name}}``, and a printf conversion (``%s``/``%i`` are never
+# percent-encoding; ``%d`` is only when no hex digit follows it). Each is also a
+# legitimate payload (``${7*7}``, ``{{7*7}}``, ``$(id)``, ``%s%n``), so it is
+# only ever warned about.
+_PATH_PLACEHOLDER_RE = re.compile(r"\$\{|\$\(|`|\{\{|%[si]|%d(?![0-9A-Fa-f])")
+_PATH_SHELL_VAR_RE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def path_placeholder(path: str) -> str:
+    """The first placeholder-shaped token in a target path, or ``""``."""
+    match = _PATH_PLACEHOLDER_RE.search(path or "")
+    return match.group(0) if match else ""
+
+
+def bare_dollar_segment(path: str) -> str:
+    """The first ``$name`` in a path, which may be a shell variable or a literal."""
+    match = _PATH_SHELL_VAR_RE.search(path or "")
+    return match.group(0) if match else ""
+
+
+def _closing_index(script: str, start: int, opener: str, closer: str) -> int:
+    """Index of the ``closer`` balancing the ``opener`` at ``start`` (or the end)."""
+    depth = 0
+    for index in range(start, len(script)):
+        if script[index] == opener:
+            depth += 1
+        elif script[index] == closer:
+            depth -= 1
+            if depth == 0:
+                return index
+    return len(script) - 1
+
+
+def shell_expansions(script: str) -> tuple[str, ...]:
+    """Source text of each expansion a POSIX shell performs in ``script``.
+
+    ``$name``, ``${...}``, ``$(...)`` (``$((...))`` included) and a backtick
+    span, unquoted or inside double quotes. Text inside single quotes or after
+    a backslash stays literal, so ``'https://.../search/${7*7}'`` expands
+    nothing.
+    """
+    found: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(script):
+        char = script[index]
+        if quote == "'":
+            if char == "'":
+                quote = ""
+        elif char == "\\":
+            index += 2
+            continue
+        elif char == "'" and not quote:
+            quote = "'"
+        elif char == '"':
+            quote = "" if quote == '"' else '"'
+        elif char == "`":
+            close = script.find("`", index + 1)
+            close = len(script) - 1 if close < 0 else close
+            found.append(script[index : close + 1])
+            index = close + 1
+            continue
+        elif char == "$" and index + 1 < len(script):
+            following = script[index + 1]
+            if following in "{(":
+                close = _closing_index(
+                    script, index + 1, following, "}" if following == "{" else ")"
+                )
+                found.append(script[index : close + 1])
+                index = close + 1
+                continue
+            match = _PATH_SHELL_VAR_RE.match(script, index)
+            if match:
+                found.append(match.group(0))
+                index = match.end()
+                continue
+        index += 1
+    return tuple(found)
+
+
+def target_path_placeholder(cmd: list[str], target_path: str) -> str:
+    """The shell expansion a kali argv's derived target path still holds, or ``""``.
+
+    Only a wrapped shell script (``bash -c '...'``) expands anything at run
+    time. A plain argv reaches the target as written, because the caller's own
+    shell already ran: ``${7*7}``, ``{{7*7}}``, ``$(id)`` or ``%s`` in it is the
+    literal route a payload probe hit. In a script, text the shell expands
+    (unquoted or double-quoted ``$name``, ``${..}``, ``$(..)``, backticks) is
+    not what was sent; single-quoted text is, and a shell never fills a
+    ``{{name}}`` or ``%s``.
+    """
+    script_idx = _wrapped_shell_script_index(cmd)
+    if script_idx is None or script_idx >= len(cmd):
+        return ""
+    expansions = shell_expansions(str(cmd[script_idx]))
+    if target_path.endswith("$") and any(text.startswith("$(") for text in expansions):
+        # The shell lexer splits ``$(cmd)`` off as its own command, leaving the
+        # URL token ending in a bare ``$``.
+        return "$("
+    for text in expansions:
+        if text.startswith(("${", "$(", "`")):
+            if text in target_path:
+                return text
+        elif re.search(re.escape(text) + r"(?![A-Za-z0-9_])", target_path):
+            return text
+    return ""
+
+
 def _validate_inputs(
     *,
     technique: str,
@@ -865,6 +978,33 @@ def _stream_output_truth(path: str | Path | None) -> tuple[int, str] | None:
     return size, digest.hexdigest() if size else ""
 
 
+# Waits between finalize PATCH attempts: five attempts over ~15 s ride out a
+# backend restart or a busy worker without holding a finished run much longer.
+FINALIZE_RETRY_DELAYS_SECONDS: tuple[float, ...] = (1.0, 2.0, 4.0, 8.0)
+
+
+class FinalizeUndelivered(AssessError):
+    """No finalize attempt landed; ``payload`` is the outcome that was not delivered.
+
+    ``transient`` is True when the last failure was one a repeat can outlive
+    (429/5xx/transport, retries exhausted) and False for a refusal (another
+    4xx, a malformed receipt) that a repeat of the same payload meets again.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        payload: dict[str, Any],
+        attempts: int,
+        transient: bool,
+    ) -> None:
+        super().__init__(message)
+        self.payload = payload
+        self.attempts = attempts
+        self.transient = transient
+
+
 def _patch_finalize(
     client: AssessmentClient,
     *,
@@ -883,7 +1023,17 @@ def _patch_finalize(
     cpu_system_seconds: float | None,
     stdout_path: str | Path | None = None,
     stderr_path: str | Path | None = None,
+    retry_delays: tuple[float, ...] = FINALIZE_RETRY_DELAYS_SECONDS,
 ) -> dict[str, Any]:
+    """PATCH one run's terminal outcome, retrying a transient failure.
+
+    The finalize is idempotent: a repeat after a lost response returns the
+    canonical row through 409, and the receipt is checked against ``run_uuid``.
+    So a 429/5xx or a transport failure is retried after each of
+    ``retry_delays``; a refusal (other 4xx, malformed receipt) is not. When no
+    attempt lands, :class:`FinalizeUndelivered` carries the exact payload so the
+    caller can keep it recoverable (:func:`write_undelivered_finalize`).
+    """
     payload: dict[str, Any] = {
         "status": status,
         "return_code": return_code,
@@ -910,17 +1060,112 @@ def _patch_finalize(
         payload["cpu_user_seconds"] = float(cpu_user_seconds)
     if cpu_system_seconds is not None:
         payload["cpu_system_seconds"] = float(cpu_system_seconds)
-    # 409 from the finalize endpoint means a concurrent finalize already
-    # wrote the canonical row — accept it and return that row, do not raise.
-    response = client.patch(
-        f"command-runs/{int(run_id)}", payload, accept_409=True
+    attempts = 0
+    for delay in (*retry_delays, None):
+        attempts += 1
+        try:
+            # 409 from the finalize endpoint means a concurrent finalize already
+            # wrote the canonical row — accept it and return that row, do not raise.
+            response = client.patch(
+                f"command-runs/{int(run_id)}", payload, accept_409=True
+            )
+            return require_command_run_finalize_response(
+                response,
+                run_id=run_id,
+                run_uuid=run_uuid,
+                requested_status=status,
+            )
+        except AssessError as exc:
+            transient = finalize_failure_is_transient(exc)
+            if delay is None or not transient:
+                raise FinalizeUndelivered(
+                    str(exc), payload=payload, attempts=attempts, transient=transient
+                ) from exc
+            time.sleep(delay)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def finalize_failure_is_transient(exc: AssessError) -> bool:
+    """A failure a repeat of the same idempotent PATCH can outlive."""
+    if isinstance(exc, AssessTransportError):
+        return True
+    match = re.match(r"HTTP (\d{3})", str(exc))
+    return bool(match) and (
+        match.group(1) == "429" or match.group(1).startswith("5")
     )
-    return require_command_run_finalize_response(
-        response,
-        run_id=run_id,
-        run_uuid=run_uuid,
-        requested_status=status,
-    )
+
+
+def _undelivered_finalize_path(engagement_dir: str | Path, run_uuid: str) -> Path:
+    return Path(engagement_dir) / "scans" / "kali" / f"{run_uuid}.finalize.json"
+
+
+def write_undelivered_finalize(
+    engagement_dir: str | Path,
+    *,
+    run_id: int,
+    run_uuid: str,
+    payload: dict[str, Any],
+    error: str,
+) -> Path | None:
+    """Keep a terminal outcome the backend never accepted, for later replay.
+
+    Written beside the run's output, keyed on ``run_uuid``; ``kali sweep-orphans``
+    replays ``payload`` as the row's terminal status and deletes the record. A
+    replay the backend refuses (a 4xx other than 429, a malformed receipt) ends
+    the row ``lost`` with the refusal and this outcome in its stderr preview.
+    Returns None when the file cannot be written, so the caller can say the
+    outcome survives only in its own output.
+    """
+    path = _undelivered_finalize_path(engagement_dir, run_uuid)
+    record = {
+        "run_id": int(run_id),
+        "run_uuid": run_uuid,
+        "payload": payload,
+        "error": error,
+        "recorded_at": _utcnow_iso(),
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record, ensure_ascii=True), encoding="utf-8")
+    except OSError:
+        return None
+    return path
+
+
+def read_undelivered_finalize(
+    engagement_dir: str | Path, run_uuid: str
+) -> dict[str, Any] | None:
+    """The replayable part of a record :func:`write_undelivered_finalize` left.
+
+    Returns ``{"run_id", "run_uuid", "payload"}`` or None when no well-formed
+    record exists for ``run_uuid``.
+    """
+    path = _undelivered_finalize_path(engagement_dir, run_uuid)
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    run_id = record.get("run_id")
+    payload = record.get("payload")
+    if (
+        type(run_id) is not int
+        or record.get("run_uuid") != run_uuid
+        or not isinstance(payload, dict)
+        or not payload.get("status")
+    ):
+        return None
+    return {"run_id": run_id, "run_uuid": run_uuid, "payload": payload}
+
+
+def discard_undelivered_finalize(engagement_dir: str | Path, run_uuid: str) -> None:
+    try:
+        _undelivered_finalize_path(engagement_dir, run_uuid).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 
 
 def _write_failed_audit_marker(engagement_dir: Path, *, run_uuid: str, error: str) -> None:

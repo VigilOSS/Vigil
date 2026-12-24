@@ -19,7 +19,8 @@ vuln_class: websocket
 (`ClientSession().ws_connect(url, headers={…}, origin=…)`); script the client and run it via
 `vigil assess kali exec --technique WEBSOCKET --intent "<purpose>" --probe-kind payload --phase
 consume-test --timeout 60 --identity-env A=user_a -- python3 <script>` so the identity's
-`$VIGIL_COOKIE_A` is available to it (`agent/skills/write-probe-script/SKILL.md`), whose scope
+`$VIGIL_HEADERS_A` (every stored header, CSRF token included; pass all of its lines as handshake
+headers) is available to it (`agent/skills/write-probe-script/SKILL.md`), whose scope
 guard and attribution-header rules apply to the handshake URL too. Browser-side behaviour:
 `vigil assess kali browser`.
 

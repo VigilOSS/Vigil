@@ -86,7 +86,7 @@ from ..services.state_manager.coverage import (
     request_variant_position,
 )
 from ..services.state_manager.coverage_readiness import surface_is_open
-from ..services.state_manager.work_buffer import release_work_items
+from ..services.state_manager.work_buffer import UNKNOWN_HTTP_METHOD, release_work_items
 from ..services.state_manager.phase_readiness import phase_includes_depth
 # Client bindings are a dispatch-package concern that postdates the package's
 # ``__init__`` re-export list; imported from the submodule (as coverage,
@@ -183,7 +183,8 @@ class WorkItemInput(BaseModel):
 
 class RequestObservationIngestRequest(BaseModel):
     url: str = Field(min_length=1, max_length=4096)
-    method: str = Field(default="GET", min_length=1, max_length=16)
+    # A producer that names no verb records UNKNOWN, never a GET that reads as safe.
+    method: str = Field(default=UNKNOWN_HTTP_METHOD, min_length=1, max_length=16)
     auth_context: str = Field(default="anonymous", min_length=1, max_length=128)
     content_type_family: str = Field(default="unknown", min_length=1, max_length=64)
     query_schema: dict[str, Any] = Field(default_factory=dict)
@@ -230,7 +231,7 @@ class WorkItemBulkInput(BaseModel):
     service_id: int | None = None
     coverage_item_id: int | None = None
     auth_context: str = Field(default="anonymous", max_length=128)
-    method: str = Field(default="GET", max_length=16)
+    method: str = Field(default=UNKNOWN_HTTP_METHOD, max_length=16)
     url: str = ""
     url_path: str = ""
     host: str = Field(default="", max_length=512)
@@ -2834,6 +2835,7 @@ def search_artifacts(
     engagement_key: str,
     q: str = "",
     finding: str = "",
+    linked_finding: str = "",
     kind: str = "",
     path: str = "",
     limit: int = Query(default=50, ge=1, le=1000),
@@ -2844,6 +2846,7 @@ def search_artifacts(
         engagement.id,
         query=q,
         finding=finding,
+        linked_finding=linked_finding,
         kind=kind,
         path=path,
         limit=limit,
@@ -3019,6 +3022,7 @@ def get_findings(
     limit: int | None = Query(default=None, ge=1, le=MAX_ASSESSMENT_LIST_LIMIT),
     offset: int = Query(default=0, ge=0),
     view: Literal["full", "summary", "list"] = "full",
+    relations: bool = False,
 ) -> Response:
     """The finding ledger. ``view=summary`` returns the same rows without
     ``details`` and ``notes`` (most of the payload) for list views that never
@@ -3027,10 +3031,23 @@ def get_findings(
     submission axes, dedup tuple, merge target, code-snapshot status, row
     version, timestamps, and a blocked finding's ``block_reason``) in SQL, for
     readers that list, count or gate on those fields; every other field is left
-    out. ``GET /findings/{slug}`` keeps the full record."""
+    out. ``relations=true`` (``view=list`` only) adds each row's ``provenance``
+    and the ``links`` recorded on it (``FINDING_LIST_RELATION_FIELDS``).
+    ``GET /findings/{slug}`` keeps the full record."""
     engagement = get_engagement_or_404(engagement_key)
+    if relations and view != "list":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"relations=true applies to view=list only (got view={view}); the "
+                "full view already carries provenance, and `GET /findings/{slug}` "
+                "carries links"
+            ),
+        )
     if view == "list":
-        rows = list_finding_list_rows(engagement.id, limit=limit, offset=offset, **filters)
+        rows = list_finding_list_rows(
+            engagement.id, limit=limit, offset=offset, relations=relations, **filters
+        )
         return Response(_FINDING_LIST_RESPONSE.dump_json(rows), media_type="application/json")
     rows = state_manager.list_findings(
         engagement.id,

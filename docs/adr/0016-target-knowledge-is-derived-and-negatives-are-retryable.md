@@ -26,9 +26,11 @@ org-fact surfaces with provenance, scope and validity context. Authorization and
 human policy remain in their owning scope/approval surfaces and are never
 inferred from telemetry.
 
-Negative work is stored in coverage or blocked-technique records with a bounded
-`retry_state`, reason, source and revalidation context. A prior negative may
-guide retrieval, but it cannot become permanent authority to suppress a future
+Negative work is stored in coverage records (by status) and in blocked-technique
+records. A blocked technique carries a bounded `retry_state` (`RETRY_STATES` in
+`orchestrator/backend/app/retry_state.py`), a reason, evidence and provenance, and every
+retry-state change appends a history row with its revalidation context. A prior negative
+may guide retrieval, but it cannot become permanent authority to suppress a future
 check. Supersession closes the active view without deleting original sources.
 
 ## Consequences

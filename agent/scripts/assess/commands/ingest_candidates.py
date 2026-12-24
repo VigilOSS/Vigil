@@ -18,7 +18,14 @@ from assess.lib.candidate_records import candidate_metadata, candidate_type, jso
 from assess.lib.classify_buckets import CLASSIFIER_VERSION, INERT_TYPES, tagged_terminal_reason
 from assess.lib.client import AssessmentClient
 from assess.lib.config import input_path, load_config
-from assess.lib.params import extract_path_params, extract_query_params, extract_url_path, generate_params_sig
+from assess.lib.params import (
+    UNKNOWN_HTTP_METHOD,
+    extract_path_params,
+    extract_query_params,
+    extract_url_path,
+    generate_params_sig,
+    recorded_method,
+)
 from assess.lib.scope import host_admitted, ingest_scope_filter
 from assess.lib.surface_links import create_surface_request_variant_link
 
@@ -70,6 +77,7 @@ def run(args) -> None:
     # no allowlist or enables the global bypass (see scope.ingest_scope_filter).
     scope_allow, scope_deny, scope_filter_active = ingest_scope_filter(eng_dir)
     out_of_scope_count = 0
+    method_unknown = 0
     out_of_scope_warned_hosts: set[str] = set()
     skipped_backend = 0
     links_created = 0
@@ -174,7 +182,9 @@ def run(args) -> None:
                 if not isinstance(record, dict):
                     continue
 
-                method = str(record.get("method") or "GET").upper()
+                method = recorded_method(record.get("method"))
+                if method == UNKNOWN_HTTP_METHOD:
+                    method_unknown += 1
                 url_parts = str(record.get("url") or "").split()
                 if not url_parts:
                     continue
@@ -333,6 +343,13 @@ def run(args) -> None:
         print(
             f"[ingest] Created {links_created} surface link(s) from candidate "
             f"surface_refs; skipped {links_skipped}."
+        )
+    if method_unknown:
+        print(
+            f"[ingest] {method_unknown} candidate record(s) named no `method` and were recorded "
+            f"with method {UNKNOWN_HTTP_METHOD}, not GET. Add the verb to each record once it is "
+            f"known.",
+            file=sys.stderr,
         )
     if skipped_backend:
         print(

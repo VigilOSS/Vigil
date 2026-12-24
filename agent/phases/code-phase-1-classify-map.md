@@ -94,7 +94,7 @@ finding, so specialists examine the configuration instead of inheriting an opera
 
 7. **Historical CVE bug shapes (optional)** -- only when a cited `code-history diff` exposes a
    concrete vulnerable-to-fixed delta, emit
-   `tools/analysis-state/cve-bug-shapes.jsonl` using the architecture skill's exact one-object-per-line
+   `tools/analysis-state/architecture/<repo-id>/<generation>/cve-bug-shapes.jsonl` using the architecture skill's exact one-object-per-line
    contract, with each record citing its diff receipt and patch. An identifier or commit subject
    alone is not a bug shape. When `code-history` reports `history_status: unavailable`, or exact
    evidence is otherwise missing, omit the artifact and state the reason and that historical seeding
@@ -132,24 +132,24 @@ vigil assess code-record classify <classifications-json>
 vigil assess code-record threat-model <repo-id> <threat-model-json>
 # Record modules
 vigil assess code-record modules <repo-id> <modules-json>
-# Ensure analysis-state exists for Phase 2 handoff artifacts
-mkdir -p "$ENGAGEMENT_DIR/tools/analysis-state"
-# Store call graph in analysis-state/
-cp <call-graph-json> "$ENGAGEMENT_DIR/tools/analysis-state/call-graph.json"
-# Store attack hypotheses in analysis-state/
-cp <hypotheses-json> "$ENGAGEMENT_DIR/tools/analysis-state/attack-hypotheses.json"
-# Store file analysis queue in analysis-state/
-cp <file-analysis-queue-json> "$ENGAGEMENT_DIR/tools/analysis-state/file-analysis-queue.json"
+# Phase 1 artifacts are per repository and generation (the Code Source Identity's
+# repo_id and repo_generation), so a second repository's architect never
+# overwrites the first's
+ARCH_DIR="$ENGAGEMENT_DIR/tools/analysis-state/architecture/<repo-id>/<generation>"
+mkdir -p "$ARCH_DIR"
+cp <call-graph-json> "$ARCH_DIR/call-graph.json"
+cp <hypotheses-json> "$ARCH_DIR/attack-hypotheses.json"
+cp <file-analysis-queue-json> "$ARCH_DIR/file-analysis-queue.json"
 # Load that queue into the backend. The artifact is planning input; the backend
 # queue is the durable ledger Phase 2 claims work from, and hunt readiness
 # requires one current row per admitted file.
-vigil assess code-dispatch queue "$ENGAGEMENT_DIR/tools/analysis-state/file-analysis-queue.json"
+vigil assess code-dispatch queue "$ARCH_DIR/file-analysis-queue.json"
 # Confirm what landed (IDs stay recoverable after the insertion output scrolls)
 vigil assess code-dispatch list --repo-id <repo-id>
 # The architect writes an applicable historical-shape artifact directly to
-# "$ENGAGEMENT_DIR/tools/analysis-state/cve-bug-shapes.jsonl" under the output contract above.
+# "$ARCH_DIR/cve-bug-shapes.jsonl" under the output contract above.
 # When it exists, confirm every shape cites its history receipt and patch:
-vigil assess code-history check-shapes "$ENGAGEMENT_DIR/tools/analysis-state/cve-bug-shapes.jsonl"
+vigil assess code-history check-shapes "$ARCH_DIR/cve-bug-shapes.jsonl"
 # Check structural/lifecycle readiness separately from review-quality effort
 vigil assess code-coverage --require-transition-ready hunt
 ```

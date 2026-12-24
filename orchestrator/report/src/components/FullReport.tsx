@@ -174,13 +174,14 @@ function FindingBlock({
  * What one chain link points at.
  *
  * A `finding` link whose slug names a section in this report renders as a link
- * into it — that is the whole point of carrying the links, and it is guaranteed
- * to resolve in a `final` export: report_readiness blocks on any step link that
- * is not a finding (`chain_step_not_finding_linked`) or whose `entity_ref` is
- * not reportable (`chain_step_missing_finding`), and a final export is refused
- * while any blocker stands. A DRAFT is exported with blockers outstanding, so
- * the unresolved case is real there and names the reference verbatim rather
- * than dropping a step out of the path.
+ * into it — that is the whole point of carrying the links. report_readiness
+ * blocks a `final` export on any step link that is not a finding
+ * (`chain_step_not_finding_linked`) or whose live finding is not reportable
+ * (`chain_step_missing_finding`). A step whose finding was killed or merged is
+ * only an advisory (`chain_step_finding_retired`), because no verb removes a
+ * chain link, and a DRAFT is exported with blockers outstanding, so the
+ * unresolved case is real in both modes: it names the reference verbatim
+ * rather than dropping a step out of the path.
  *
  * `entity_kind` is free-form TEXT, so a non-finding entity gets its kind shown
  * beside the reference instead of being interpreted.

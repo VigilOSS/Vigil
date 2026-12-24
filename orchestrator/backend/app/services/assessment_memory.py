@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import HTTPException, status
 
 from ..db import get_connection
+from ..retry_state import SETTLED_RETRY_STATES
 from . import artifact_index, code_analysis, credentials, intel, operator_checkpoints, state_manager
 from .events import _engagement_or_404
 from .engagement_tracks import track_phases
@@ -288,13 +289,51 @@ def _dispatch_lifecycle_rows(connection, engagement_id: int, *, mode: str | None
     """
     return connection.execute(
         f"""
-        SELECT d.agent_id, d.agent_role, d.dispatched_at, d.completed_at, d.status
+        SELECT d.id, d.agent_id, d.agent_role, d.dispatched_at, d.completed_at, d.status
         FROM assessment_dispatches d
         WHERE d.engagement_id = ?{dispatch_mode_sql(mode)}
         ORDER BY d.dispatched_at ASC, d.id ASC
         """,
         (engagement_id,),
     ).fetchall()
+
+
+# A registered dispatch whose agent was never launched reads `in-progress` like a
+# working lane, and the stale threshold above takes 24-72 hours to notice it. Past
+# this many minutes with nothing attributed to its agent_id it is listed as its
+# own state. Mirrored by `agent list` (`commands/dispatch/agent.py`); pinned by
+# tests/test_no_activity_grace_mirror.py.
+_NO_ACTIVITY_GRACE_MINUTES = 15
+
+
+def _inactive_in_progress_agent_ids(connection, engagement_id: int) -> set[str]:
+    """In-progress dispatches with nothing a launched lane leaves behind.
+
+    Activity is anything durable attributed to the dispatch: a command run under
+    its agent_id, a queue row leased to it, a client binding, or a handoff. A
+    launched lane that has so far only read files leaves none of these, so the
+    state is an advisory "registered, no attributed activity", never a verdict
+    that the agent was not launched.
+    """
+    return {
+        str(row["agent_id"])
+        for row in connection.execute(
+            """
+            SELECT d.agent_id FROM assessment_dispatches d
+            WHERE d.engagement_id = ? AND d.status = ?
+              AND NOT EXISTS (SELECT 1 FROM assessment_dispatch_handoffs h
+                              WHERE h.engagement_id = d.engagement_id AND h.agent_id = d.agent_id)
+              AND NOT EXISTS (SELECT 1 FROM assessment_dispatch_client_bindings b
+                              WHERE b.dispatch_id = d.id)
+              AND NOT EXISTS (SELECT 1 FROM assessment_command_runs r
+                              WHERE r.engagement_id = d.engagement_id AND r.agent_name = d.agent_id)
+              AND NOT EXISTS (SELECT 1 FROM code_analysis_queue q
+                              WHERE q.engagement_id = d.engagement_id
+                                AND q.assigned_agent = d.agent_id)
+            """,
+            (engagement_id, _IN_PROGRESS_STATUS),
+        )
+    }
 
 
 def _handoff_status_by_agent(connection, engagement_id: int) -> dict[str, str]:
@@ -357,6 +396,7 @@ def _recent_dispatch_picture(
         lifecycle_rows = _dispatch_lifecycle_rows(connection, engagement_id, mode=mode)
         handoff_status_by_agent = _handoff_status_by_agent(connection, engagement_id)
         reconciled_agent_ids = _reconciled_agent_ids(connection, engagement_id)
+        inactive_agent_ids = _inactive_in_progress_agent_ids(connection, engagement_id)
         dispatch_total = len(lifecycle_rows)
         handoff_total = int(connection.execute(
             "SELECT COUNT(*) FROM assessment_dispatch_handoffs h LEFT JOIN assessment_dispatches d "
@@ -369,6 +409,7 @@ def _recent_dispatch_picture(
     stale: list[dict[str, Any]] = []
     gaps: list[dict[str, Any]] = []
     closable_handoffs: list[dict[str, Any]] = []
+    no_activity: list[dict[str, Any]] = []
     # Terminal dispatch with no handoff row = silent state-loss: nothing durable
     # explains why the worker died. A `dispatch_reconciliation` decision takes an
     # honestly-empty worker off this worklist without fabricating a handoff.
@@ -381,7 +422,7 @@ def _recent_dispatch_picture(
         if row_status == _IN_PROGRESS_STATUS:
             if handoff_status in {"ready", "blocked"}:
                 closable_handoffs.append(
-                    {"agent_id": agent_id, "agent_role": agent_role,
+                    {"agent_id": agent_id, "dispatch_id": row["id"], "agent_role": agent_role,
                      "handoff_status": handoff_status}
                 )
             # In-progress with no handoff = running but not yet checkpointed.
@@ -391,6 +432,12 @@ def _recent_dispatch_picture(
                 )
             started = _parse_iso(row["dispatched_at"])
             age_hours = ((now - started).total_seconds() / 3600.0) if started else None
+            if (agent_id in inactive_agent_ids and age_hours is not None
+                    and age_hours * 60 >= _NO_ACTIVITY_GRACE_MINUTES):
+                no_activity.append(
+                    {"agent_id": agent_id, "dispatch_id": row["id"], "agent_role": agent_role,
+                     "age_minutes": int(age_hours * 60)}
+                )
             threshold = _stale_threshold_for(agent_role, override=max_age_hours)
             if age_hours is not None and age_hours >= threshold:
                 stale.append(
@@ -451,6 +498,9 @@ def _recent_dispatch_picture(
         "closable_handoffs_count": len(closable_handoffs),
         "terminal_no_handoff": terminal_no_handoff[:_DISPATCH_LIST_RENDER_CAP],
         "terminal_no_handoff_count": len(terminal_no_handoff),
+        "no_activity_dispatches": no_activity[:_DISPATCH_LIST_RENDER_CAP],
+        "no_activity_dispatches_count": len(no_activity),
+        "no_activity_grace_minutes": _NO_ACTIVITY_GRACE_MINUTES,
         "stale_threshold_hours": reported_threshold,
         "stale_threshold_role_overrides": dict(_STALE_THRESHOLD_BY_ROLE) if max_age_hours is None else {},
     }
@@ -688,6 +738,16 @@ def _knowledge_drift_section(engagement_id: int) -> dict[str, Any]:
     }
 
 
+def _blocked_target_key(row) -> tuple[str, str, str]:
+    """One blocked technique's (technique, target kind, target) identity, folded the
+    way `list-blocked-techniques` groups rows (`block_technique._shared_target_lines`)."""
+    return (
+        str(row["technique"] or "").strip().upper(),
+        str(row["target_kind"] or "").strip().lower(),
+        str(row["target_ref"] or "").strip().lower(),
+    )
+
+
 def _attempts_section(connection, engagement_id: int, *, since: str) -> dict[str, Any]:
     """Do-today attempt ledger (P1-C) — two already-persisted signals that the
     brief never surfaced, so a re-dispatch could unknowingly retry a walled-off
@@ -706,18 +766,35 @@ def _attempts_section(connection, engagement_id: int, *, since: str) -> dict[str
 
     Each list is bounded and, where the row carries a timestamp, since-filtered.
     Counts are the pre-truncation totals so a truncated list still signals depth.
+    Open walls (``retry_state`` not settled) sort ahead of settled rows before the
+    cut, so a run of newly settled rows never pushes a standing wall off the list;
+    ``blocked_techniques_open_count`` counts them. ``shared_target_ids`` names the
+    other rows recorded for the same technique and target under another
+    technique_key (`list-blocked-techniques` flags the same pairs), whose retry
+    states can disagree.
     """
+    settled_placeholders = ", ".join("?" for _ in SETTLED_RETRY_STATES)
+    settled_states = tuple(sorted(SETTLED_RETRY_STATES))
     blocked_rows = connection.execute(
-        """
+        f"""
         SELECT id, technique_key, technique, target_kind, target_ref,
                reason, retry_state, evidence_ref, notes, updated_at
         FROM assessment_blocked_techniques
         WHERE engagement_id = ?
-        ORDER BY updated_at DESC, id DESC
+        ORDER BY retry_state IN ({settled_placeholders}), updated_at DESC, id DESC
         LIMIT ?
         """,
-        (engagement_id, _ATTEMPTS_ROW_LIMIT * 3),
+        (engagement_id, *settled_states, _ATTEMPTS_ROW_LIMIT * 3),
     ).fetchall()
+    # Every row of the engagement, not the page above: a row's namesake under
+    # another key may sort below the cut.
+    shared_target_ids: dict[tuple[str, str, str], set[int]] = {}
+    for target_row in connection.execute(
+        "SELECT id, technique, target_kind, target_ref FROM assessment_blocked_techniques "
+        "WHERE engagement_id = ?",
+        (engagement_id,),
+    ):
+        shared_target_ids.setdefault(_blocked_target_key(target_row), set()).add(int(target_row["id"]))
     blocked_techniques = _since_filter(
         [
             {
@@ -730,6 +807,9 @@ def _attempts_section(connection, engagement_id: int, *, since: str) -> dict[str
                 "retry_state": row["retry_state"] or "",
                 "evidence_ref": row["evidence_ref"] or "",
                 "notes": str(row["notes"] or "")[:300],
+                "shared_target_ids": sorted(
+                    shared_target_ids.get(_blocked_target_key(row), set()) - {row["id"]}
+                ),
                 "updated_at": row["updated_at"],
             }
             for row in blocked_rows
@@ -752,6 +832,11 @@ def _attempts_section(connection, engagement_id: int, *, since: str) -> dict[str
         "SELECT COUNT(*) FROM assessment_blocked_techniques WHERE engagement_id = ?",
         (engagement_id,),
     ).fetchone()[0]
+    blocked_open_total = connection.execute(
+        "SELECT COUNT(*) FROM assessment_blocked_techniques WHERE engagement_id = ? "
+        f"AND retry_state NOT IN ({settled_placeholders})",
+        (engagement_id, *settled_states),
+    ).fetchone()[0]
     roe_blocked_total = connection.execute(
         "SELECT COUNT(*) FROM assessment_findings "
         "WHERE engagement_id = ? AND json_extract(details_json,'$.roe_blocked') = 1",
@@ -761,6 +846,7 @@ def _attempts_section(connection, engagement_id: int, *, since: str) -> dict[str
     return {
         "blocked_techniques": blocked_techniques,
         "blocked_techniques_count": blocked_total,
+        "blocked_techniques_open_count": blocked_open_total,
         "roe_blocked_findings": roe_blocked_findings,
         "roe_blocked_findings_count": roe_blocked_total,
     }
@@ -778,7 +864,10 @@ def _per_input_coverage_section(
     (tested/signal) vs only non-covering (attempted/blocked/no-signal/error), the
     latest ``result_status``, the latest non-null ``observed_http_status`` (the
     403/auth-wall signal — previously an orphan column read by nothing), and the
-    latest non-empty ``lens``.
+    latest non-empty ``lens``. ``auto`` is true when every probe in the cell is a
+    kali run's auto-derived row (``command_run_id`` set, slot ``unknown``): the
+    run reached the surface, but no input was named, so the cell says nothing
+    about a particular input.
 
     Both covering and non-covering probes are included: the grid is a true
     coverage view (what WAS tested), not just a dead-ends ledger. It supersedes
@@ -799,7 +888,7 @@ def _per_input_coverage_section(
     fetch_sql = """
         SELECT id, attack_family, result_status, tool_name,
                target_host, target_path, input_slot, auth_context, lens,
-               observed_http_status, evidence_ref, created_at
+               observed_http_status, evidence_ref, command_run_id, created_at
         FROM assessment_probe_runs
         WHERE engagement_id = ?
         ORDER BY created_at DESC, id DESC
@@ -825,6 +914,9 @@ def _per_input_coverage_section(
                 "lens": row["lens"] or "",
                 "observed_http_status": row["observed_http_status"],
                 "evidence_ref": row["evidence_ref"] or "",
+                # A kali run's auto-derived row: bound to its command run, with
+                # no input slot it could recover from the argv.
+                "auto": row["command_run_id"] is not None and (row["input_slot"] or "") == "unknown",
                 "created_at": row["created_at"],
             }
             for row in rows
@@ -861,9 +953,11 @@ def _per_input_coverage_section(
                 "observed_http_status": None,
                 "lens": "",
                 "evidence_ref": "",
+                "auto": True,
             }
             cells[key] = cell
         cell["count"] += 1
+        cell["auto"] = cell["auto"] and probe["auto"]
         if covering:
             cell["covering"] = True
         if cell["observed_http_status"] is None and probe["observed_http_status"] is not None:

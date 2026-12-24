@@ -47,6 +47,8 @@ Then inspect `.codex/config.toml` and confirm that `compact_prompt` is non-empty
 `model_auto_compact_token_limit` is `510000`, and `hooks.SessionStart` contains exactly one
 `^compact$` entry invoking `post-compact-resume.sh`. The generated prompt is a mode-neutral
 copy of the standing contract; Codex loads it directly as its history compaction override.
+Each specialist role in `.codex/agents/*.toml` carries its own `compact_prompt`, the specialist
+contract, so a specialist's summary preserves its dispatch assignment rather than an operator's.
 The continuation hook checks the session's `VIGIL_OPERATOR_MODE` against `vigil engagement mode`
 and names only that mode's operator prompt.
 <!-- vigil:end -->
@@ -56,7 +58,8 @@ Run `vigil engagement client-check --client opencode --json` through the context
 helper. Inspect the session's Vigil plugin (`assessment-hooks.js` for web and code,
 `standard-hooks.js` for blue, remediation and android) and its native capability
 observations. Both plugins' awaited compaction hook adds the canonical preservation contract
-and current COMPACT.md to the summarizer, and request-time recovery restores the selected
+and current COMPACT.md to the operator's summarizer, and the specialist contract to a specialist
+or child session's summarizer; request-time recovery restores the selected
 operator for each completed summary. Registration alone does not prove either hook ran in
 this build.
 Print the canonical contract by running the matched agent root's scripts/hooks/pre-compact.sh

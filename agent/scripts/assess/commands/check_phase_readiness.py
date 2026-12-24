@@ -33,7 +33,7 @@ Exit code: 1 when ``transition-phase <phase>`` would refuse (a preview blocker,
 or report readiness on ``report``/``complete``), when a read the command needs
 fails, or when ``--strict``/``--strict-deep`` escalates an advisory item. The
 per-scope-entry stage gate and unresolved surfaces are advisory on every edge
-before ``report`` (ADR 0001 decision 2, ADR 0046 decision 3), so they exit 0
+before ``report`` (ADR 0001 decision 2), so they exit 0
 without ``--strict``.
 
 Flag semantics:
@@ -348,7 +348,7 @@ def run(args: argparse.Namespace) -> None:
             )
             projection["scope_coverage"] = scope_report
             text_lines.extend(cc.render_scope_coverage_text(scope_report, verbose=args.verbose))
-            # Advisory (ADR 0001 decision 2, ADR 0046 decision 3): the edge that
+            # Advisory (ADR 0001 decision 2): the edge that
             # leaves this stage prints the same gaps and advances; --strict fails here.
             if stage_failed and args.strict:
                 exit_nonzero = True

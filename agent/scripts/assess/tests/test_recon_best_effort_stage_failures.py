@@ -281,10 +281,13 @@ def test_gau_endpoints_reports_the_ingest_refused_counts(monkeypatch, tmp_path):
     monkeypatch.setattr(gau_endpoints, "run_uro_dedup", no_dedup)
     from assess.commands import ingest_endpoints
 
-    monkeypatch.setattr(
-        ingest_endpoints, "run",
-        lambda ns: {"ingested": 4, "backend_refused": 2, "write_uncertain": 1},
-    )
+    ingest_calls: list = []
+
+    def fake_ingest(ns):
+        ingest_calls.append(ns)
+        return {"ingested": 4, "backend_refused": 2, "write_uncertain": 1}
+
+    monkeypatch.setattr(ingest_endpoints, "run", fake_ingest)
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         summary = gau_endpoints.run(SimpleNamespace(
@@ -296,3 +299,5 @@ def test_gau_endpoints_reports_the_ingest_refused_counts(monkeypatch, tmp_path):
     printed = json.loads(out.getvalue())
     assert summary == printed
     assert (summary["ingested"], summary["backend_refused"], summary["write_uncertain"]) == (4, 2, 1)
+    # Archived URLs are GET captures, so the corpus is ingested as GET, not UNKNOWN.
+    assert [ns.method for ns in ingest_calls] == ["GET"]

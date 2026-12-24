@@ -140,6 +140,9 @@ class _EntryPositionals(argparse.Action):
 
 
 SPOOL_NAME = ".vigil-activity-unrecorded.jsonl"
+#: The logging hook's per-call claim markers live here, one file per identity digest
+#: (post-tool-log.sh CLAIMS_DIR).
+HOOK_CLAIMS_DIRNAME = ".vigil-hook-claims"
 # post-tool-log.sh names a replayed call by this digest (its Identity section).
 _IDENTITY_DIGEST_ENV = "VIGIL_ACTIVITY_IDENTITY_DIGEST"
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -507,7 +510,7 @@ def _replay_row(
     # The hook keeps a claim per native call and skips a claimed call. The
     # backend just proved this call unrecorded, so a claim left behind by a
     # write that timed out is stale.
-    claim = Path(eng_dir) / f".hook_tool_use_{digest}"
+    claim = Path(eng_dir) / HOOK_CLAIMS_DIRNAME / digest
     if claim.is_file() and not claim.is_symlink():
         claim.unlink()
     _run_logging_hook(eng_dir, payload, digest)

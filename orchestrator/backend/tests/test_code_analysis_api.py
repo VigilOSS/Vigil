@@ -12480,7 +12480,8 @@ def test_variant_readiness_is_not_applicable_until_a_current_phase2_root_exists(
             f"Repository has {len(files)} incomplete admitted-file variant check(s)."
             " Freeze the exact current Phase 2 root set (1) on the covering "
             "dispatch: vigil assess agent start --role code-variant-hunter "
-            f"--code-repo-id {repo['id']} --finding-slugs WF-001"
+            f"--code-repo-id {repo['id']} --finding-slugs WF-001 "
+            "--prompt-context-json '{\"authorized_phase\":\"verify-variant\"}' --no-target-traffic"
         ),
         "overrideable": True,
         "repo_id": repo["id"],
@@ -13675,7 +13676,8 @@ def test_report_readiness_requires_current_variant_receipts_for_report_durable_c
                 "build/CMakeLists.txt, src/helpers.py, src/parser.py. Freeze the "
                 "exact current Phase 2 root set (1) on the covering dispatch: "
                 "vigil assess agent start --role code-variant-hunter "
-                f"--code-repo-id {repo['id']} --finding-slugs VF-001"
+                f"--code-repo-id {repo['id']} --finding-slugs VF-001 "
+                "--prompt-context-json '{\"authorized_phase\":\"verify-variant\"}' --no-target-traffic"
             ),
             "severity": "block",
         }
@@ -13708,7 +13710,8 @@ def test_report_readiness_requires_current_variant_receipts_for_report_durable_c
                     "Repository has 3 incomplete admitted-file variant check(s)."
                     " Freeze the exact current Phase 2 root set (1) on the "
                     "covering dispatch: vigil assess agent start --role code-variant-hunter "
-                    f"--code-repo-id {repo['id']} --finding-slugs VF-001"
+                    f"--code-repo-id {repo['id']} --finding-slugs VF-001 "
+                    "--prompt-context-json '{\"authorized_phase\":\"verify-variant\"}' --no-target-traffic"
                 ),
                 "overrideable": True,
                 "repo_id": repo["id"],
@@ -13776,7 +13779,8 @@ def test_report_readiness_requires_current_variant_receipts_for_report_durable_c
         "Repository has 2 incomplete admitted-file variant check(s)."
         " Freeze the exact current Phase 2 root set (1) on the covering "
         "dispatch: vigil assess agent start --role code-variant-hunter "
-        f"--code-repo-id {repo['id']} --finding-slugs VF-001"
+        f"--code-repo-id {repo['id']} --finding-slugs VF-001 "
+        "--prompt-context-json '{\"authorized_phase\":\"verify-variant\"}' --no-target-traffic"
     )
 
     low_payload = _variant_receipt_payload(
@@ -13815,7 +13819,8 @@ def test_report_readiness_requires_current_variant_receipts_for_report_durable_c
         "Repository has 1 incomplete admitted-file variant check(s)."
         " Freeze the exact current Phase 2 root set (1) on the covering "
         "dispatch: vigil assess agent start --role code-variant-hunter "
-        f"--code-repo-id {repo['id']} --finding-slugs VF-001"
+        f"--code-repo-id {repo['id']} --finding-slugs VF-001 "
+        "--prompt-context-json '{\"authorized_phase\":\"verify-variant\"}' --no-target-traffic"
     )
 
     skip_payload = _variant_receipt_payload(

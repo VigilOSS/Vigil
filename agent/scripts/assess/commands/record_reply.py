@@ -31,6 +31,7 @@ import datetime
 import json
 import sys
 from pathlib import Path
+from urllib.parse import urlencode
 
 from assess.lib.client import (
     AssessError,
@@ -39,7 +40,13 @@ from assess.lib.client import (
 )
 from assess.lib.config import load_config
 from assess.lib.contracts import SUBMISSION_STATUSES
-from assess.lib.finding_render import collect_internal_ids, hygiene_warnings, nonempty
+from assess.lib.finding_render import (
+    collect_internal_ids,
+    detail_value,
+    hygiene_warnings,
+    internal_reference_advisories,
+    nonempty,
+)
 from assess.lib.reply_render import render_outbound_reply_bytes
 from assess.lib.reply_versions import reply_seq, reply_versions
 
@@ -181,6 +188,59 @@ def _default_platform(replies: list[dict]) -> str:
         if platform in _PLATFORMS:
             return platform
     return _DEFAULT_PLATFORM
+
+
+def _linked_run_ids(client: AssessmentClient, slug: str) -> list[int] | None:
+    """Command-run ids this finding links live (retired links excluded), or None
+    when the links cannot be read."""
+    try:
+        links = client.get_all_pages(f"finding-links?{urlencode({'finding_slug': slug})}")
+    except AssessError:
+        return None
+    if not isinstance(links, list):
+        return None
+    return [
+        link.get("target_id")
+        for link in links
+        if isinstance(link, dict)
+        and link.get("finding_slug") == slug
+        and link.get("target_kind") == "command_run"
+        and not nonempty(link.get("retired_at"))
+    ]
+
+
+def _print_internal_reference_advisories(
+    client: AssessmentClient,
+    *,
+    slug: str,
+    seq: int,
+    entry: dict,
+    finding: dict,
+    engagement_dir: str,
+) -> None:
+    """Name run ids and engagement paths in the reply's outbound bytes on stderr.
+
+    Advisories, never a gate: either can collide with target data (the rule
+    ``export submission`` and ``export reply`` apply to the same checklist).
+    """
+    if not nonempty(entry.get("body")):
+        return
+    linked = _linked_run_ids(client, slug)
+    if linked is None:
+        print(
+            f"record-reply: could not read finding-links for {slug}; the run-id advisory "
+            "checks only details.repro_runs for this write",
+            file=sys.stderr,
+        )
+    declared_runs = detail_value(finding, "repro_runs", [])
+    for advisory in internal_reference_advisories(
+        render_outbound_reply_bytes(entry).decode("utf-8"),
+        run_ids=[*(linked or []), *(declared_runs if isinstance(declared_runs, list) else [])],
+        engagement_dir=engagement_dir,
+        separator_ordinal=1,
+        checklist="reply-format.md",
+    ):
+        print(f"ADVISORY record-reply: reply seq {seq}: {advisory}", file=sys.stderr)
 
 
 def run(args) -> None:
@@ -388,6 +448,15 @@ def run(args) -> None:
                     **sent_result,
                     "finding": status_result["finding"],
                 }
+
+        _print_internal_reference_advisories(
+            client,
+            slug=slug,
+            seq=seq,
+            entry=entry,
+            finding=finding,
+            engagement_dir=engagement_dir,
+        )
 
     print(json.dumps(result, indent=2, ensure_ascii=False))
     print(

@@ -766,3 +766,25 @@ def test_doctor_bounds_database_integrity_scan(tmp_path):
 @pytest.mark.parametrize(("cpus", "expected"), [(2, "2"), (2.0, "2"), (0.5, "0.5")])
 def test_runtime_cpu_argument_accepts_integer_and_fractional_limits(cpus, expected):
     assert _format_cpus(cpus) == expected
+
+
+@requires_bash
+def test_every_codex_specialist_role_compacts_as_its_specialist(tmp_path):
+    """Codex sends no agent_type on SessionStart and ignores PreCompact output, so a
+    specialist role's own compact_prompt is what keeps its summary off the
+    operator contract; the operator role inherits the engagement's prompt."""
+    import tomllib
+
+    out = tmp_path / "engagement"
+    out.mkdir()
+    rendered = _render("repo", str(out))
+    assert rendered.returncode == 0, rendered.stderr
+    roles = sorted((out / ".codex" / "agents").glob("*.toml"))
+    assert roles
+    for role in roles:
+        config = tomllib.loads(role.read_text(encoding="utf-8"))
+        if config["name"] == "operator":
+            assert "compact_prompt" not in config
+            continue
+        assert f"specialist `{config['name']}`" in config["compact_prompt"], role.name
+        assert "operator mode" not in config["compact_prompt"], role.name

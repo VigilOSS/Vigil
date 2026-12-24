@@ -21,6 +21,7 @@ from assess.lib.contracts import (
     VERIFICATION_TRANSITION_STATUSES,
     render_contract_epilog,
 )
+from assess.lib.evidence_ref import warn_evidence_ref, warn_evidence_ref_directory
 from assess.lib.exploit_targets import is_source_bound
 from assess.lib.json_inputs import parse_json_argument, parse_optional_inline_json
 from assess.lib.next_test import load_next_test_file, next_test_problems
@@ -891,6 +892,19 @@ def run(args) -> None:
     producer_role = str(payload.get("source_name") or getattr(args, "source_name", "") or "")
 
     cfg = load_config(args.engagement_dir)
+
+    # Shape-check evidence_ref through the classification `finding record` and
+    # `finding update` apply. WARN only: the verdict still lands, and
+    # check-phase-readiness --phase report is the terminal backstop.
+    evidence_ref = str(payload.get("evidence_ref") or "")
+    if evidence_ref:
+        for warn in (warn_evidence_ref, warn_evidence_ref_directory):
+            warn(
+                evidence_ref,
+                verb="finding verify",
+                engagement_dir=str(getattr(cfg, "engagement_dir", "") or ""),
+                engagement_key=str(getattr(cfg, "engagement_key", "") or ""),
+            )
 
     # Validate the narrative artifact path before any POST so a typo fails fast
     # instead of silently registering a dangling artifact reference. The

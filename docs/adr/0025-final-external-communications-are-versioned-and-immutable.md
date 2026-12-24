@@ -1,7 +1,7 @@
 # ADR 0025 — Final external communications are versioned and immutable
 
-- Status: Accepted — implemented; amended by
-  [ADR 0045](0045-report-writer-deliverables-pass-independent-qc.md)
+- Status: Accepted — implemented
+- Relates to: [ADR 0045](0045-report-writer-deliverables-pass-independent-qc.md)
 - Date: 2026-09-12
 
 ## Context
@@ -16,7 +16,8 @@ rewrite that history.
 Draft external communications remain editable. A finalized submission becomes a
 new immutable numbered version containing the exact package bytes, size, digest,
 source-finding version, and selected attachment manifest. Downloads revalidate
-the stored bytes against that metadata.
+the stored bytes against that metadata. Final export of an offensive engagement also
+requires a current independent QC review of the exported package (ADR 0045).
 
 A sent reply likewise preserves the exact sent bytes and their digest under a
 positive sequence identity. It cannot be edited or deleted in place. A correction
@@ -24,14 +25,13 @@ is a new version that explicitly links to the earlier sent version; the original
 remains readable. Marking a record finalized or sent is an operator action, never
 an inference from export or rendering.
 
-Completed submission versions and sent replies both implement this boundary. At
-the explicit sent transition, the backend selects the persisted nonempty draft
+At the explicit sent transition, the backend selects the persisted nonempty draft
 inside the write transaction and derives the exact UTF-8 reply bytes itself. It
 stores those bytes with their length, SHA-256, server-owned renderer
 identity/version, and positive reply sequence; callers cannot supply any of
-those integrity claims. Every sent read verifies the stored bytes. Rows sent
-before this record existed remain explicit legacy/unavailable state and are
-never backfilled from mutable authored content.
+those integrity claims. Every sent read verifies the stored bytes. A sent row
+that carries no stored bytes reads as `legacy_unavailable` and is never backfilled
+from mutable authored content.
 
 ## Consequences
 

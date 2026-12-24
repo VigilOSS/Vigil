@@ -25,14 +25,17 @@ unavailable; requested identity is never reported as effective or observed, and 
 pricing fallback is never provider identity. Aggregates preserve disagreement
 instead of selecting a convenient label.
 
-Supported session telemetry implements all three model layers. Ordinary dispatches
-persist nullable launcher-effective model, reasoning,
-and source fields, but no current ordinary launcher/session integration attests
-a specific child invocation. Those values therefore remain unavailable for all
-ordinary clients. Static OpenCode agent definitions, project configuration, and
-Goose recipes are configuration inputs, not evidence that a child actually ran
-with them. Provider observation remains unknown until an attributable client- or
-provider-owned session record exists.
+Dispatch records carry all three layers: `requested_model` and `requested_reasoning`;
+nullable `launcher_effective_model`, `launcher_effective_reasoning` and
+`launcher_effective_source`; and provider-observed `actual_model` and `actual_reasoning`,
+which default to `unknown`. No current launcher or session integration attests a
+specific child invocation, so the dispatch API stores the launcher-effective values as
+null and the provider-observed values as `unknown`, and does not accept a caller's
+attestation of either. Run accounting warns on each run whose launcher-effective or
+provider-observed identity is unknown. Static OpenCode agent definitions, project
+configuration, and Goose recipes are configuration inputs, not evidence that a child
+actually ran with them. Provider observation remains unknown until an attributable
+client- or provider-owned session record exists.
 
 ## Consequences
 

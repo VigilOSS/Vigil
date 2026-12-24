@@ -59,6 +59,7 @@ from assess.lib.finding_render import (
     detail_value,
     engagement_relative,
     hygiene_warnings,
+    internal_reference_advisories,
     nonempty,
     poc_lines,
 )
@@ -192,13 +193,14 @@ def _thread_history_lines(
     finding: dict,
     linked_runs: list[dict],
     hygiene: list[str],
+    advisories: list[str],
 ) -> list[str]:
     """The never-paste THREAD HISTORY below the single ``---``.
 
     Carries the ask this reply answers, the internal pointer to this reply's NEW
     evidence artifact, the FULL prior thread (every reply's body, fenced), the parent
     finding's structured proof + linked runs to author NEW evidence FROM with exact
-    values, and the FLAGGED hygiene warnings.
+    values, the FLAGGED hygiene warnings, and the non-blocking advisories.
     """
     lines = [
         "---",
@@ -270,6 +272,11 @@ def _thread_history_lines(
         lines += [f"- {warning}" for warning in hygiene]
         lines.append("")
 
+    if advisories:
+        lines += ["**Advisories** (non-blocking — your call):", ""]
+        lines += [f"- {advisory}" for advisory in advisories]
+        lines.append("")
+
     return lines
 
 
@@ -280,9 +287,12 @@ def _render_markdown(
     linked_runs: list[dict],
     draft: bool,
     hygiene: list[str],
+    advisories: list[str],
 ) -> str:
     lines = _pasteable_lines(entry, draft)
-    lines += _thread_history_lines(entry, prior_entries, finding, linked_runs, hygiene)
+    lines += _thread_history_lines(
+        entry, prior_entries, finding, linked_runs, hygiene, advisories
+    )
     text = "\n".join(lines).rstrip()
     return text + "\n"
 
@@ -297,6 +307,7 @@ def _build_summary(
     prior_entries: list[dict],
     artifact_registered: bool,
     hygiene: list[str],
+    advisories: list[str],
 ) -> dict:
     return {
         "slug": slug,
@@ -310,6 +321,7 @@ def _build_summary(
         "prior_replies": len(prior_entries),
         "artifact_registered": artifact_registered,
         "hygiene_warnings": hygiene,
+        "advisories": advisories,
     }
 
 
@@ -528,10 +540,24 @@ def run(args) -> None:
         # already contains them would flag that warning text as a fresh leak. Hygiene
         # scans only the PASTEABLE body — above the single `---` (separator_ordinal=1).
         scan_markdown = _render_markdown(
-            entry, prior_entries, finding, linked_runs, draft, []
+            entry, prior_entries, finding, linked_runs, draft, [], []
         )
         hygiene = hygiene_warnings(
             scan_markdown, slug, internal_ids, engagement_dir, separator_ordinal=1
+        )
+        # Run ids and engagement paths the reply checklist bans, scanned on the same
+        # pasteable body: advisories, never a gate, because either can collide with
+        # target data (the same rule `export submission` applies).
+        declared_runs = detail_value(finding, "repro_runs", [])
+        advisories = internal_reference_advisories(
+            scan_markdown,
+            run_ids=[
+                *(row.get("id") for row in linked_runs),
+                *(declared_runs if isinstance(declared_runs, list) else []),
+            ],
+            engagement_dir=engagement_dir,
+            separator_ordinal=1,
+            checklist="reply-format.md",
         )
         # FAIL CLOSED on a FINAL reply, exactly as `export submission` does. A reply
         # is sent to the program verbatim, so an internal identifier left in the
@@ -560,6 +586,7 @@ def run(args) -> None:
             linked_runs,
             draft,
             hygiene,
+            advisories,
         )
 
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -574,6 +601,9 @@ def run(args) -> None:
 
     for warning in hygiene:
         print(f"WARN export-reply: {warning}", file=sys.stderr)
+    # ADVISORY, not WARN: a final render never fails on these.
+    for advisory in advisories:
+        print(f"ADVISORY export-reply: {advisory}", file=sys.stderr)
 
     display_path = reply_rel or str(reply_md)
     if args.as_json:
@@ -581,7 +611,7 @@ def run(args) -> None:
             json.dumps(
                 _build_summary(
                     slug, platform, seq, entry, draft, display_path,
-                    prior_entries, artifact_registered, hygiene,
+                    prior_entries, artifact_registered, hygiene, advisories,
                 ),
                 indent=2,
                 ensure_ascii=False,

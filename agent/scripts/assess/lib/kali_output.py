@@ -1660,8 +1660,11 @@ def _apply_required_headers(
                         flag (whatweb ``--header`` / nikto ``-Add-header`` / arjun
                         ``--headers``; see ``_REQUIRED_HEADER_FLAG_SPECS``).
       * ``"warned"``  — an HTTP-capable tool whose flag can't carry an inline
-                        header (wafw00f) or an unknown tool; cmd is left untouched
-                        and the caller warns without blocking execution.
+                        header (wafw00f) or an unknown tool; cmd is left untouched.
+                        The kali caller resolves it against the program text and
+                        refuses a run that still cannot be shown to carry the
+                        headers unless it is declared to send no target request
+                        (``kali._require_attribution``).
 
     Idempotency: a header is skipped when the argv already sends it (any
     header-option spelling, case-insensitive on the name; the tool's own cookie

@@ -87,7 +87,8 @@ with two owners, a mirror that must be pinned, a registration that is easy to mi
   Operator pages `command-runs/page|facets|{id}/position` (`command_run_queries.py`) and `request-variants/page|facets|{id}`
   `[/position|/observations]` (`coverage.py`); bare lists stay the CLI contract. `findings?view=summary` omits `details`/`notes`;
   `findings?view=list` selects only the list fields (`state_manager/findings.py:FINDING_LIST_VIEW_FIELDS`) for CLI list and
-  gate reads; `finding-links?finding_slug=` filters in SQL; `PATCH oob-probes/{nonce}` audits a verdict; `oob.py:oob_verdict_entry` defines one.
+  gate reads, and `&relations=true` adds provenance and batched links (`FINDING_LIST_RELATION_FIELDS`) for `finding list --json`;
+  `finding-links?finding_slug=` filters in SQL; `PATCH oob-probes/{nonce}` audits a verdict; `oob.py:oob_verdict_entry` defines one.
   `assessment_operator.py` owns dispatch/handoff/decision/checkpoint routes; `submissions.py` owns immutable submission/sent-reply APIs.
   `state_manager/dispatches.py` owns atomic packet registration/replay and `HANDOFF_SUMMARY_MAX_CHARS`;
   `commands/agent.py` materializes packets and short web/code/proof launch receipts.

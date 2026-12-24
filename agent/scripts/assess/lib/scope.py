@@ -1258,6 +1258,34 @@ def host_admitted(
     return host_in_scope(host, allow_entries) and not host_in_scope(host, deny_entries)
 
 
+def coverage_host_admitted(
+    host: str,
+    allow_entries: list[dict[str, str]],
+    deny_entries: list[dict[str, str]],
+) -> bool:
+    """The coverage reading of ``scope.json``: :func:`host_admitted`, except a literal
+    (bare host or URL) allow root also admits its subdomains, so coverage over-counts
+    obligations rather than miss a sibling. The denylist never expands and always
+    wins, and an empty allowlist admits every host the denylist does not cover.
+
+    Coverage projections and completeness gates read scope this way; the
+    ``scope explain`` oracle reads :func:`host_admitted`, so a host can carry
+    coverage the scope oracle does not admit (execution does not filter by
+    destination).
+    """
+    if not host:
+        return False
+    if host_in_scope(host, deny_entries):
+        return False
+    if not allow_entries or host_in_scope(host, allow_entries):
+        return True
+    normalized = _normalize_host_for_match(host)
+    return any(
+        entry["entry_kind"] in ("bare_host", "url") and normalized.endswith("." + entry["host"])
+        for entry in allow_entries
+    )
+
+
 def explain_target(
     token: str,
     allow_entries: list[dict[str, str]],
@@ -1766,14 +1794,18 @@ _INTERPRETER_INLINE_SOURCE_FLAGS: dict[str, frozenset[str]] = {
 # isolation and required-header inspection. Unknown options make the result
 # unknown instead of guessing that their value is a script path.
 # ``node`` and ``nodejs`` are the same binary under two names, so they share one
-# option set rather than carrying two copies that could drift apart.
+# option set rather than carrying two copies that could drift apart. Perl and
+# Ruby single-letter switches are read by ``_INTERPRETER_CLUSTER_GRAMMARS``; only
+# their whole-word value options are listed here.
 _NODE_VALUE_OPTIONS = frozenset(
     {
-        "-C", "--conditions", "--diagnostic-dir", "--env-file",
-        "--env-file-if-exists", "--experimental-loader",
-        "--experimental-sea-config", "--icu-data-dir", "--import",
-        "--inspect-port", "--loader", "--openssl-config",
-        "--redirect-warnings", "-r", "--require", "--title",
+        "-C", "--conditions", "--diagnostic-dir", "--disable-warning",
+        "--dns-result-order", "--env-file", "--env-file-if-exists",
+        "--experimental-loader", "--experimental-sea-config",
+        "--heapsnapshot-signal", "--icu-data-dir", "--import", "--input-type",
+        "--inspect-port", "--loader", "--openssl-config", "--redirect-warnings",
+        "-r", "--require", "--secure-heap", "--secure-heap-min", "--title",
+        "--unhandled-rejections",
     }
 )
 _INTERPRETER_VALUE_OPTIONS: dict[str, frozenset[str]] = {
@@ -1781,7 +1813,7 @@ _INTERPRETER_VALUE_OPTIONS: dict[str, frozenset[str]] = {
     "dash": frozenset({"-o", "+o"}),
     "node": _NODE_VALUE_OPTIONS,
     "nodejs": _NODE_VALUE_OPTIONS,
-    "perl": frozenset({"-F", "-I", "-M", "-m"}),
+    "perl": frozenset({"-I"}),
     "php": frozenset(
         {
             "-c", "--php-ini", "-d", "--define", "-S", "--server",
@@ -1792,12 +1824,19 @@ _INTERPRETER_VALUE_OPTIONS: dict[str, frozenset[str]] = {
     "python3": frozenset({"-W", "-X", "--check-hash-based-pycs"}),
     "ruby": frozenset(
         {
-            "-C", "-E", "-F", "-I", "-K", "-r", "--encoding",
+            "-E", "-I", "-r", "--disable", "--enable", "--encoding",
             "--external-encoding", "--internal-encoding",
         }
     ),
     "sh": frozenset({"-o", "+o"}),
     "zsh": frozenset({"-o", "+o"}),
+}
+
+# Long options that take a value only as ``--name=value`` (V8 options: a
+# separate word is not read as their value).
+_INTERPRETER_ATTACHED_OPTIONS: dict[str, frozenset[str]] = {
+    "node": frozenset({"--max-old-space-size", "--max-semi-space-size", "--stack-size"}),
+    "nodejs": frozenset({"--max-old-space-size", "--max-semi-space-size", "--stack-size"}),
 }
 
 _INTERPRETER_MODE_OPTIONS: dict[str, frozenset[str]] = {
@@ -1810,9 +1849,29 @@ _INTERPRETER_FILE_OPTIONS: dict[str, frozenset[str]] = {
     "php": frozenset({"-f", "--file"}),
 }
 
-# Options that consume no argv word at all. Only the two interpreters that have
-# any are listed; every other head reads as the empty set through ``.get``, the
-# same way the mode and file tables are read.
+# Whole-word options that consume no argv word at all. Only the interpreters
+# that have any are listed; every other head reads as the empty set through
+# ``.get``, the same way the mode and file tables are read. Single-letter flags
+# that may be clustered live in ``_INTERPRETER_CLUSTER_GRAMMARS`` below. Each
+# entry is a documented option that takes no value; any option not listed
+# leaves the result unknown.
+_NODE_FLAG_OPTIONS = frozenset(
+    {
+        "--abort-on-uncaught-exception", "-c", "--check", "--enable-source-maps",
+        "--experimental-import-meta-resolve", "--experimental-strip-types",
+        "--experimental-vm-modules", "--experimental-wasm-modules", "--expose-gc",
+        "--force-context-aware", "--frozen-intrinsics", "--insecure-http-parser",
+        "--no-addons", "--no-deprecation", "--no-extra-info-on-fatal-exception",
+        "--no-global-search-paths", "--no-warnings", "--pending-deprecation",
+        "--preserve-symlinks", "--preserve-symlinks-main", "--report-on-fatalerror",
+        "--report-uncaught-exception", "--throw-deprecation", "--tls-max-v1.2",
+        "--tls-max-v1.3", "--tls-min-v1.0", "--tls-min-v1.1", "--tls-min-v1.2",
+        "--tls-min-v1.3", "--trace-deprecation", "--trace-exit", "--trace-sigint",
+        "--trace-sync-io", "--trace-tls", "--trace-uncaught", "--trace-warnings",
+        "--track-heap-objects", "--use-bundled-ca", "--use-openssl-ca",
+        "--zero-fill-buffers",
+    }
+)
 _INTERPRETER_FLAG_OPTIONS: dict[str, frozenset[str]] = {
     "bash": frozenset(
         {
@@ -1821,8 +1880,111 @@ _INTERPRETER_FLAG_OPTIONS: dict[str, frozenset[str]] = {
             "--version",
         }
     ),
+    "node": _NODE_FLAG_OPTIONS,
+    "nodejs": _NODE_FLAG_OPTIONS,
     "php": frozenset({"-n", "--no-php-ini", "-q", "--no-header"}),
+    "ruby": frozenset(
+        {
+            "--debug", "--disable-all", "--disable-did_you_mean",
+            "--disable-frozen-string-literal", "--disable-gems",
+            "--disable-rubyopt", "--enable-all", "--enable-frozen-string-literal",
+            "--jit", "--verbose", "--yjit",
+        }
+    ),
 }
+
+
+class _ClusterGrammar(NamedTuple):
+    """How one interpreter reads a single-dash word of clustered switches.
+
+    Letters are read left to right, as the interpreter's own option parser
+    reads them. ``flags`` take no value. A ``value`` letter takes the rest of
+    the word or, when it ends the word, the next word. An ``attached`` letter
+    takes the rest of the word, possibly empty, and never the next word; a
+    ``required_attached`` one needs a non-empty rest (the interpreter refuses
+    it bare). A ``digits`` letter takes an optional argument matching its
+    pattern and the word goes on. A ``chdir`` letter is a value letter that
+    changes directory before the script is opened, so only an absolute script
+    path still names the file. Any other letter (inline source, a mode, an
+    option that exits before a script runs, or one not listed) leaves the
+    result unknown.
+    """
+
+    flags: str = ""
+    value: str = ""
+    attached: str = ""
+    required_attached: str = ""
+    digits: tuple[tuple[str, str], ...] = ()
+    chdir: str = ""
+
+
+_PYTHON_CLUSTER_GRAMMAR = _ClusterGrammar(flags="bBdEiIOPqRsSuvx", value="WX")
+_INTERPRETER_CLUSTER_GRAMMARS: dict[str, _ClusterGrammar] = {
+    # CPython's option parser: ``-Iu`` is ``-I -u``; ``-uWignore``/``-uW ignore``.
+    "python": _PYTHON_CLUSTER_GRAMMAR,
+    "python3": _PYTHON_CLUSTER_GRAMMAR,
+    # perlrun: ``-wT``, ``-lane``-style clusters; ``-l``/``-0`` take optional
+    # digits, ``-i``/``-x``/``-d``/``-D``/``-C``/``-F`` the rest of the word,
+    # ``-M``/``-m`` a non-empty rest, ``-I`` the rest or the next word.
+    "perl": _ClusterGrammar(
+        flags="acfnpstTuUwWX",
+        value="I",
+        attached="iFxdDC",
+        required_attached="Mm",
+        digits=(("l", r"[0-7]*"), ("0", r"(?:[xX][0-9A-Fa-f]*|[0-7]*)")),
+    ),
+    # ruby --help: ``-0``/``-W`` take optional digits (``-W:category`` the rest),
+    # ``-i``/``-x``/``-F``/``-K`` the rest of the word, ``-E``/``-I``/``-r`` the
+    # rest or the next word, and ``-C`` changes directory first.
+    "ruby": _ClusterGrammar(
+        flags="acdlnpsUvw",
+        value="EIr",
+        attached="iFKx",
+        digits=(("0", r"[0-7]*"), ("W", r"(?::.*|[0-9]*)")),
+        chdir="C",
+    ),
+}
+
+
+# ``python3.13`` and every other versioned CPython 3 binary parse options
+# exactly as ``python3`` does.
+_VERSIONED_PYTHON3_RE = re.compile(r"python3\.\d+")
+
+
+def interpreter_head(argv0: str) -> str:
+    """The interpreter name ``argv0`` runs, as the option tables key it."""
+    head = Path(str(argv0)).name.lower()
+    return "python3" if _VERSIONED_PYTHON3_RE.fullmatch(head) else head
+
+def _short_cluster_width(token: str, grammar: _ClusterGrammar) -> tuple[int, bool] | None:
+    """``(argv words consumed, changes directory)`` for one clustered switch word.
+
+    None when the word is not a single-dash cluster or holds a letter whose
+    meaning ``grammar`` does not establish.
+    """
+    if not token.startswith("-") or token.startswith("--") or len(token) < 2:
+        return None
+    digits = dict(grammar.digits)
+    chdir = False
+    position = 1
+    while position < len(token):
+        letter = token[position]
+        rest = token[position + 1 :]
+        if letter in grammar.flags:
+            position += 1
+            continue
+        if letter in digits:
+            match = re.match(digits[letter], rest)
+            position += 1 + (match.end() if match else 0)
+            continue
+        if letter in grammar.attached:
+            return 1, chdir
+        if letter in grammar.required_attached:
+            return (1, chdir) if rest else None
+        if letter in grammar.value or letter in grammar.chdir:
+            return (1 if rest else 2), chdir or letter in grammar.chdir
+        return None
+    return 1, chdir
 
 
 def _option_has_attached_value(token: str, options: frozenset[str]) -> bool:
@@ -1847,7 +2009,7 @@ def execution_script_argv(argv: list[str]) -> str:
     effective = _unwrap_launcher_argv(argv)
     if not effective:
         return ""
-    head = Path(str(effective[0])).name.lower()
+    head = interpreter_head(effective[0])
     if head not in _SCRIPT_FILE_EXECUTORS:
         return ""
 
@@ -1856,11 +2018,20 @@ def execution_script_argv(argv: list[str]) -> str:
     mode_options = _INTERPRETER_MODE_OPTIONS.get(head, frozenset())
     file_options = _INTERPRETER_FILE_OPTIONS.get(head, frozenset())
     flag_options = _INTERPRETER_FLAG_OPTIONS.get(head, frozenset())
+    attached_options = _INTERPRETER_ATTACHED_OPTIONS.get(head, frozenset())
+    grammar = _INTERPRETER_CLUSTER_GRAMMARS.get(head)
+    # Set once an option changes directory before the script is opened: a
+    # relative script path then names a file Vigil cannot place.
+    chdir = False
+
+    def _script(word: str) -> str:
+        return "" if chdir and not Path(word).is_absolute() else word
+
     index = 1
     while index < len(effective):
         token = str(effective[index])
         if token == "--":
-            return str(effective[index + 1]) if index + 1 < len(effective) else ""
+            return _script(str(effective[index + 1])) if index + 1 < len(effective) else ""
         if token == "-":
             return ""
         if token in inline_flags or _option_has_attached_value(token, inline_flags):
@@ -1883,9 +2054,20 @@ def execution_script_argv(argv: list[str]) -> str:
         if _option_has_attached_value(token, value_options):
             index += 1
             continue
-        if token in flag_options:
+        if token in flag_options or any(
+            token.startswith(option + "=") for option in attached_options
+        ):
             index += 1
             continue
+        if grammar is not None:
+            cluster = _short_cluster_width(token, grammar)
+            if cluster is not None:
+                width, changes_directory = cluster
+                if index + width > len(effective):
+                    return ""
+                chdir = chdir or changes_directory
+                index += width
+                continue
         if head in _SHELL_BINARIES and token.startswith(("-", "+")):
             # POSIX shell single-letter flags may be clustered. Any cluster
             # containing ``c`` is inline source; the rest consume no argv word.
@@ -1896,7 +2078,7 @@ def execution_script_argv(argv: list[str]) -> str:
                 continue
         if token.startswith("-"):
             return ""
-        return token
+        return _script(token)
     return ""
 
 

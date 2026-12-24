@@ -551,8 +551,9 @@ def collect_internal_ids(finding: dict, linked_runs: list[dict]) -> list[str]:
     Only ids the backend assigns to its own records — this finding, its
     engagement, and the agents/rows behind any linked command runs. Never the
     target-application identifiers, so PoC proof is never mistaken for internal
-    state. Integer ids (e.g. a command-run row's ``id``) collected here are
-    harmless: :func:`hygiene_warnings` flags a value only when it is a full UUID.
+    state. Integer ids (e.g. a command-run row's ``id``) collected here never
+    gate: :func:`hygiene_warnings` flags a value only when it is a full UUID, and
+    a run id in the body is an advisory (:func:`internal_reference_advisories`).
     """
     ids: list[str] = []
     for key in ("id", "engagement_id", "merged_into_finding_id"):
@@ -864,6 +865,103 @@ def unshipped_citation_advisories(cited: list[str], attached: set[str]) -> list[
         "attach each one (register it, then pass `--attachment-id <artifact id>` on the final "
         "export) or rewrite the citation to what ships."
     ]
+
+
+# A whole-number token: not part of a word, a decimal, a version string, or a
+# URL/path segment (``/orders/1001`` is target data).
+_INTEGER_TOKEN_RE = re.compile(r"(?<![\w./])(\d+)(?!\w|\.\d)")
+# The renderer's own step numbering (``1.`` enumerators, ``#### Step 2`` headings),
+# blanked before scanning so a run id never matches the tool's own text.
+_LINE_ENUMERATOR_RE = re.compile(r"^(\s{0,3}(?:\d+[.)]\s|#{1,6}\s*Step\s+\d+))", re.IGNORECASE)
+_PATH_TAIL_PUNCTUATION = ".,;:)]}'\"`"
+
+
+def _engagement_top_dirs(engagement_dir: str) -> list[str]:
+    root = Path(engagement_dir).expanduser()
+    try:
+        return sorted(entry.name for entry in root.iterdir() if entry.is_dir())
+    except OSError:
+        return []
+
+
+def internal_reference_advisories(
+    text: str,
+    *,
+    run_ids: object,
+    engagement_dir: str,
+    separator_ordinal: int = 2,
+    checklist: str = "submission-format.md",
+) -> list[str]:
+    """Advice about internal references in the PASTEABLE body. NEVER blocking.
+
+    ``checklist`` names the reference whose "No internal identifiers" rule the text
+    cites (``reply-format.md`` for a reply).
+
+    ``submission-format.md`` ("No internal identifiers") bans tool run ids and
+    engagement paths from a submission, but neither is certain enough to fail an
+    export the way :func:`hygiene_warnings` does: an integer run id can equal a
+    target-side number, and a path under an engagement directory can be a
+    target-side path of the same name. So both are named here for the writer to
+    weigh, and never gated on.
+
+    - ``run_ids``: the command-run ids behind this finding (its linked runs and
+      ``details.repro_runs``), flagged where one appears as a whole number. Step
+      enumerators and ``Step N`` headings are not scanned.
+    - engagement paths: a relative path whose first segment is an existing
+      top-level directory of the engagement (``scans/``, ``tools/``, ``notes/``
+      ...). A path naming an existing engagement file is left to the
+      cited-but-unshipped advisory (:func:`unshipped_citation_advisories`), which
+      already says whether it ships.
+    """
+    body = pasteable_body(text, separator_ordinal=separator_ordinal)
+    advisories: list[str] = []
+
+    ids = {str(run_id) for run_id in _run_id_set(list(run_ids or []))}
+    if ids:
+        scanned = "\n".join(
+            _LINE_ENUMERATOR_RE.sub(lambda match: " " * len(match.group(1)), line)
+            for line in body.split("\n")
+        )
+        found: list[str] = []
+        for match in _INTEGER_TOKEN_RE.finditer(scanned):
+            token = match.group(1)
+            if token in ids and token not in found:
+                found.append(token)
+        if found:
+            noun = "id" if len(found) == 1 else "ids"
+            advisories.append(
+                f"command-run {noun} {', '.join(found)} of this finding appear(s) in the "
+                f"pasteable body — tool run ids are internal ({checklist} \"No "
+                "internal identifiers\"); describe the request or quote its output instead. "
+                "If the number is target data that only matches a run id, leave it."
+            )
+
+    top_dirs = _engagement_top_dirs(engagement_dir)
+    if top_dirs:
+        path_re = re.compile(
+            r"(?<![\w/.:@~-])((?:" + "|".join(re.escape(name) for name in top_dirs)
+            + r")/[^\s<>()\[\]{}\"'`]*)"
+        )
+        root = Path(engagement_dir).expanduser().resolve()
+        paths: list[str] = []
+        for match in path_re.finditer(body):
+            path = match.group(1).rstrip(_PATH_TAIL_PUNCTUATION)
+            try:
+                if (root / path).resolve().is_file():
+                    continue
+            except (OSError, ValueError):
+                pass
+            if path not in paths:
+                paths.append(path)
+        if paths:
+            advisories.append(
+                f"the pasteable body names {len(paths)} engagement path(s): "
+                f"{', '.join(paths)}. Engagement paths are internal ({checklist} "
+                "\"No internal identifiers\") and a reader cannot open them; quote the "
+                "captured values inline, or attach the file and cite what ships. If a path "
+                "is target-side and only shares a directory name, leave it."
+            )
+    return advisories
 
 
 # ---------------------------------------------------------------------------

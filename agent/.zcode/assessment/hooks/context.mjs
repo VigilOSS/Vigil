@@ -8,6 +8,7 @@ import {execFileSync, spawn} from "node:child_process"
 const hash = value => createHash("sha256").update(value).digest("hex")
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 let nativeEvent
+let nativeSpecialist = false
 const atomic = (path, object) => {
   if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new Error("Unsafe native receipt path")
   const temporary = path + "." + process.pid + "." + randomUUID() + ".tmp"
@@ -82,6 +83,8 @@ const restore = async () => {
   const event = input.hook_event_name || input.hookEventName
   if (!["SessionStart", "PostToolUse", "PostToolUseFailure"].includes(event)) return
   nativeEvent = event
+  const nativeActor = input.agent_type || input.agentType
+  nativeSpecialist = typeof nativeActor === "string" && nativeActor !== "" && nativeActor !== "operator"
   const session = input.session_id || input.sessionId
   if (typeof session !== "string" || !session) throw new Error("Native session identity is unavailable")
   const release = JSON.parse(readFileSync(join(plugin, "vigil-release.json"), "utf8")).release_id
@@ -203,6 +206,9 @@ try { await restore() } catch (error) {
   // session start that cannot bind its context stops dependent work; after a tool
   // result the failure is a diagnostic, since the call itself already succeeded.
   process.stderr.write(`[vigil] Native context unavailable: ${error.message}\n`)
+  // A specialist is pointed back at its own dispatch packet, never at the operator router.
   if (nativeEvent === "SessionStart") process.stdout.write(JSON.stringify({hookSpecificOutput: {hookEventName: nativeEvent,
-    additionalContext: "Vigil context could not be verified. STOP dependent work, read this workspace AGENTS.md, check the enabled plugin, and restore the selected workflow through its bound helper."}}) + "\n")
+    additionalContext: nativeSpecialist
+      ? "Vigil context could not be verified. STOP dependent work and re-read your dispatch packet and its Runtime Identity; never load an operator core or this workspace's operator router."
+      : "Vigil context could not be verified. STOP dependent work, read this workspace AGENTS.md, check the enabled plugin, and restore the selected workflow through its bound helper."}}) + "\n")
 }

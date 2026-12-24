@@ -40,8 +40,9 @@ class _Cfg:
 
 
 class _FakeClient(StubClient):
-    def __init__(self, finding: dict) -> None:
+    def __init__(self, finding: dict, *, links=None) -> None:
         self._finding = finding
+        self._links = links or []
         self.gets: list[str] = []
         self.posts: list[tuple[str, dict]] = []
         self.patches: list[tuple[str, dict]] = []
@@ -55,6 +56,12 @@ class _FakeClient(StubClient):
                 raise AssessError(f"HTTP 404: finding {slug} not found")
             return self._finding
         raise AssessError(f"unexpected GET {endpoint}")
+
+    def get_all_pages(self, endpoint: str, *, page_size: int = 5000) -> list:
+        self.gets.append(endpoint)
+        if endpoint.startswith("finding-links?"):
+            return self._links
+        raise AssessError(f"unexpected paged GET {endpoint}")
 
     def patch(self, endpoint: str, payload: dict, **kwargs) -> dict:
         self.patches.append((endpoint, payload))
@@ -557,3 +564,29 @@ def test_new_evidence_ref_is_stored_stripped(tmp_path, monkeypatch, capsys):
     capsys.readouterr()
 
     assert _patched_replies(fake)[0]["new_evidence_ref"] == "scans/proof.txt"
+
+
+def test_run_ids_and_engagement_paths_in_reply_body_are_advisories(tmp_path, monkeypatch, capsys):
+    """record-reply names a linked run id and an engagement path in the outbound
+    body on stderr as advisories; the write still lands, draft or --sent."""
+    (tmp_path / "scans").mkdir()
+    links = [
+        {"finding_slug": "VA-047", "target_kind": "command_run", "target_id": 48213},
+        {"finding_slug": "VA-047", "target_kind": "command_run", "target_id": 777,
+         "retired_at": "2026-07-16T00:00:00Z"},
+    ]
+    fake = _FakeClient(_finding(replies=[]), links=links)
+    _install(monkeypatch, tmp_path, fake)
+    args = _parse(
+        ["record-reply", "VA-047", "--in-response-to", "Retest?", "--body",
+         "Retested in run 48213 (and 777); capture in scans/acme-retest.out.", "--sent"],
+        str(tmp_path),
+    )
+    record_reply.run(args)
+    err = capsys.readouterr().err
+
+    advisories = [line for line in err.splitlines() if line.startswith("ADVISORY record-reply:")]
+    assert any("48213" in line for line in advisories)
+    assert not any("777" in line for line in advisories)  # a retired link is not this finding's run
+    assert any("scans/acme-retest.out" in line for line in advisories)
+    assert fake.posts, "the sent capture still happened"

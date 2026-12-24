@@ -246,3 +246,104 @@ def test_each_swarm_worker_packet_carries_its_own_receipt_binding(monkeypatch, t
         section = _section(write["prompt_packet"]["rendered_prompt"])
         assert 'parent_finding_slugs: ["CH-001", "CH-004"]' in section.splitlines()
         assert f"--agent-id {write['agent_id']}" in section
+        # scope.json sits at hunt; the receipt authority is Phase 3, so is the grant.
+        assert write["prompt_packet"]["context"]["authorized_phase"] == "verify-variant"
+
+
+# A code-variant-hunter without --finding-slugs renders no Variant Receipt
+# Authority block, which its role prompt reads as Phase 2 (hunt) discovery: any
+# other phase beside a missing block is a malformed dispatch it stops on.
+
+
+def _variant_start(monkeypatch, tmp_path, *, phase_scope, prompt_context=None):
+    client = _RecordingClient()
+    _wire_dispatch(monkeypatch, tmp_path, client)
+    monkeypatch.setattr(agent, "_code_source_identity_lines", lambda *_a, **_k: [])
+    (tmp_path / "scope.json").write_text(
+        f'{{"engagement_type": "code", "current_phase": "{phase_scope}"}}', encoding="utf-8")
+    parser = argparse.ArgumentParser()
+    agent.register(parser.add_subparsers())
+    argv = ["agent", "start", "--agent-id", "acme-variant-1", "--role", "code-variant-hunter",
+            "--assessment-mode", "code", "--task", "Seed from the historical patch",
+            "--no-target-traffic"]
+    if prompt_context is not None:
+        argv += ["--prompt-context-json", prompt_context]
+    args = parser.parse_args(argv)
+    args.engagement_dir = str(tmp_path)
+    return client, args
+
+
+@pytest.mark.parametrize("phase_scope", ["ingest", "verify-variant", "fuzz"])
+def test_a_slug_less_variant_dispatch_is_stamped_hunt_whatever_the_scope_phase(
+    monkeypatch, tmp_path, capsys, phase_scope
+):
+    client, args = _variant_start(monkeypatch, tmp_path, phase_scope=phase_scope)
+
+    agent._start(args)
+
+    context = client.writes[0]["prompt_packet"]["context"]
+    assert context["authorized_phase"] == "hunt"
+    err = capsys.readouterr().err
+    assert "'hunt'" in err and "--finding-slugs frozen" in err
+
+
+@pytest.mark.parametrize("granted", ["verify-variant", "code-verify", "fuzz"])
+def test_a_slug_less_variant_dispatch_granted_another_phase_is_refused(
+    monkeypatch, tmp_path, capsys, granted
+):
+    client, args = _variant_start(
+        monkeypatch, tmp_path, phase_scope="verify-variant",
+        prompt_context=f'{{"authorized_phase": "{granted}"}}',
+    )
+
+    with pytest.raises(SystemExit):
+        agent._start(args)
+
+    err = capsys.readouterr().err
+    assert client.writes == []
+    assert "--finding-slugs frozen" in err and '{"authorized_phase": "hunt"}' in err
+
+
+def test_a_slug_less_variant_continuation_of_a_phase_3_packet_is_refused(monkeypatch, tmp_path, capsys):
+    client = _RecordingClient()
+    _wire_dispatch(monkeypatch, tmp_path, client)
+    monkeypatch.setattr(agent, "_code_source_identity_lines", lambda *_a, **_k: list(_IDENTITY))
+    prior = {"id": 3, "agent_id": "acme-variant-1", "agent_role": "code-variant-hunter",
+             "status": "failed", "assessment_mode": "code", "finding_slugs": None}
+    context = {"authorized_phase": "fuzz", "source_identity": list(_IDENTITY),
+               "traffic_declaration": {"no_target_traffic": True, "rate_budget": None}}
+    client.get_dispatch = lambda _agent_id: prior
+    client.get = lambda _endpoint: {"context": context, "rendered_prompt": "Original scope",
+                                    "sha256": "b" * 64}
+    parser = argparse.ArgumentParser()
+    agent.register(parser.add_subparsers())
+    args = parser.parse_args(["agent", "continue", "acme-variant-1", "--task", "Continue"])
+    args.engagement_dir = str(tmp_path)
+    args.agent_id = "acme-variant-2"
+
+    with pytest.raises(SystemExit):
+        agent._continue(args)
+
+    assert client.writes == []
+    assert "agent start" in capsys.readouterr().err
+
+
+def test_slug_less_swarm_workers_are_stamped_hunt(monkeypatch, tmp_path, capsys):
+    client = _RecordingClient()
+    _wire_dispatch(monkeypatch, tmp_path, client)
+    monkeypatch.setattr(agent, "_code_source_identity_lines", lambda *_a, **_k: [])
+    (tmp_path / "scope.json").write_text('{"engagement_type": "code", "current_phase": "fuzz"}', encoding="utf-8")
+    items = tmp_path / "files.txt"
+    items.write_text("src/a.c\nsrc/b.c\n", encoding="utf-8")
+    parser = argparse.ArgumentParser()
+    agent.register(parser.add_subparsers())
+    args = parser.parse_args([
+        "agent", "start-swarm", "--role", "code-variant-hunter", "--assessment-mode", "code",
+        "--task", "Seed from the historical patch", "--workers", "2", "--batch-size", "1",
+        "--items-file", str(items), "--no-target-traffic",
+    ])
+    args.engagement_dir = str(tmp_path)
+
+    agent._start_swarm(args)
+
+    assert [write["prompt_packet"]["context"]["authorized_phase"] for write in client.writes] == ["hunt", "hunt"]

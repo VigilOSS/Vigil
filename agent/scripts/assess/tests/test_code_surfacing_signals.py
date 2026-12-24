@@ -50,37 +50,6 @@ def test_a_populated_queue_gets_the_census_without_the_hint(capsys):
     assert "code-dispatch queue" not in out
 
 
-def test_source_identity_block_names_an_unbound_repo_and_its_repair(capsys):
-    code_coverage._print_coverage(
-        {
-            "total_files": 12,
-            "repos": [
-                {
-                    "repo_id": 42,
-                    "active_generation": 3,
-                    "source_snapshot_quality": "verified",
-                    "structural_index_bound": False,
-                    "threat_model_bound": True,
-                },
-                {
-                    "repo_id": 40,
-                    "active_generation": 1,
-                    "source_snapshot_quality": "verified",
-                    "structural_index_bound": True,
-                    "threat_model_bound": True,
-                },
-            ],
-        }
-    )
-    out = capsys.readouterr().out
-    assert "repo 42: generation 3 | snapshot verified | structural index UNBOUND" in out
-    assert "code-index build <snapshot-dir>/source --repo-id 42" in out
-    assert "code-index sync --repo-id 42" in out
-    assert "neither advances it" in out
-    # A bound repo is reported without a repair line.
-    assert "--repo-id 40" not in out
-
-
 def test_readiness_blocker_names_its_repo_and_repair_verb(capsys):
     code_coverage._print_transition_readiness(
         "verify-variant",

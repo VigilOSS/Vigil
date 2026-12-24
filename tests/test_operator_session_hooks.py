@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 import shlex
 import shutil
 import subprocess
@@ -105,6 +106,33 @@ def test_pre_compact_emits_the_contract_for_both_triggers(
     assert result.stdout.strip()
     assert "vigil assess resume-brief" in result.stdout
     assert "vigil assess operator-checkpoint show" in result.stdout
+
+
+def test_pre_compact_steers_a_specialist_summary_as_the_specialist(tmp_path: Path) -> None:
+    """A dispatched specialist's summary must not be told it replaces an operator
+    session or to reload an operator core, whatever mode the operator runs."""
+    engagement_dir = _engagement(tmp_path, engagement_type="web")
+    (engagement_dir / "COMPACT.md").write_text("OPERATOR-LOCAL-RULE\n", encoding="utf-8")
+    result = _run_hook(
+        PRE_COMPACT,
+        {"trigger": "auto", "cwd": str(engagement_dir), "agent_type": "code-vuln-hunter"},
+        cwd=engagement_dir,
+        env={"VIGIL_OPERATOR_MODE": "web"},
+    )
+    assert result.returncode == 0
+    assert "`code-vuln-hunter`" in result.stdout
+    assert "dispatch packet" in result.stdout
+    assert "operator mode" not in result.stdout
+    assert "resume-brief" not in result.stdout
+    assert "OPERATOR-LOCAL-RULE" not in result.stdout
+
+    operator = _run_hook(
+        PRE_COMPACT,
+        {"trigger": "auto", "cwd": str(engagement_dir), "agent_type": "operator"},
+        cwd=engagement_dir,
+        env={"VIGIL_OPERATOR_MODE": "web"},
+    )
+    assert "session-selected `web` operator mode" in operator.stdout
 
 
 def test_pre_compact_appends_engagement_local_compact_md(tmp_path: Path) -> None:
@@ -1148,7 +1176,7 @@ def test_post_tool_log_spools_a_row_the_backend_did_not_record(tmp_path: Path) -
     assert row["identity_digest"] == digest
     assert row["error"]
     assert datetime.fromisoformat(row["recorded_at"]).tzinfo is not None
-    assert not (engagement_dir / f".hook_tool_use_{digest}").exists()
+    assert not (engagement_dir / ".vigil-hook-claims" / digest).exists()
 
 
 def test_post_tool_log_spools_an_unnamed_row_by_its_payload_bytes(tmp_path: Path) -> None:
@@ -1293,7 +1321,7 @@ def test_post_tool_log_claim_is_atomic_during_delayed_seen_reads(tmp_path: Path)
                 for result in results
             ],
             "native_claims": sorted(
-                path.name for path in engagement_dir.glob(".hook_tool_use_*")
+                path.name for path in engagement_dir.glob(".vigil-hook-claims/[0-9a-f]*")
             ),
             "executables": {
                 name: shutil.which(name, path=env["PATH"])
@@ -1342,6 +1370,38 @@ def test_post_tool_log_claim_stays_exclusive_when_mkdir_masks_eexist(tmp_path: P
     assert len(_captured(capture)) == 1
 
 
+def test_post_tool_log_keeps_claims_in_one_directory_and_reaps_stale_ones(tmp_path: Path) -> None:
+    """One marker per call must not pile up in the engagement root forever: claims
+    live under one directory and a day-old claim is reaped, while a fresh one and
+    the duplicate suppression it gives stay."""
+    engagement_dir = _engagement(tmp_path)
+    capture = tmp_path / "capture.jsonl"
+    _fake_vigil(tmp_path / "bin", capture)
+    claims = engagement_dir / ".vigil-hook-claims"
+    claims.mkdir()
+    two_days_ago = time.time() - 2 * 86400
+    stale = claims / ("a" * 64)
+    fresh = claims / ("c" * 64)
+    legacy = engagement_dir / (".hook_tool_use_" + "b" * 64)
+    for marker in (stale, fresh, legacy):
+        marker.write_text("", encoding="utf-8")
+    for marker in (stale, legacy):
+        os.utime(marker, (two_days_ago, two_days_ago))
+    payload = _native_log_payload(engagement_dir)
+    env = _session_end_env(tmp_path / "bin")
+
+    for _ in range(2):
+        result = _run_hook(POST_TOOL_LOG, payload, cwd=engagement_dir, env=env)
+        assert result.returncode == 0, result.stderr
+
+    assert len(_captured(capture)) == 1
+    digest = _call_identity("opencode", "session-1", "tu-1")
+    assert (claims / digest).is_file()
+    assert fresh.is_file()
+    assert not stale.exists() and not legacy.exists()
+    assert not list(engagement_dir.glob(".hook_tool_use_*"))
+
+
 @pytest.mark.parametrize("kind", ["file", "directory", "fifo", "dangling_symlink"])
 def test_post_tool_log_existing_native_claim_is_a_nonblocking_noop(
     tmp_path: Path, kind: str
@@ -1351,7 +1411,8 @@ def test_post_tool_log_existing_native_claim_is_a_nonblocking_noop(
     _fake_vigil(tmp_path / "bin", capture)
     identity = json.dumps(["opencode", "session-1", "tu-1"], separators=(",", ":"))
     digest = hashlib.sha256(identity.encode()).hexdigest()
-    claim = engagement_dir / f".hook_tool_use_{digest}"
+    claim = engagement_dir / ".vigil-hook-claims" / digest
+    claim.parent.mkdir()
     if kind == "file":
         claim.write_text("successful prior delivery", encoding="utf-8")
     elif kind == "directory":
@@ -1379,7 +1440,8 @@ def test_post_tool_log_does_not_follow_native_claim_symlink(tmp_path: Path) -> N
     outside.mkdir()
     sentinel = outside / "sentinel"
     sentinel.write_text("preserve", encoding="utf-8")
-    claim = engagement_dir / f".hook_tool_use_{digest}"
+    claim = engagement_dir / ".vigil-hook-claims" / digest
+    claim.parent.mkdir()
     claim.symlink_to(outside, target_is_directory=True)
 
     result = _run_hook(
@@ -1644,7 +1706,7 @@ def test_post_tool_log_claims_non_ascii_native_identities_by_their_compact_json(
     identity = json.dumps(
         ["opencode", "session-1", payload["tool_use_id"]], separators=(",", ":"), ensure_ascii=False
     )
-    claim = engagement_dir / f".hook_tool_use_{hashlib.sha256(identity.encode()).hexdigest()}"
+    claim = engagement_dir / ".vigil-hook-claims" / hashlib.sha256(identity.encode()).hexdigest()
 
     result = _run_hook(POST_TOOL_LOG, payload, cwd=engagement_dir, env=_session_end_env(tmp_path / "bin"))
 
@@ -1713,7 +1775,7 @@ def test_post_tool_log_settles_an_ignored_tool_before_reading_the_payload(tmp_pa
     assert result.stdout == result.stderr == ""
     assert _captured(capture) == []
     assert not jq_calls.exists()
-    assert not list(engagement_dir.glob(".hook_tool_use_*"))
+    assert not list(engagement_dir.glob(".vigil-hook-claims/[0-9a-f]*"))
 
 
 @pytest.mark.parametrize(("occurred_at", "forwarded"), [
@@ -1790,7 +1852,7 @@ def test_post_tool_log_records_the_row_when_its_finish_time_is_unusable(tmp_path
     assert _captured(capture) == [{"actor_kind": "hook", "actor_name": "operator", "title": "Bash",
                                    "action": "bash: whoami", "result": "operator",
                                    "metadata": {"identity_digest": _call_identity("opencode", "session-1", "tu-1")}}]
-    assert list(engagement_dir.glob(".hook_tool_use_*"))
+    assert list(engagement_dir.glob(".vigil-hook-claims/[0-9a-f]*"))
 
 
 def test_post_tool_log_records_the_row_at_its_finish_time(tmp_path: Path) -> None:
@@ -2155,7 +2217,8 @@ def test_replay_records_an_unrecorded_row_once_through_the_real_hook(
     digest = _call_identity("opencode", "session-1", "tu-1") if named else _sha256(stdin)
     assert row["identity_digest"] == digest
     if named:
-        (engagement_dir / f".hook_tool_use_{digest}").touch()
+        (engagement_dir / ".vigil-hook-claims").mkdir(exist_ok=True)
+        (engagement_dir / ".vigil-hook-claims" / digest).touch()
 
     activity_backend["mode"] = "up"
     replayed, summary = activity_backend["replay"](engagement_dir)
@@ -2189,8 +2252,8 @@ def test_post_tool_log_names_a_replayed_call_by_the_digest_it_was_spooled_with(t
     assert result.returncode == 0
     (call,) = _captured(capture)
     assert f"--identity-digest={spooled}" in call["argv"]
-    assert (engagement_dir / f".hook_tool_use_{spooled}").is_file()
-    assert not (engagement_dir / f".hook_tool_use_{_call_identity('opencode', 'session-1', 'tu-1')}").exists()
+    assert (engagement_dir / ".vigil-hook-claims" / spooled).is_file()
+    assert not (engagement_dir / ".vigil-hook-claims" / _call_identity('opencode', 'session-1', 'tu-1')).exists()
 
 
 @pytest.mark.parametrize("length", [65536, 70000])

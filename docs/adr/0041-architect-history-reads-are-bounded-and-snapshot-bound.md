@@ -2,25 +2,26 @@
 
 - Status: Accepted — implemented
 - Date: 2026-11-04
-- Amends: the code-track rule that the architect runs no Git against the mutable origin
-  (`agent/shared-constraints-code.md`, `agent/skills/code-architecture-mapping/SKILL.md`).
+- Relates to: [ADR 0040](0040-target-repositories-never-configure-git-execution.md); the
+  code-track rule that code specialists run no Git lives in `agent/shared-constraints-code.md`
+  and `agent/skills/code-architecture-mapping/SKILL.md`.
 
 ## Context
 
-Phase 1 can write `tools/analysis-state/cve-bug-shapes.jsonl`: historical fixes
-distilled into the vulnerable code shape and the guard the fix added. Phase 2
-seeds a variant swarm from it. A shape needs the fixed commit's diff against
-its first parent, and the architect had no way to read one. The sealed snapshot
-holds no `.git`, and the architect was barred from running Git against
-`source_origin_path` because that checkout is mutable: its HEAD and branches
-can move after ingest, and its repository configuration can name programs Git
-runs ([ADR 0040](0040-target-repositories-never-configure-git-execution.md)).
+Phase 1 can write a repository's
+`tools/analysis-state/architecture/<repo-id>/<generation>/cve-bug-shapes.jsonl`: historical
+fixes distilled into the vulnerable code shape and the guard the fix added. Phase 2 seeds a
+variant swarm from it. A shape needs the fixed commit's diff against
+its first parent. The sealed snapshot holds no `.git`, and running Git directly
+against `source_origin_path` is unsafe because that checkout is mutable: its HEAD
+and branches can move after ingest, and its repository configuration can name
+programs Git runs ([ADR 0040](0040-target-repositories-never-configure-git-execution.md)).
 Ingest records only which files security commits touched, which is enough to
 rank files and not enough to describe a bug.
 
 ## Decision
 
-The architect still runs no ambient Git. It reads history only through
+The architect runs no ambient Git. It reads history only through
 `vigil assess code-history`, a bounded, read-only verb bound to the sealed
 snapshot:
 
@@ -58,8 +59,8 @@ snapshot:
   are stored verbatim (non-UTF-8 as base64), and the text report indents every
   line of them so nothing reaches column zero.
 
-Other code specialists keep the rule unchanged: they read the sealed snapshot
-and the architect's cited artifacts, and run no Git.
+Other code specialists read the sealed snapshot and the architect's cited
+artifacts, and run no Git.
 
 ## Consequences
 

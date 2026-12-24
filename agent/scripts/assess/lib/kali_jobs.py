@@ -260,6 +260,9 @@ def finalize_parent_command_run(
             # read above are marked head+tail cuts and cannot supply them.
             stdout_path=record.get("stdout_path"),
             stderr_path=record.get("stderr_path"),
+            # Readers (job status/list) call this; the exit marker stays on
+            # disk, so the next reader or sweep converges a missed PATCH.
+            retry_delays=(),
         )
     except AssessError:
         return

@@ -70,7 +70,9 @@ preserve the frozen dispatch and its old receipts.
 
 When the set is non-empty, the dispatch runs under the role's **Phase 3 receipt-bearing mode**; the
 packet's Variant Receipt Authority block comes from that registration (`agent/operator-core-code.md`
-"Dispatch"):
+"Dispatch"), and its prompt context grants `"authorized_phase": "verify-variant"`. `--finding-slugs`
+makes it Phase 3 authority whatever phase the campaign is at, so an omitted grant is stamped
+`verify-variant` and any other grant is refused before anything is recorded:
 
 ```bash
 vigil assess agent start --agent-id <agent-id> --role code-variant-hunter \
@@ -150,8 +152,8 @@ fresh proof run.
 sealed snapshot by design (a deployment configuration, a vendor statement), record the verdict on
 your own evidence with `vigil assess finding verify <slug> --status <terminal> --operator-authority
 --intel-id <id> --reason "<what that evidence establishes>"`; the command states what else it
-needs. The verdict renders as operator-authority rather than dispatch-verified: ADR 0019 lets you
-weaken your own gate, and the stamp keeps that visible. It is the operator's flag only;
+needs. The verdict renders as operator-authority rather than dispatch-verified: ADR 0043 lets you
+record it on your own authority, and the stamp keeps that waiver visible. It is the operator's flag only;
 `code-vuln-verifier` still owes a receipt from its own independent run.
 
 **Phase 3 exit:**

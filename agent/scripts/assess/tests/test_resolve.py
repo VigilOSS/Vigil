@@ -238,3 +238,57 @@ def test_resolve_missing_required_flag_shows_pointer(tmp_path, monkeypatch, caps
     with pytest.raises(SystemExit):
         _parse(["resolve", "surface", "5"], str(tmp_path))  # no --status/--rationale
     assert "See: vigil assess contract resolve" in capsys.readouterr().err
+
+
+# -- ids -----------------------------------------------------------------------
+
+
+def test_resolve_refuses_an_unsplit_id_list_before_any_patch(tmp_path, monkeypatch, capsys):
+    """zsh passes an unquoted `$IDS` as ONE word; that word must be refused as a
+    usage error naming it, never sent as a malformed URL."""
+    fake = _FakeClient()
+    _install(monkeypatch, tmp_path, fake)
+    with pytest.raises(SystemExit) as exit_info:
+        _parse(
+            ["resolve", "coverage-item", "101 102 103", "--status", "covered",
+             "--rationale", "reviewed"],
+            str(tmp_path),
+        )
+    assert exit_info.value.code == 2
+    err = capsys.readouterr().err
+    assert "'101 102 103'" in err
+    assert "${=IDS}" in err
+    assert fake.patches == []
+
+
+@pytest.mark.parametrize("bad", ["abc", "0", "12x"])
+def test_resolve_refuses_a_non_positive_integer_id_in_a_batch(
+    tmp_path, monkeypatch, capsys, bad
+):
+    fake = _FakeClient()
+    _install(monkeypatch, tmp_path, fake)
+    with pytest.raises(SystemExit) as exit_info:
+        _parse(
+            ["resolve", "surface", "41", bad, "--status", "deferred",
+             "--rationale", "reviewed"],
+            str(tmp_path),
+        )
+    assert exit_info.value.code == 2
+    assert repr(bad) in capsys.readouterr().err
+    assert fake.patches == []
+
+
+def test_resolve_coverage_item_rationale_length_is_checked_before_patch(
+    tmp_path, monkeypatch, capsys
+):
+    fake = _FakeClient()
+    _install(monkeypatch, tmp_path, fake)
+    args = _parse(
+        ["resolve", "coverage-item", "7", "8", "--status", "covered",
+         "--rationale", "x" * 4097],
+        str(tmp_path),
+    )
+    with pytest.raises(SystemExit):
+        resolve.run(args)
+    assert fake.patches == []
+    assert "4096" in capsys.readouterr().err

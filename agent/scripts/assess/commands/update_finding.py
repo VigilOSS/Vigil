@@ -15,7 +15,7 @@ from assess.lib.code_record_input import fail
 from assess.lib.config import input_path, load_config
 from assess.lib.contract_registry import FINDING_CHANGE_EFFECTS
 from assess.lib.contracts import FINDING_SEVERITIES, SUBMISSION_STATUSES, render_contract_epilog
-from assess.lib.evidence_ref import warn_evidence_ref
+from assess.lib.evidence_ref import warn_evidence_ref, warn_evidence_ref_directory
 from assess.lib.json_inputs import parse_json_argument, parse_optional_inline_json
 from assess.lib.schema_validation import collect_patch_validation_errors, load_schema
 from assess.lib.vocabulary import word_folder
@@ -713,6 +713,12 @@ def run(args) -> None:
         engagement_dir=str(getattr(cfg, "engagement_dir", "") or ""),
         engagement_key=str(getattr(cfg, "engagement_key", "") or ""),
     )
+    warn_evidence_ref_directory(
+        str(payload.get("evidence_ref") or ""),
+        verb="finding update",
+        engagement_dir=str(getattr(cfg, "engagement_dir", "") or ""),
+        engagement_key=str(getattr(cfg, "engagement_key", "") or ""),
+    )
 
     results: list = []
     failed = 0
@@ -750,6 +756,13 @@ def run(args) -> None:
                     operation="finding update",
                 )
                 results.append(result)
+                if result.get("unchanged") is True:
+                    print(
+                        f"finding update: {slug}: no change — every supplied value already "
+                        "matches the stored finding, so the row was not written and "
+                        f"row_version stays {result['finding'].get('row_version')}.",
+                        file=sys.stderr,
+                    )
                 print_write_envelope_notes(f"finding update: {slug}", result)
                 effect = verdict_effect_line("finding update", slug, result)
                 if effect:

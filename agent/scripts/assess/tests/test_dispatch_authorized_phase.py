@@ -39,7 +39,7 @@ class _Client(StubClient):
                 "launch_required": True, "idempotent_replay": False}
 
 def _start_args(monkeypatch, tmp_path, *, role="code-vuln-hunter", mode="code", scope=None,
-                prompt_context=None):
+                prompt_context=None, finding_slugs=None):
     if scope is not None:
         (tmp_path / "scope.json").write_text(json.dumps(scope), encoding="utf-8")
     parser = argparse.ArgumentParser()
@@ -53,6 +53,7 @@ def _start_args(monkeypatch, tmp_path, *, role="code-vuln-hunter", mode="code", 
     cfg = SimpleNamespace(engagement_dir=str(tmp_path), agent_root=str(tmp_path))
     monkeypatch.setattr(agent.dispatch, "_build_register_payload", lambda _: {
         "agent_id": "acme-lane", "agent_role": role, "task": args.task, "assessment_mode": mode,
+        **({"finding_slugs": finding_slugs} if finding_slugs else {}),
     })
     monkeypatch.setattr(agent.dispatch, "_client_for", lambda _: (client, cfg))
     monkeypatch.setattr(agent, "_attach_dispatch_provenance", lambda *_: [])
@@ -121,6 +122,57 @@ def test_a_web_role_on_a_two_track_engagement_still_starts_with_the_marker(
     assert "WARN agent start" in captured.err and "authorized_phase" in captured.err
 
 
+@pytest.mark.parametrize(("role", "scope", "named"), [
+    # A blue incident-response role on a web+code engagement: no track it serves.
+    ("investigator", {"engagement_type": "both", "current_phase": "verify", "code_phase": "hunt"},
+     ("web", "code")),
+    ("ir-lead", {"engagement_type": "web", "current_phase": "recon"}, ("web",)),
+    # A red role on a blue-only engagement.
+    ("recon-specialist", {"engagement_type": "blue", "current_phase": "triage"}, ("blue",)),
+])
+def test_a_role_that_serves_no_track_of_the_engagement_is_refused(
+    monkeypatch, tmp_path, capsys, role, scope, named
+):
+    """It registered with authorized_phase MISSING and a packet its role gate stops on."""
+    args, client = _start_args(monkeypatch, tmp_path, role=role, mode="", scope=scope)
+    with pytest.raises(SystemExit):
+        agent._start(args)
+    err = capsys.readouterr().err
+    assert client.writes == []
+    assert role in err
+    for track in named:
+        assert track in err
+
+
+def test_a_shared_role_on_a_web_engagement_starts(monkeypatch, tmp_path, capsys):
+    args, client = _start_args(monkeypatch, tmp_path, role="osint-analyst", mode="",
+                               scope={"engagement_type": "web", "current_phase": "recon"})
+    agent._start(args)
+    capsys.readouterr()
+    assert client.writes
+
+
+@pytest.mark.parametrize(("role", "scope"), [
+    ("report-writer", {"engagement_type": "blue", "current_phase": "report"}),
+    ("investigator", {"engagement_type": "blue", "current_phase": "investigate"}),
+    ("investigator", {"tracks": {"web": {"phase": "recon"}, "blue": {"phase": "triage"}}}),
+    ("recon-specialist", {"tracks": {"web": {"phase": "recon"}, "blue": {"phase": "triage"}}}),
+])
+def test_a_role_that_serves_a_track_of_the_engagement_passes_the_track_check(tmp_path, role, scope):
+    (tmp_path / "scope.json").write_text(json.dumps(scope), encoding="utf-8")
+    agent._require_role_track({"agent_role": role}, engagement_dir=tmp_path, verb="agent start")
+
+
+def test_the_blue_only_role_mirror_matches_the_renderer_roster():
+    """The renderer's BLUE_AGENT_NAMES less the shared roles is the blue-only set."""
+    import re
+
+    script = (REPO_ROOT / "agent" / "scripts" / "render-operator-prompts.sh").read_text(encoding="utf-8")
+    blue = set(re.search(r"BLUE_AGENT_NAMES=\(\n(.*?)\n\)", script, re.S).group(1).split())
+    red = set(re.search(r"\nAGENT_NAMES=\(\n(.*?)\n\)", script, re.S).group(1).split())
+    assert agent._BLUE_ONLY_ROLES == blue - red
+
+
 def test_an_explicitly_authored_phase_is_never_restamped_from_scope_state(
     monkeypatch, tmp_path, capsys
 ):
@@ -134,6 +186,71 @@ def test_an_explicitly_authored_phase_is_never_restamped_from_scope_state(
     packet = client.writes[0]["prompt_packet"]
     assert packet["context"]["authorized_phase"] == "verify-variant"
     assert "authorized_phase: verify-variant" in packet["rendered_prompt"]
+
+
+def test_a_receipt_bearing_variant_dispatch_is_stamped_with_the_phase_its_authority_requires(
+    monkeypatch, tmp_path, capsys
+):
+    """`--finding-slugs` renders Phase 3 receipt authority, whatever phase scope.json is at.
+
+    The report blocker's own remediation command carries no phase, so stamping
+    scope.json's code phase (here `ingest`) shipped a packet that declared Phase 0
+    authority over a Phase 3 obligation, which the role gate defines as malformed.
+    """
+    args, client = _start_args(
+        monkeypatch, tmp_path, role="code-variant-hunter",
+        scope={"engagement_type": "code", "current_phase": "ingest"},
+        finding_slugs=["CH-001", "CH-004"],
+    )
+    agent._start(args)
+    err = capsys.readouterr().err
+    packet = client.writes[0]["prompt_packet"]
+
+    assert packet["context"]["authorized_phase"] == "verify-variant"
+    assert "authorized_phase: verify-variant" in packet["rendered_prompt"]
+    assert "## Variant Receipt Authority" in packet["rendered_prompt"]
+    assert "verify-variant" in err and "--finding-slugs" in err
+
+
+def test_a_variant_discovery_dispatch_is_a_phase_2_hunt_pass(monkeypatch, tmp_path, capsys):
+    args, client = _start_args(
+        monkeypatch, tmp_path, role="code-variant-hunter",
+        scope={"engagement_type": "code", "current_phase": "hunt"},
+    )
+    agent._start(args)
+    capsys.readouterr()
+    packet = client.writes[0]["prompt_packet"]
+    assert packet["context"]["authorized_phase"] == "hunt"
+    assert "## Variant Receipt Authority" not in packet["rendered_prompt"]
+
+
+def test_a_receipt_bearing_variant_dispatch_granted_another_phase_is_refused_with_the_flag(
+    monkeypatch, tmp_path, capsys
+):
+    args, client = _start_args(
+        monkeypatch, tmp_path, role="code-variant-hunter",
+        scope={"engagement_type": "code", "current_phase": "hunt"},
+        prompt_context={"authorized_phase": "hunt"},
+        finding_slugs=["CH-001"],
+    )
+    with pytest.raises(SystemExit):
+        agent._start(args)
+    err = capsys.readouterr().err
+    assert client.writes == []
+    assert '{"authorized_phase": "verify-variant"}' in err
+    assert "--finding-slugs" in err
+
+
+def test_the_code_verify_audit_tag_grants_receipt_authority(monkeypatch, tmp_path, capsys):
+    args, client = _start_args(
+        monkeypatch, tmp_path, role="code-variant-hunter",
+        scope={"engagement_type": "code", "current_phase": "fuzz"},
+        prompt_context={"authorized_phase": "code-verify"},
+        finding_slugs=["CH-001"],
+    )
+    agent._start(args)
+    capsys.readouterr()
+    assert client.writes[0]["prompt_packet"]["context"]["authorized_phase"] == "verify-variant"
 
 
 def test_an_off_roster_phase_is_advised_rather_than_refused(monkeypatch, tmp_path, capsys):
@@ -193,6 +310,9 @@ def test_a_hunter_lane_with_no_queue_lease_is_flagged_as_receiptless(monkeypatch
     err = capsys.readouterr().err
     assert "non-covering" in err
     assert "code-record analysis" in err
+    # A lane may lease for itself, so the advisory names how it becomes covering
+    # instead of predicting that it cannot.
+    assert "code-dispatch fetch" in err and "acme-lane" in err
     assert client.writes
 
 

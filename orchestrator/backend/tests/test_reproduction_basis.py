@@ -150,16 +150,19 @@ def test_a_file_finding_with_a_command_receipt_keeps_the_advisory(
     assert "source_observation" in refused.json()["detail"]
 
 
-def test_a_web_finding_with_only_source_receipts_keeps_the_advisory(
+def test_a_web_finding_verified_only_from_source_owes_no_repro_run(
     client, isolate_settings
 ):
+    """A finding at a URL whose verdict rests only on source reads has no command
+    run behind it to cite; the advisory could only be cleared with an unrelated
+    run. Its basis stays `runtime` (rehearsal still replays it at runtime)."""
     _recorded(client, isolate_settings, "VA-403", location="https://example.com/api/parse")
     _confirm(client, "VA-403", _verification_receipt(client, "cvv-va-403", "VA-403"))
 
     finding = client.get(f"{BASE}/findings/VA-403").json()
 
     assert finding["reproduction_basis"] == "runtime"
-    assert "VA-403" in _repro_advisories(client)
+    assert "VA-403" not in _repro_advisories(client)
 
 
 def test_an_unverified_file_finding_has_unknown_basis_without_source_exemption(client, isolate_settings):

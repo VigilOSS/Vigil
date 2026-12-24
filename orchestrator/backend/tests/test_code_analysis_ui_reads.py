@@ -233,7 +233,14 @@ def test_repo_review_progress_uses_the_readiness_review_definition(client, isola
     assert progress[repo["id"]] == {
         "repo_id": repo["id"],
         "repo_role": "analysis",
+        "repo_key": repo["repo_key"],
+        "name": repo["name"],
         "admitted_files": 2,
+        "queued_files": 1,
+        "queue_lanes": {"done": 1},
+        # Both repositories hold the same two fixture files, but a reference
+        # copy owes no review, so nothing is owed twice.
+        "identical_content_repos": [],
         "reviewed_files": 1,
         "finished_files": 1,
         "finished_not_reviewed": [],

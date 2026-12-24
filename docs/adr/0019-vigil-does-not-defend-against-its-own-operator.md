@@ -16,9 +16,9 @@ can open the run-audit view can also open the commands view, read the SQLite
 database, `cat` the artifact files, and run `vigil auth export`. Nothing is
 withheld from them by any mechanism, and nothing sensibly could be.
 
-A masking layer was nevertheless built for the run-audit UI. It cost real
-evidence fidelity and bought nothing. A greedy end-of-line pattern applied to
-free-text audit fields truncated whole records:
+A masking layer built for the run-audit UI showed what such a control costs. It
+cost real evidence fidelity and bought nothing. A greedy end-of-line pattern
+applied to free-text audit fields truncated whole records:
 
     in : curl -H 'Cookie: sess=abc' https://target.test/private -o out.bin
     out: curl -H 'Cookie: [masked]
@@ -73,10 +73,7 @@ deleted by citing this ADR:
    follows is a request nobody typed: `kali katana` and `web-discovery` fence the links a crawl
    follows to the scope.json hosts (a bare host is exact, a wildcard admits its subdomains,
    `out_of_scope` hosts are excluded), and a caller who passes its own scope flags replaces the
-   fence with a warning rather than being refused. An earlier revision of this list also
-   named `scope-check.sh` and its destructive-command blocks here. That was
-   wrong on the facts: every filter in that hook guarded the operator's own
-   machine, not a third party, and the hook has since been removed (see below).
+   fence with a warning rather than being refused.
 2. **Proof and evidence integrity** (artifact digest revalidation, receipt
    health, transactionally immutable producer attribution, terminal-state
    immutability). These make evidence *trustworthy*. They add information rather
@@ -88,29 +85,29 @@ deleted by citing this ADR:
    technical containment. This does not require repetitive visible warning labels
    in the operator frontend, and it never deletes or rewrites the underlying data.
 
-### PreToolUse command-filtering hooks are not reintroduced
+### Vigil does not filter commands by matching their text
 
-`scope-check.sh` was a `PreToolUse` hook that string-matched every shell command
-against four destructive shapes. It is removed and must not come back in that
-form. Two separate reasons, and the second is the one that settles it.
+Vigil ships no `PreToolUse` hook, or any other filter, that string-matches shell
+commands to block destructive shapes. Two separate reasons, and the second is the
+one that settles it.
 
-It did not do what this ADR claimed. All four filters protected local state from
-the operator's own agent. That is a defensible goal, but it is not the
+Such a filter does not guard a third party. Destructive-command blocks protect local
+state from the operator's own agent. That is a defensible goal, but it is not the
 third-party boundary the list above is for.
 
-And it could not do it. A command filter that reads a command *string* is
-defeated by every ordinary way of spelling the same command. Measured against
-the shipped hook: `rm -rf /tmp/x` blocked, `bash -c "rm -rf /tmp/x"` allowed;
-`git clean -fd` blocked, `eval`/`sh -c`/`$(echo git)`/a `subprocess.run` list all
-allowed. `find . -delete` and `git reset --hard` were never covered at all. This
-is the same wrapped-shell blind spot that condemned the masking layer described
-above, and it is not a regex bug: string matching cannot see through the shell.
+And it cannot work. A command filter that reads a command *string* is defeated by
+every ordinary way of spelling the same command. A string-matching hook measured:
+`rm -rf /tmp/x` blocked, `bash -c "rm -rf /tmp/x"` allowed; `git clean -fd`
+blocked, `eval`/`sh -c`/`$(echo git)`/a `subprocess.run` list all allowed;
+`find . -delete` and `git reset --hard` not covered at all. This is the same
+wrapped-shell blind spot as the masking layer described above, and it is not a
+regex bug: string matching cannot see through the shell.
 
-The cost was not theoretical either. The `git clean` guard alone grew to 40% of
-the file and produced two defects — one that missed four of six flag orderings,
-one that silently disabled the guard for every repository path containing a
-space. Both passed review. A guard whose failure mode is *silence* is worse than
-no guard, because it is trusted.
+The cost is measured, not theoretical: in such a hook the `git clean` guard alone
+took 40% of the file and carried two defects that both passed review — one missed
+four of six flag orderings, one silently disabled the guard for every repository
+path containing a space. A guard whose failure mode is *silence* is
+worse than no guard, because it is trusted.
 
 A future agent-error guardrail must therefore act where the command is executed
 rather than where it is spelled — the client's own permission layer, or a
@@ -131,15 +128,14 @@ party, it is a control and it stays.
 - Credentials appear in screenshots, screen shares and recordings of the
   frontend. That is the operator's judgment call about their own screen, the
   same as any terminal. It is not Vigil's to make.
-- This supersedes the closing line of ADR 0018's Consequences, which anticipated
-  UI masking and export redaction as separate presentation choices. They are not
-  available choices. ADR 0018 retains prompt and rendering containment while making
-  clear that ambient frontend warning labels are not a security boundary.
+- UI masking and export redaction are not available presentation choices. ADR 0018's
+  prompt and rendering containment is structural, not masking, and ambient frontend
+  warning labels are not a security boundary.
 
 ## Alternatives considered
 
-- **Fix the masker instead of deleting it.** Rejected. The truncation and the
-  wrapped-shell bypass are both repairable, but repair leaves a permanent
+- **A repaired masker.** Rejected. The truncation and the wrapped-shell bypass are
+  both repairable, but repair leaves a permanent
   maintenance surface and a permanent risk of eating evidence, in exchange for
   concealing data from someone who can read it by four other routes.
 - **Mask only on agent-readable paths, to keep credentials out of model

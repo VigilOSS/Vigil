@@ -314,6 +314,44 @@ def test_interpreter_option_values_are_skipped_before_the_script_file(
         )
 
 
+@pytest.mark.parametrize(
+    "flags",
+    [["-I"], ["-u"], ["-I", "-u"], ["-Iu"], ["-uW", "ignore"]],
+    ids=["isolated", "unbuffered", "separate", "cluster", "cluster-with-value"],
+)
+def test_python_flags_before_the_script_file_still_find_the_script(
+    tmp_path, flags
+) -> None:
+    """``python3 -I probe.py`` runs the same file as ``python3 probe.py``: a
+    script that carries the header proceeds, one that does not is refused for
+    the missing header rather than for an unreadable argv."""
+    eng = _engagement(tmp_path, required=_HANDLE)
+    _script(
+        eng,
+        "import os, requests\nrequests.get('https://app.example.com/a', "
+        "headers={'X-HackerOne': 'acme-researcher'})\n",
+        "probe.py",
+    )
+    report = _attribution_report(
+        ["python3", *flags, "scripts/probe.py"], tool_name="python3", eng=eng
+    )
+    assert report["required_header_status"] == "referenced_in_script"
+
+    _script(eng, "import requests\nrequests.get('https://app.example.com/a')\n", "bare.py")
+    with pytest.raises(ScopePolicyError, match="the script 'scripts/bare.py'"):
+        _attribution_report(
+            ["python3", *flags, "scripts/bare.py"], tool_name="python3", eng=eng
+        )
+
+
+def test_an_interpreter_argv_with_no_identifiable_script_says_so(tmp_path) -> None:
+    eng = _engagement(tmp_path, required=_HANDLE)
+    with pytest.raises(ScopePolicyError, match="no script file Vigil can identify"):
+        _attribution_report(
+            ["perl", "-wq", "scripts/probe.pl"], tool_name="perl", eng=eng
+        )
+
+
 def test_shell_option_values_are_skipped_before_the_script_file(tmp_path) -> None:
     eng = _engagement(tmp_path, required=_HANDLE)
     _script(eng, "curl https://app.example.com/a\n")
@@ -722,3 +760,146 @@ def test_websocket_handshake_to_a_run_time_url_is_refused_as_dynamic(tmp_path) -
         kali.prepare_execution_command(
             ["python3", "scripts/probe.py"], tool_name="python3", engagement_dir=eng
         )
+
+
+# --------------------------------------------------------------------------- #
+# A cookie-only reference drops the identity's other captured headers.
+# --------------------------------------------------------------------------- #
+
+
+def _identity_with_csrf():
+    return {
+        **_identity("csrf_user", {"sid": "S"}),
+        "headers": {"X-CSRF-Token": "T"},
+    }
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        ["bash", "-c", "curl -s -b \"$VIGIL_COOKIE_A\" https://app.example.com/x"],
+        ["python3", "-c", "import os; os.environ['VIGIL_COOKIE_A']"],
+    ],
+)
+def test_cookie_only_reference_warns_and_names_the_headers_form(
+    monkeypatch, tmp_path, capsys, cmd
+):
+    _stub_identities(monkeypatch, {"csrf_user": _identity_with_csrf()})
+
+    kali.resolve_identity_env(
+        ["A=csrf_user"], engagement_dir=tmp_path, tool_name="curl", cmd=cmd
+    )
+
+    err = capsys.readouterr().err
+    assert "X-CSRF-Token" in err
+    assert "VIGIL_HEADERS_A" in err
+
+
+def test_cookie_only_reference_in_a_script_file_warns(monkeypatch, tmp_path, capsys):
+    _stub_identities(monkeypatch, {"csrf_user": _identity_with_csrf()})
+    script = tmp_path / "scripts" / "probe.sh"
+    script.parent.mkdir()
+    script.write_text('curl -s -H "Cookie: $VIGIL_COOKIE_A" https://app.example.com/x\n')
+
+    kali.resolve_identity_env(
+        ["A=csrf_user"],
+        engagement_dir=tmp_path,
+        tool_name="bash",
+        cmd=["bash", "scripts/probe.sh"],
+    )
+
+    assert "VIGIL_HEADERS_A" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "cmd, table",
+    [
+        # The headers carrier is referenced: nothing is dropped.
+        (
+            ["bash", "-c", "curl -H @<(printf '%s\\n' \"$VIGIL_HEADERS_A\") -b \"$VIGIL_COOKIE_A\" x"],
+            {"csrf_user": _identity_with_csrf()},
+        ),
+        # The identity holds only a cookie, so the cookie projection is complete.
+        (
+            ["bash", "-c", "curl -b \"$VIGIL_COOKIE_A\" https://app.example.com/x"],
+            {"csrf_user": _identity("csrf_user", {"sid": "S"})},
+        ),
+        # A different lane's name is not this lane's reference.
+        (
+            ["bash", "-c", "curl -b \"$VIGIL_COOKIE_AB\" https://app.example.com/x"],
+            {"csrf_user": _identity_with_csrf()},
+        ),
+    ],
+)
+def test_no_projection_warning_when_nothing_is_dropped(
+    monkeypatch, tmp_path, capsys, cmd, table
+):
+    _stub_identities(monkeypatch, table)
+
+    kali.resolve_identity_env(
+        ["A=csrf_user"], engagement_dir=tmp_path, tool_name="curl", cmd=cmd
+    )
+
+    assert "VIGIL_HEADERS_A" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["python3.13", "/engagements/other/scripts/probe.py"],
+        ["perl", "-w", "/engagements/other/scripts/probe.pl"],
+        ["ruby", "-w", "/engagements/other/scripts/probe.rb"],
+        ["node", "--no-warnings", "/engagements/other/scripts/probe.js"],
+    ],
+)
+def test_a_flagged_or_versioned_interpreter_keeps_the_cross_engagement_check(
+    tmp_path, argv
+):
+    eng = _engagement(tmp_path, required=_HANDLE)
+    with pytest.raises(ScopePolicyError, match="other"):
+        kali.prepare_execution_command(argv, tool_name=argv[0], engagement_dir=eng)
+
+
+@pytest.mark.parametrize(
+    ("argv", "suffix", "carrying", "bare"),
+    [
+        (
+            ["python3.13", "-I"], "py",
+            "import requests\nrequests.get('https://app.example.com/a', "
+            "headers={'X-HackerOne': 'acme-researcher'})\n",
+            "import requests\nrequests.get('https://app.example.com/a')\n",
+        ),
+        (
+            ["perl", "-wT", "-Mstrict"], "pl",
+            "use LWP::UserAgent;\nLWP::UserAgent->new->get('https://app.example.com/a', "
+            "'X-HackerOne' => 'acme-researcher');\n",
+            "use LWP::UserAgent;\nLWP::UserAgent->new->get('https://app.example.com/a');\n",
+        ),
+        (
+            ["ruby", "-w", "-rnet/http"], "rb",
+            "Net::HTTP.get(URI('https://app.example.com/a'), "
+            "{'X-HackerOne' => 'acme-researcher'})\n",
+            "Net::HTTP.get(URI('https://app.example.com/a'))\n",
+        ),
+        (
+            ["node", "--no-warnings", "--unhandled-rejections", "strict"], "js",
+            "fetch('https://app.example.com/a', "
+            "{headers: {'X-HackerOne': 'acme-researcher'}});\n",
+            "fetch('https://app.example.com/a');\n",
+        ),
+    ],
+    ids=["python3.13", "perl", "ruby", "node"],
+)
+def test_interpreter_flags_before_the_script_file_still_find_the_script(
+    tmp_path, argv, suffix, carrying, bare
+) -> None:
+    eng = _engagement(tmp_path, required=_HANDLE)
+    _script(eng, carrying, f"probe.{suffix}")
+    report = _attribution_report(
+        [*argv, f"scripts/probe.{suffix}"], tool_name=argv[0], eng=eng
+    )
+    assert report["required_header_status"] == "referenced_in_script"
+
+    _script(eng, bare, f"bare.{suffix}")
+    with pytest.raises(ScopePolicyError, match=f"the script 'scripts/bare.{suffix}'"):
+        _attribution_report([*argv, f"scripts/bare.{suffix}"], tool_name=argv[0], eng=eng)

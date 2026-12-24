@@ -362,3 +362,38 @@ def test_finding_links_generic_rejects_root_cause_kind(client, isolate_settings)
         json={"link_kind": "root_cause", "target_kind": "finding", "target_ref": "VA-081"},
     )
     assert resp.status_code == 400, resp.text
+
+
+def test_resume_brief_attempts_lists_open_walls_before_newer_settled_rows(
+    client, isolate_settings
+) -> None:
+    """The ledger is capped, so an open wall recorded before a run of settled rows
+    fell off the list a re-dispatch reads; open walls come first and are counted."""
+    _write_engagement(isolate_settings["engagements_dir"])
+    assert client.get(f"/engagements/{ENGAGEMENT_KEY}").status_code == 200
+
+    def record(index: int, retry_state: str) -> None:
+        response = client.post(
+            f"{BASE}/blocked-techniques",
+            json={
+                "technique_key": f"idor:endpoint:/acme/{index}",
+                "technique": "IDOR",
+                "target_kind": "endpoint",
+                "target_ref": f"https://example.com/acme/{index}",
+                "reason": f"Acme wall {index}",
+                "retry_state": retry_state,
+            },
+        )
+        assert response.status_code == 201, response.text
+
+    record(0, "needs_authorization")
+    for index in range(1, 11):
+        record(index, "settled")
+
+    attempts = client.get(f"{BASE}/resume-brief").json()["attempts"]
+
+    states = [row["retry_state"] for row in attempts["blocked_techniques"]]
+    assert states[0] == "needs_authorization"
+    assert set(states[1:]) == {"settled"}
+    assert attempts["blocked_techniques_count"] == 11
+    assert attempts["blocked_techniques_open_count"] == 1

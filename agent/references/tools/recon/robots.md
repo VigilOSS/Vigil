@@ -16,7 +16,9 @@ and the program attribution header rides every probe.
 1. Run `kali robots -l <live_hosts>` right after `web-discovery` liveness. Add paths such as
    `/.well-known/openid-configuration` or `/sitemap_index.xml` with `--paths`.
 2. Feed sitemap URLs and `Disallow` paths into the work buffer (`vigil assess ingest endpoints`)
-   and/or use them as katana crawl roots.
+   and/or use them as katana crawl roots. Ingest them without `--method`: `kali robots` fetched the
+   files that list them, not the paths themselves, so no verb was sent; the katana crawl records the
+   GETs it sends.
 3. Crawl with katana and keep `-kf all` on: it expands known files in the context of the full
    crawl and catches what the single fetch missed. The two fire at different times on different
    inputs, so neither replaces the other.

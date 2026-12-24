@@ -142,8 +142,8 @@ Return bounded facts, not a transcript dump:
 
 ### 6. Route follow-up
 
-- New requestable endpoints: ingest with `vigil assess ingest endpoints browser-semantic`
-  or include them in a curated candidate JSONL for
+- New requestable endpoints: ingest with `vigil assess ingest endpoints browser-semantic` as
+  `METHOD URL` lines carrying the verb the browser sent, or include them in a curated candidate JSONL for
   `ingest candidates`.
 - Browser-enforced vulnerability lead: recommend in handoff `next_steps` a
   `vulnerability-analyst` dispatch with the matching vuln-class skill and this skill as secondary

@@ -3014,23 +3014,51 @@ def review_depth_projection(row: Any) -> dict[str, Any]:
     }
 
 
+# A degraded, unsupported or truncated structural reading left the index
+# unable to vouch for a ``files`` row.
+_STRUCTURAL_INDEX_UNVOUCHED_SQL = """
+    (
+        files.structural_analysis_status IN ('degraded', 'unsupported')
+        OR files.structural_artifact_truncated = 1
+    )
+"""
+
+
 def _structural_debt_sql() -> str:
     """True for a ``files`` row that is unreviewed structural-analysis debt.
 
-    A degraded, unsupported or truncated structural reading left the index
-    unable to vouch for the file, so only a successful source review clears it.
+    Only a successful source review clears a file the index cannot vouch for.
     Readiness blocks on these rows and the per-directory breakdown counts them
     through this one predicate.
     """
     return f"""
         (
-            (
-                files.structural_analysis_status IN ('degraded', 'unsupported')
-                OR files.structural_artifact_truncated = 1
-            )
+            {_STRUCTURAL_INDEX_UNVOUCHED_SQL}
             AND NOT ({_CURRENT_SUCCESSFUL_REVIEW_EXISTS_SQL})
         )
     """
+
+
+def _reviewed_structural_debt_sql() -> str:
+    """True for a ``files`` row reviewed while the index could not vouch for it.
+
+    The complement of `_structural_debt_sql` among unvouched files: the review
+    counts, and coverage names these files so a review over a degraded,
+    unsupported or truncated index never reads as a fully indexed one.
+    """
+    return f"""
+        (
+            {_STRUCTURAL_INDEX_UNVOUCHED_SQL}
+            AND ({_CURRENT_SUCCESSFUL_REVIEW_EXISTS_SQL})
+        )
+    """
+
+
+# `code/files?structural_debt=<value>` pages exactly the files each predicate holds.
+STRUCTURAL_DEBT_FILE_FILTERS = {
+    "unreviewed": _structural_debt_sql,
+    "reviewed": _reviewed_structural_debt_sql,
+}
 
 
 def _open_lead_beside_finding_sql(queue_alias: str, result_alias: str) -> str:
@@ -3597,19 +3625,72 @@ _FINISHED_NOT_REVIEWED_MESSAGES: dict[str, str] = {
 }
 
 
-def repo_review_progress(connection, engagement_id: int) -> list[dict[str, Any]]:
-    """Admitted, finished, and reviewed file counts per active repository.
+def _identical_content_repos(connection, engagement_id: int) -> dict[int, list[dict[str, Any]]]:
+    """For each active analysis repository, the other active analysis repositories
+    holding the same file hashes.
+
+    A byte-identical copy ingested under a new repo key as analysis owes the
+    whole review again, so readers name the copies. A reference copy owes
+    nothing (that is the remedy readers name), so it is never listed. Content is
+    the multiset of admitted file hashes: paths are ignored, so a copy ingested
+    from another root still matches. A repository with no admitted file matches
+    nothing.
+    """
+    contents: dict[int, list[str]] = {}
+    identities: dict[int, dict[str, Any]] = {}
+    for row in connection.execute(
+        """
+        SELECT repos.id AS repo_id, repos.repo_key, repos.repo_role, files.file_hash
+        FROM code_files AS files
+        JOIN code_repos AS repos
+          ON repos.id = files.repo_id AND repos.engagement_id = files.engagement_id
+        WHERE files.engagement_id = ? AND repos.active_generation > 0
+          AND files.retired_at IS NULL
+        ORDER BY repos.id, files.file_hash
+        """,
+        (engagement_id,),
+    ).fetchall():
+        if str(row["repo_role"] or ANALYSIS_REPO_ROLE) != ANALYSIS_REPO_ROLE:
+            continue
+        repo = int(row["repo_id"])
+        contents.setdefault(repo, []).append(str(row["file_hash"]))
+        identities.setdefault(repo, {
+            "repo_id": repo,
+            "repo_key": str(row["repo_key"]),
+            "repo_role": str(row["repo_role"] or ANALYSIS_REPO_ROLE),
+        })
+    groups: dict[tuple[str, ...], list[int]] = {}
+    for repo, hashes in contents.items():
+        groups.setdefault(tuple(hashes), []).append(repo)
+    return {
+        repo: [identities[other] for other in members if other != repo]
+        for members in groups.values()
+        if len(members) > 1
+        for repo in members
+    }
+
+
+def repo_review_progress(
+    connection, engagement_id: int, *, repo_id: int | None = None
+) -> list[dict[str, Any]]:
+    """Admitted, queued, finished, and reviewed file counts per active repository.
 
     "Reviewed" is the readiness/coverage definition (a current successful
-    terminal review); "finished" is the queue's done lane (``_queue_lane_sql``,
-    what ``analysis-queue/stats`` counts). ``finished_not_reviewed`` says why a
-    finished file does not count, so the gap between the two is explained.
+    terminal review); "finished" is the queue's done lane and ``queue_lanes``
+    every lane (``_queue_lane_sql``, what ``analysis-queue/stats`` counts), so
+    ``queued_files`` below ``admitted_files`` is a repository nobody queued and
+    ``finished_files`` of zero one nobody hunted. ``identical_content_repos``
+    names every other active analysis repository with the same file hashes
+    (`_identical_content_repos`). ``finished_not_reviewed`` says
+    why a finished file does not count, so the gap between the two is explained.
     Reference repositories are listed with their role so a caller never
-    presents them as owed work; they have no lanes.
+    presents them as owed work; they have no lanes. *repo_id* keeps one row.
     """
+    repo_filter = "" if repo_id is None else " AND repos.id = ?"
+    repo_params: tuple[int, ...] = () if repo_id is None else (repo_id,)
     rows = connection.execute(
         f"""
-        SELECT repos.id AS repo_id, repos.repo_role,
+        SELECT repos.id AS repo_id, repos.repo_role, repos.repo_key, repos.name,
                COUNT(files.id) AS admitted_files,
                COALESCE(SUM(
                    CASE WHEN files.id IS NOT NULL
@@ -3621,12 +3702,26 @@ def repo_review_progress(connection, engagement_id: int) -> list[dict[str, Any]]
           ON files.repo_id = repos.id
          AND files.engagement_id = repos.engagement_id
          AND files.retired_at IS NULL
-        WHERE repos.engagement_id = ? AND repos.active_generation > 0
+        WHERE repos.engagement_id = ? AND repos.active_generation > 0{repo_filter}
         GROUP BY repos.id
         ORDER BY repos.id
         """,
-        (engagement_id,),
+        (engagement_id, *repo_params),
     ).fetchall()
+    lanes: dict[int, dict[str, int]] = {}
+    for row in connection.execute(
+        f"""
+        SELECT lanes.repo_id, lanes.lane, COUNT(*) AS total
+        FROM ({_queue_lane_sql()}) AS lanes
+        JOIN code_files AS files ON files.id = lanes.file_id
+        WHERE files.retired_at IS NULL
+        GROUP BY lanes.repo_id, lanes.lane
+        ORDER BY lanes.repo_id, lanes.lane
+        """,
+        (engagement_id,),
+    ).fetchall():
+        lanes.setdefault(int(row["repo_id"]), {})[str(row["lane"])] = int(row["total"])
+    identical = _identical_content_repos(connection, engagement_id)
     live_receipt = (
         "receipt.engagement_id = attempt.engagement_id"
         " AND receipt.queue_item_id = attempt.id"
@@ -3677,7 +3772,12 @@ def repo_review_progress(connection, engagement_id: int) -> list[dict[str, Any]]
         {
             "repo_id": int(row["repo_id"]),
             "repo_role": str(row["repo_role"] or ANALYSIS_REPO_ROLE),
+            "repo_key": str(row["repo_key"]),
+            "name": str(row["name"] or ""),
             "admitted_files": int(row["admitted_files"]),
+            "queued_files": sum(lanes.get(int(row["repo_id"]), {}).values()),
+            "queue_lanes": lanes.get(int(row["repo_id"]), {}),
+            "identical_content_repos": identical.get(int(row["repo_id"]), []),
             "reviewed_files": int(row["reviewed_files"]),
             "finished_files": finished.get(int(row["repo_id"]), 0),
             "finished_not_reviewed": [

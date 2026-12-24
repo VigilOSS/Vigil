@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import sqlite3
 from typing import Any
 from fastapi import HTTPException, status
 
@@ -134,24 +135,52 @@ def create_attack_chain(
             )
             for item in (links or [])
         ]
+    advisories: list[dict[str, Any]] = []
     if evidence_ref:
-        artifact_id = _common._register_artifact_reference(
+        # A separate writer after the chain committed: contention or an index
+        # refusal comes back as an advisory, never a 503/409 for a landed chain.
+        # The chain write is an idempotent upsert on chain_key, so re-recording
+        # the same chain file is the remedy that also back-fills the artifact id.
+        chain_key = str(chain["chain_key"])
+        indexed, artifact_id = _findings.register_after_commit(
             engagement.id,
             evidence_ref,
+            advisories,
+            committed=f"the chain {chain_key} write committed",
+            refused_next_step=(
+                "Correct evidence_ref and re-run `vigil assess record-chain` with the "
+                "chain file; the write is keyed by chain_key, so it updates this chain."
+            ),
+            contention_next_step=(
+                "Re-run `vigil assess record-chain` with the same chain file; the write is "
+                "keyed by chain_key, so it updates this chain and indexes the evidence."
+            ),
             kind="chain-evidence",
-            related_chain_key=str(chain["chain_key"]),
-            implicit=True,
+            related_chain_key=chain_key,
         )
-        with _common.get_connection() as connection:
-            connection.execute(
-                "UPDATE assessment_attack_chains SET evidence_artifact_id = ? WHERE id = ?",
-                (artifact_id, int(chain["id"])),
-            )
-            chain = dict(connection.execute(
-                "SELECT * FROM assessment_attack_chains WHERE id = ?",
-                (int(chain["id"]),),
-            ).fetchone())
-    return {"chain": chain, "links": chain_links}
+        if indexed:
+            try:
+                with _common.get_connection() as connection:
+                    connection.execute(
+                        "UPDATE assessment_attack_chains SET evidence_artifact_id = ? WHERE id = ?",
+                        (artifact_id, int(chain["id"])),
+                    )
+                    chain = dict(connection.execute(
+                        "SELECT * FROM assessment_attack_chains WHERE id = ?",
+                        (int(chain["id"]),),
+                    ).fetchone())
+            except sqlite3.OperationalError as exc:
+                if not _findings._is_lock_contention(exc):
+                    raise
+                advisories.append({
+                    "kind": "artifact_index_contention",
+                    "detail": (
+                        f"the chain {chain_key} write committed and {evidence_ref} is indexed; "
+                        "recording the artifact id on the chain met database write contention. "
+                        "Re-run `vigil assess record-chain` with the same chain file to record it."
+                    ),
+                })
+    return {"chain": chain, "links": chain_links, "advisories": advisories}
 
 def create_attack_chain_link(
     engagement_id: int,
@@ -799,6 +828,62 @@ def record_tunnel(
 def list_tunnels(engagement_id: int) -> list[dict[str, Any]]:
     return _list_engagement_rows(engagement_id, "assessment_tunnels")
 
+def _same_block_target(row: Any, technique: str, target_kind: str, target_ref: str) -> bool:
+    return (
+        str(row["technique"]).strip().upper() == technique.strip().upper()
+        and str(row["target_kind"]).strip().lower() == target_kind.strip().lower()
+        and str(row["target_ref"]).strip().lower() == target_ref.strip().lower()
+    )
+
+
+def _refuse_second_row_for_target(
+    connection: Any,
+    engagement_id: int,
+    previous: Any,
+    *,
+    technique_key: str,
+    technique: str,
+    target_kind: str,
+    target_ref: str,
+    retry_state: str,
+) -> None:
+    """Refuse a write that would give one technique on one target a second row.
+
+    Rows are keyed on ``technique_key`` alone, so a write under a new key (or one
+    that moves a row onto another row's target) would leave two rows whose
+    retry states can disagree. Re-recording a row under its own key is always
+    allowed, which is also how rows that already share a target are reconciled.
+    """
+    if previous is not None and _same_block_target(
+        previous, technique, target_kind, target_ref
+    ):
+        return
+    rows = connection.execute(
+        """
+        SELECT id, technique_key, technique, target_kind, target_ref, retry_state
+        FROM assessment_blocked_techniques
+        WHERE engagement_id = ? AND technique_key != ?
+        ORDER BY id
+        """,
+        (engagement_id, technique_key),
+    ).fetchall()
+    for row in rows:
+        if not _same_block_target(row, technique, target_kind, target_ref):
+            continue
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"{technique} on {target_kind} {target_ref} is already recorded as "
+                f"blocked technique #{row['id']} (technique_key={row['technique_key']}, "
+                f"retry_state={row['retry_state']}); a row under technique_key="
+                f"{technique_key} would contradict it. Nothing was recorded. Update "
+                f"that row with `vigil assess block-technique --technique-key "
+                f"{row['technique_key']} ... --retry-state {retry_state}` (settled "
+                "closes the wall; any other state reopens it)."
+            ),
+        )
+
+
 def record_blocked_technique(
     engagement_id: int,
     *,
@@ -816,6 +901,9 @@ def record_blocked_technique(
     engagement = _engagement_or_404(engagement_id)
     retry_state = _require_retry_state(retry_state)
     with _common.get_connection() as connection:
+        # Take the write lock before the duplicate-target check, so no other
+        # writer can insert a row for the same target between check and upsert.
+        connection.execute("BEGIN IMMEDIATE")
         previous = connection.execute(
             """
             SELECT * FROM assessment_blocked_techniques
@@ -823,6 +911,16 @@ def record_blocked_technique(
             """,
             (engagement.id, technique_key),
         ).fetchone()
+        _refuse_second_row_for_target(
+            connection,
+            engagement.id,
+            previous,
+            technique_key=technique_key,
+            technique=technique,
+            target_kind=target_kind,
+            target_ref=target_ref,
+            retry_state=retry_state,
+        )
         record = _upsert_simple_entity(
             connection,
             table="assessment_blocked_techniques",

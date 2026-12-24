@@ -13,6 +13,19 @@ _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F
 _NUMERIC_RE = re.compile(r"^[0-9]+$")
 _HEX_LONG_RE = re.compile(r"^[0-9a-fA-F]{24,}$")
 
+#: The method a work-buffer row carries when its source named no verb (a route
+#: list from an APK or a JS bundle, a bare URL line). It is unknown, never GET
+#: and never read-only. Mirror of the backend ``work_buffer.UNKNOWN_HTTP_METHOD``.
+UNKNOWN_HTTP_METHOD = "UNKNOWN"
+
+
+def recorded_method(value: object) -> str:
+    """The upper-cased verb a source recorded, or ``UNKNOWN_HTTP_METHOD`` when it named none."""
+    text = str(value or "").strip().upper()
+    if not text or text == "NULL":
+        return UNKNOWN_HTTP_METHOD
+    return text
+
 
 def extract_url_path(url: str) -> str:
     """Extract the path portion of a URL, stripping scheme, host, query, fragment."""

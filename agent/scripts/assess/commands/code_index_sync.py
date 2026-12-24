@@ -34,6 +34,7 @@ from assess.lib.code_structural_identity import (
 )
 from assess.lib.config import input_path, load_config
 from assess.commands.code_index import _unsupported_index, structural_manifest_location
+from assess.commands.code_ingest import _classify_map_next_steps
 from assess.lib.code_structural_metadata import (
     INVALID_ARTIFACT_REASON,
     invalid_artifact_notice,
@@ -509,6 +510,7 @@ def run(args) -> None:
             print("Cannot sync structural index: backend repo response is invalid", file=sys.stderr)
             sys.exit(1)
         prepared: list[dict[str, Any]] = []
+        analysis_selected = False
         errors: list[str] = []
         for _key, manifest in selected:
             try:
@@ -516,6 +518,7 @@ def run(args) -> None:
                 backend = _find_backend_repo(repos, repo_id=repo_id)
                 if backend is None:
                     raise ValueError(f"no unique backend repo matches repo_id {repo_id}")
+                analysis_selected = analysis_selected or backend.get("repo_role") != "reference"
                 prepared.append(_prepare_repo_payload(
                     client, backend, manifest, index_root, engagement_dir=cfg.engagement_dir,
                 ))
@@ -569,3 +572,9 @@ def run(args) -> None:
         f"{total_updated} files updated, 0 skipped",
         file=sys.stderr,
     )
+    # Sync is the last step `code-ingest` lists before Code Phase 1; a reference
+    # repository owes no classification, so only an analysis repository has one.
+    if analysis_selected:
+        print("\nNext:")
+        for line in _classify_map_next_steps(cfg):
+            print(f"  {line}")

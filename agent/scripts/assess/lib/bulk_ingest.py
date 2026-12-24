@@ -6,6 +6,7 @@ import sys
 from typing import Any
 
 from assess.lib.client import DEFAULT_READ_TIMEOUT_SECONDS, AssessError
+from assess.lib.params import recorded_method
 
 DEFAULT_BULK_WRITE_SIZE = 500
 
@@ -82,7 +83,7 @@ def _require_observation_receipt(
         raise _uncertain_receipt(operation, "request observation")
     variant_id = variant.get("id")
     receipt_id = receipt.get("id")
-    expected_method = str(observation.get("method") or "GET").upper()
+    expected_method = recorded_method(observation.get("method"))
     if (
         not _positive_id(variant_id)
         or not _positive_id(receipt_id)

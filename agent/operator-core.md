@@ -410,7 +410,9 @@ show that detached commands stopped.
   `vigil assess agent close <agent-id>` (`--all-ready [--quiet]` closes a wave). With no final handoff,
   use `--status failed --reason "<observed return and execution state>"` when nothing usable came back,
   or `--status blocked --reason "..."` when the lane did durable work on incomplete scope. Both keep
-  checkpoint evidence; neither claims success.
+  checkpoint evidence; neither claims success. A lane that did finish its scope with its handoff left
+  `checkpointed` closes completed once that checkpoint is promoted to `ready`; the close refusal
+  prints the `agent handoff` payload that does it.
 - **Safety refusal** (`stop_reason: refusal`) is a blocked return. Close it
   `--status blocked --reason "safety refusal: <category>"` and adopt its durable work; finish an open
   proof run with `proof-run finish <id> --status partial` and continue it with
@@ -528,8 +530,8 @@ step that is not one of them is a `phase_step_deferral`, so no placeholder objec
 dispatch can test by design (a deployment configuration, a vendor statement), record the verdict on
 your own evidence with `vigil assess finding verify <slug> --status <terminal> --operator-authority
 --intel-id <id> --reason "<what that evidence establishes>"`; the command states what else it
-needs. The verdict renders as operator-authority rather than dispatch-verified: ADR 0019 lets you
-weaken your own gate, and the stamp keeps that visible. It is the operator's flag only; a
+needs. The verdict renders as operator-authority rather than dispatch-verified: ADR 0043 lets you
+record it on your own authority, and the stamp keeps that waiver visible. It is the operator's flag only; a
 specialist's verdict still needs a receipt from its own independent run.
 
 ## Runtime proof work

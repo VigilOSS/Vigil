@@ -1,8 +1,8 @@
 """vigil assess code-history check-shapes — admit only cited, semantic bug shapes.
 
-`tools/analysis-state/cve-bug-shapes.jsonl` seeds the Phase 2 variant swarm one
-physical line per shape. A shape is admissible when it describes the bug and
-its guard in words and cites the `code-history diff` receipt and patch for the
+A repository's `tools/analysis-state/architecture/<repo-id>/<generation>/cve-bug-shapes.jsonl`
+seeds the Phase 2 variant swarm one physical line per shape. A shape is
+admissible when it describes the bug and its guard in words and cites the `code-history diff` receipt and patch for the
 exact vulnerable (first parent) and fixed revisions it names; the cited patch,
 not the length of the prose, carries the code shape. A cited diff the budget truncated is
 reported, never hidden. The check reads files only; it neither runs Git nor

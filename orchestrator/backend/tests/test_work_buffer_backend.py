@@ -527,6 +527,38 @@ def test_work_item_rationale_update_and_host_status_filter(client, isolate_setti
     ]
 
 
+def test_an_observation_or_work_item_naming_no_verb_records_unknown_not_get(
+    client, isolate_settings
+):
+    """A producer that sends no method has no verb to claim: the request variant
+    and the work item read UNKNOWN, never a GET that looks safe to send."""
+    _seed(client, isolate_settings)
+    resp = client.post(
+        f"{BASE}/request-observations",
+        json={
+            "url": "https://app.example/api/voicemails/7/mark-deleted",
+            "discovery_source": "test",
+            "work_item": {"case_type": "api"},
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["request_variant"]["method"] == "UNKNOWN"
+    assert resp.json()["work_item"]["method"] == "UNKNOWN"
+
+    resp = client.post(
+        f"{BASE}/work-items/bulk",
+        json={"items": [{
+            "queue_key": "direct:https://app.example/api/voicemails/8",
+            "url": "https://app.example/api/voicemails/8",
+            "type": "api",
+            "source": "test",
+        }]},
+    )
+    assert resp.status_code == 201, resp.text
+    rows = {row["url"]: row for row in client.get(f"{BASE}/work-items").json()}
+    assert rows["https://app.example/api/voicemails/8"]["method"] == "UNKNOWN"
+
+
 def test_direct_bulk_out_of_scope_skip(client, isolate_settings):
     _seed(client, isolate_settings)
     resp = client.post(
@@ -696,3 +728,79 @@ def test_fetch_by_unit_skips_unit_whose_pending_work_is_out_of_scope(client, iso
     assert body["unit"]["host"] == "app.example"
     assert body["claimed"]
     assert all(row["host"] == "app.example" for row in body["claimed"])
+
+
+def _variants_for(path: str) -> list[dict]:
+    with _common.get_connection() as connection:
+        return [dict(row) for row in connection.execute(
+            "SELECT id, method FROM assessment_request_variants WHERE normalized_path = ? ORDER BY id",
+            (path,),
+        ).fetchall()]
+
+
+def test_a_known_verb_upgrades_the_unknown_variant_in_place(client, isolate_settings):
+    """A verb-less row (js-mining, a bare URL) and a later `METHOD URL` line for
+    the same route are one variant: the verb upgrades the UNKNOWN row in place,
+    so its observations, coverage items and work item stay attached."""
+    _seed(client, isolate_settings)
+    url = "https://app.example/api/users?q=1"
+    first = _observe(client, url=url, method="UNKNOWN")
+    assert first.status_code == 201, first.text
+    variant_id = first.json()["request_variant"]["id"]
+    work_item_id = first.json()["work_item"]["id"]
+
+    upgraded = _observe(client, url=url, method="GET")
+    assert upgraded.status_code == 201, upgraded.text
+    assert upgraded.json()["request_variant"]["id"] == variant_id
+    assert upgraded.json()["request_variant"]["method"] == "GET"
+    assert _variants_for("/api/users") == [{"id": variant_id, "method": "GET"}]
+    rows = [row for row in client.get(f"{BASE}/work-items").json() if row["url_path"] == "/api/users"]
+    assert [(row["id"], row["method"]) for row in rows] == [(work_item_id, "GET")]
+
+
+def test_a_verb_less_row_folds_into_the_recorded_verb(client, isolate_settings):
+    """The reverse order converges on the same single variant: a bare URL for a
+    route a tool already recorded as GET adds an observation, not an UNKNOWN sibling."""
+    _seed(client, isolate_settings)
+    url = "https://app.example/api/accounts?q=1"
+    recorded = _observe(client, url=url, method="GET")
+    assert recorded.status_code == 201, recorded.text
+    folded = _observe(client, url=url, method="UNKNOWN")
+    assert folded.status_code == 201, folded.text
+    assert folded.json()["request_variant"]["id"] == recorded.json()["request_variant"]["id"]
+    assert _variants_for("/api/accounts") == [
+        {"id": recorded.json()["request_variant"]["id"], "method": "GET"}
+    ]
+
+
+def test_a_second_known_verb_still_forks_its_own_variant(client, isolate_settings):
+    _seed(client, isolate_settings)
+    url = "https://app.example/api/orders?q=1"
+    assert _observe(client, url=url, method="UNKNOWN").status_code == 201
+    assert _observe(client, url=url, method="GET").status_code == 201
+    assert _observe(client, url=url, method="POST").status_code == 201
+    assert [row["method"] for row in _variants_for("/api/orders")] == ["GET", "POST"]
+
+
+def test_a_verb_less_row_never_folds_into_a_non_get_variant(client, isolate_settings):
+    """A bare URL says nothing about a write verb: beside a POST-only route it stays
+    its own UNKNOWN variant instead of attaching to the POST one."""
+    _seed(client, isolate_settings)
+    url = "https://app.example/api/login?q=1"
+    assert _observe(client, url=url, method="POST").status_code == 201
+    assert _observe(client, url=url, method="UNKNOWN").status_code == 201
+    assert [row["method"] for row in _variants_for("/api/login")] == ["POST", "UNKNOWN"]
+
+
+def test_folding_a_verb_less_row_keeps_the_recorded_response_snapshot(client, isolate_settings):
+    """A verb-less re-ingest carries no response; folding it into the GET variant
+    must not erase the status and snippet the crawler recorded."""
+    _seed(client, isolate_settings)
+    url = "https://app.example/api/profile?q=1"
+    recorded = _observe(
+        client, url=url, method="GET", response_status=200, response_snippet='{"ok":true}'
+    )
+    assert recorded.status_code == 201, recorded.text
+    assert _observe(client, url=url, method="UNKNOWN").status_code == 201
+    rows = [row for row in client.get(f"{BASE}/work-items").json() if row["url_path"] == "/api/profile"]
+    assert [(row["response_status"], row["response_snippet"]) for row in rows] == [(200, '{"ok":true}')]

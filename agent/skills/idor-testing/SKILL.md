@@ -25,9 +25,13 @@ jwt-testing or cache-poisoning.
   each test account (`vigil auth import [engagement] --identity user_a --source <file>`, likewise
   `user_b`, `admin`; SaaS accounts in separate tenants) and replay with `--identity <name>`, which
   stamps the probe's `auth_context`. To run **one** command as two identities, use
-  `--identity-env A=user_a --identity-env B=user_b` (exports `VIGIL_COOKIE_A`, `VIGIL_HEADERS_B`,
-  …); that is the cross-identity proof carrier. Prefer injectable tools (`curl`, `httpx`,
-  `nuclei`, `ffuf`). A single-identity probe, a shell-wrapped probe whose identity was not
+  `--identity-env A=user_a --identity-env B=user_b`; that is the cross-identity proof carrier.
+  Send each identity's `$VIGIL_HEADERS_<N>` whole (every stored header, newline-joined, CSRF
+  token included): `curl -H @<(printf '%s\n' "$VIGIL_HEADERS_A") …`, or in a script
+  `args=(); while IFS= read -r h; do args+=(-H "$h"); done <<<"$VIGIL_HEADERS_A"` then
+  `curl "${args[@]}" …`. `$VIGIL_COOKIE_<N>` / `$VIGIL_AUTH_<N>` alone drop the CSRF and custom
+  headers, so a refusal they cause is not an authorization denial. Prefer injectable tools
+  (`curl`, `httpx`, `nuclei`, `ffuf`). A single-identity probe, a shell-wrapped probe whose identity was not
   injected, or a hand-pasted token with anonymous audit context does not count as
   access-control depth.
 - `vigil assess classify-payload <id> --mutations` types an ID and emits neighbor, boundary,

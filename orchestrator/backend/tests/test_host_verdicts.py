@@ -1,4 +1,4 @@
-"""The web host-verdict closeout obligation (ADR 0011, amended by ADR 0049).
+"""The web host-verdict closeout obligation (ADR 0011).
 
 An in-scope real-application host blocks the terminal web report edge
 (``uncovered_high_route_hosts``) until one of three records clears it:

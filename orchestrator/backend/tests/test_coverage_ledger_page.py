@@ -535,6 +535,7 @@ def test_detail_explains_the_item(ledger) -> None:
         ("bt-wildcard", "host", "*.acme.example", "retryable"),
         ("bt-other", "host", "api.acme.example", "pending"),
         ("bt-finding", "finding", "VA-001", "pending"),
+        ("bt-settled", "endpoint", "/orders*", "settled"),
     ):
         created = client.post(
             f"{BASE}/blocked-techniques",
@@ -571,7 +572,8 @@ def test_detail_explains_the_item(ledger) -> None:
     assert detail["service"] is None
 
     related = {row["technique_key"]: row for row in detail["blocked_techniques"]}
-    assert set(related) == {"bt-host", "bt-endpoint", "bt-path", "bt-wildcard"}
+    assert set(related) == {"bt-host", "bt-endpoint", "bt-path", "bt-wildcard", "bt-settled"}
+    assert detail["blocked_techniques"][-1]["technique_key"] == "bt-settled"
     assert related["bt-wildcard"]["relation"] == "host"
     assert related["bt-host"]["relation"] == "host"
     assert related["bt-endpoint"]["relation"] == "endpoint"

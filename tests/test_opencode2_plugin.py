@@ -159,7 +159,7 @@ def _hook_identity_digest(body: bytes) -> str:
                      f"open({str(capture)!r}, 'w').write(json.dumps(sys.argv[1:]))\n")
     vigil.chmod(0o755)
     # A claim or duplicate window left by an earlier run would make the hook skip this one.
-    for marker in [*engagement.glob(".hook_tool_use_*"), engagement / ".last_hook_log"]:
+    for marker in [*engagement.glob(".vigil-hook-claims/[0-9a-f]*"), engagement / ".last_hook_log"]:
         marker.unlink(missing_ok=True)
     env = {key: value for key, value in os.environ.items()
            if key not in ("ENGAGEMENT_DIR", "VIGIL_CLIENT_NAME", "VIGIL_ACTIVITY_IDENTITY_DIGEST")}
@@ -606,6 +606,30 @@ def test_compaction_extends_the_native_summary_with_the_real_preservation_contra
     assert not texts[1].startswith("Vigil preservation unavailable"), texts[1]
 
 
+@pytest.mark.parametrize("source", ["assessment", "standard"])
+def test_a_specialist_or_child_summary_gets_the_specialist_contract(tmp_path, source):
+    """A child or specialist session's summary is steered as that lane's, never as the operator's."""
+    sessions = {"ses_root": {"id": "ses_root", "agent": "operator"},
+                "ses_child": {"id": "ses_child", "parentID": "ses_root", "agent": "operator"},
+                "ses_spec": {"id": "ses_spec", "parentID": "ses_root", "agent": "code-architect"}}
+    steps = [{"hook": "session.compaction", "event": _context_event("ses_root")},
+             {"hook": "session.compaction", "event": _context_event("ses_child")},
+             {"hook": "session.compaction", "event": _context_event("ses_spec", "code-architect")}]
+    if source == "assessment":
+        binding, _, _ = _binding(tmp_path, agent=ROOT / "agent")
+        log = _host(RUNTIME, env={"VIGIL_CLIENT_CONTEXT": str(binding)}, sessions=sessions, steps=steps)
+    else:
+        engagement = tmp_path / "acme"
+        engagement.mkdir()
+        (engagement / "scope.json").write_text(json.dumps({"status": "in_progress", "engagement_type": "blue"}))
+        log = _host(STANDARD, env={"VIGIL_AGENT_ROOT": str(ROOT / "agent"), "ENGAGEMENT_DIR": str(engagement),
+                                   "VIGIL_OPERATOR_MODE": "blue"}, sessions=sessions, steps=steps)
+    root, child, specialist = (_texts(result["event"])[-1] for result in log["results"])
+    assert "operator mode" in root and "specialist `" not in root
+    assert "specialist `subagent`" in child and "operator mode" not in child
+    assert "specialist `code-architect`" in specialist and "operator mode" not in specialist
+
+
 @pytest.mark.parametrize(("agent", "parent", "revert", "recover"), [
     ("operator", False, False, True),
     ("code-architect", False, False, False),
@@ -626,6 +650,58 @@ def test_summary_recovery_is_standing_for_the_operator_at_a_visible_summary(tmp_
         steps=[{"hook": "session.context", "event": _context_event("ses_root", agent)} for _ in range(2)])
     for result in log["results"]:
         assert any("recovery-marker" in text for text in _texts(result["event"])) is recover
+
+
+def _rendered_operator_agents() -> list[str]:
+    """Every agent name the renderer ships as an OpenCode primary (a root-session entrypoint)."""
+    names = set()
+    for tree in ("agent/.opencode/agent", "agent/.opencode/assessment/agents"):
+        wrappers = sorted((ROOT / tree).glob("*.md"))
+        assert wrappers, f"render the client trees first: {tree}"
+        for wrapper in wrappers:
+            head = wrapper.read_text(encoding="utf-8").split("\n---\n", 1)[0]
+            if "\nmode: primary\n" in head + "\n":
+                names.add(wrapper.stem)
+    return sorted(names)
+
+
+@pytest.mark.parametrize("source", [RUNTIME, STANDARD], ids=lambda path: path.name)
+def test_every_rendered_operator_entrypoint_is_compacted_and_restored_as_the_operator(tmp_path, source):
+    """A root session of any rendered primary (`operator` or its opposite-tier sibling) is the operator's:
+    its summary keeps the operator contract and its next request recovers the operator workflow."""
+    agents = _rendered_operator_agents()
+    assert "operator" in agents and len(agents) > 1, agents
+    for agent in agents:
+        root = tmp_path / agent
+        root.mkdir()
+        sessions = {"ses_root": {"id": "ses_root", "agent": agent}}
+        steps = [{"hook": "session.compaction", "event": _context_event("ses_root", agent)}]
+        if source == RUNTIME:
+            binding, _, _ = _binding(root, agent=ROOT / "agent")
+            env = {"VIGIL_CLIENT_CONTEXT": str(binding)}
+        else:
+            engagement = root / "acme"
+            engagement.mkdir()
+            (engagement / "scope.json").write_text(json.dumps({"status": "in_progress", "engagement_type": "blue"}))
+            env = {"VIGIL_AGENT_ROOT": str(ROOT / "agent"), "ENGAGEMENT_DIR": str(engagement),
+                   "VIGIL_OPERATOR_MODE": "blue"}
+        contract = _texts(_host(source, env=env, sessions=sessions, steps=steps)["results"][0]["event"])[-1]
+        assert "operator mode" in contract and "specialist `" not in contract, (agent, contract[:200])
+
+        recovery_root = root / "recovery"
+        recovery_root.mkdir()
+        context = {"hook": "session.context", "event": _context_event("ses_root", agent)}
+        if source == RUNTIME:
+            binding, _, agent_root = _binding(recovery_root)
+            (agent_root / "scripts/hooks/post-compact-resume.sh").write_text("#!/bin/sh\nprintf '%s' recovery-marker\n")
+            log = _host(source, env={"VIGIL_CLIENT_CONTEXT": str(binding)}, sessions=sessions,
+                        contexts={"ses_root": _summary("msg_s1")}, steps=[context])
+        else:
+            log, _ = _standard_compaction(recovery_root, "printf '%s' recovery-marker", sessions=sessions,
+                                          steps=[{"contexts": {"ses_root": _summary("msg_s1")}}, context])
+        texts = _texts(log["results"][-1]["event"])
+        assert any("recovery-marker" in text for text in texts), (agent, texts)
+        assert not any(text.startswith("Restore only this specialist") for text in texts), (agent, texts)
 
 
 def test_committed_revert_clears_a_pending_compaction(tmp_path):
