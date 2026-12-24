@@ -1,9 +1,9 @@
 // Native plugin protocol. Never depend on Finder inheriting a terminal's env.
-import {readFileSync, realpathSync, lstatSync, existsSync, writeFileSync, renameSync, mkdirSync, openSync, closeSync, unlinkSync} from "node:fs"
+import {readFileSync, realpathSync, lstatSync, existsSync, writeFileSync, renameSync, mkdirSync, openSync, closeSync, unlinkSync, appendFileSync} from "node:fs"
 import {dirname, join} from "node:path"
 import {fileURLToPath} from "node:url"
 import {createHash, randomUUID} from "node:crypto"
-import {execFileSync} from "node:child_process"
+import {execFileSync, spawn} from "node:child_process"
 
 const hash = value => createHash("sha256").update(value).digest("hex")
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -29,6 +29,37 @@ const atomic = (path, object) => {
     }
   }
 }
+// A row the logger could not take is kept for `vigil assess log --replay`: one
+// {recorded_at, error, identity_digest, payload} line, the payload exactly as the
+// logger would have read it. Readers report counts and paths only.
+const spoolUnrecorded = (engagementDir, payload, body, error) => {
+  const path = join(engagementDir, ".vigil-activity-unrecorded.jsonl")
+  const named = typeof payload.tool_use_id === "string" && payload.tool_use_id !== ""
+  const identity = named ? JSON.stringify([payload.client_name || "legacy", payload.session_id || "legacy", payload.tool_use_id]) : body
+  let kept = `kept in ${path}`
+  try {
+    if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new Error("Unsafe activity spool path")
+    appendFileSync(path, JSON.stringify({recorded_at: new Date().toISOString(), error: error.message,
+      identity_digest: hash(identity)}).slice(0, -1) + `,"payload":${body}}\n`, {mode: 0o600})
+  } catch (spool) { kept = `not kept (${spool.message})` }
+  process.stderr.write(`[vigil] Native activity for ${payload.tool_name} was not recorded: ${error.message}; ${kept}\n`)
+}
+// The logger runs detached, off the tool's path: the dispatcher kills this hook at
+// 4.5 s, and a slow backend write is a logging matter, never a context failure.
+const startLogger = (shell, hook, env, engagementDir, payload) => new Promise(resolve => {
+  const body = JSON.stringify(payload)
+  let child
+  try {
+    child = spawn(shell, [hook], {env, detached: true, stdio: ["pipe", "ignore", "ignore"]})
+  } catch (error) { spoolUnrecorded(engagementDir, payload, body, error); return resolve() }
+  child.once("error", error => { spoolUnrecorded(engagementDir, payload, body, error); resolve() })
+  child.once("spawn", () => {
+    child.stdin.on("error", () => {})
+    child.stdin.end(body)
+    child.unref()
+    resolve()
+  })
+})
 const restore = async () => {
   let raw = ""
   for await (const chunk of process.stdin) raw += chunk
@@ -75,49 +106,70 @@ const restore = async () => {
     VIGIL_CLIENT_NAME: "zcode", VIGIL_REQUESTED_CLIENT: "zcode",
     VIGIL_CLIENT_CONTEXT: bindingPath, VIGIL_APPLICATION_DIR: dirname(context.agent_root),
     ENGAGEMENT_KEY: context.engagement_key || context.engagement_dir.split("/").at(-1),
-    ORCHESTRATOR_BASE_URL: context.backend_url,
+    ORCHESTRATOR_BASE_URL: context.backend_url, VIGIL_CLI: context.vigil_cli,
     PATH: [join(context.workspace, "bin"), ...Object.values(context.tools || {}).map(value => dirname(value)), "/usr/bin", "/bin"].join(":")}
-  // Legacy scalar scopes are admitted by Vigil's canonical mode owner too.
-  // Ask the bound helper instead of growing a second legacy-track schema here.
-  if (scope.tracks == null) {
-    const modes = JSON.parse(execFileSync(context.vigil_cli, ["engagement", "mode", "--json"],
-      {env, timeout: 4000, encoding: "utf8", maxBuffer: 1024 * 1024, stdio: ["pipe", "pipe", "pipe"]}))
-    if (modes.mode !== context.mode || !modes.enabled_tracks?.includes(context.mode))
-      throw new Error("Bound mode is not enabled by the canonical engagement contract")
-  } else if (!scope.tracks?.[context.mode]) {
-    throw new Error("Bound mode is not enabled for this engagement")
-  }
-  const call = (name, payload) => execFileSync(context.tools?.bash || "bash",
-    [join(context.agent_root, "scripts/hooks", name)], {input: JSON.stringify({...payload, cwd: context.engagement_dir}),
-      env, timeout: 4000, encoding: "utf8", maxBuffer: 1024 * 1024, stdio: ["pipe", "pipe", "pipe"]})
+  const shell = context.tools?.bash || "bash"
+  const hook = name => join(context.agent_root, "scripts/hooks", name)
   if (event !== "SessionStart") {
+    // Mode admission is a SessionStart matter; a tool result only records activity.
     const failed = event === "PostToolUseFailure"
-    call("post-tool-log.sh", {hook_event_name: "PostToolUse", client_name: "zcode", session_id: session,
-      tool_use_id: input.tool_use_id || input.toolUseId, agent_type: input.agent_type || input.agentType || "unknown",
+    await startLogger(shell, hook("post-tool-log.sh"), env, context.engagement_dir, {hook_event_name: "PostToolUse",
+      client_name: "zcode", session_id: session, tool_use_id: input.tool_use_id || input.toolUseId,
+      agent_type: input.agent_type || input.agentType || "unknown",
       tool_name: input.tool_name || input.toolName, tool_input: input.tool_input || input.toolInput || {},
       tool_response: failed ? {stderr: input.error || "Native tool failed", exit_code: 1}
-        : input.tool_response ?? input.toolResponse ?? {}})
+        : input.tool_response ?? input.toolResponse ?? {},
+      occurred_at: new Date().toISOString(), cwd: context.engagement_dir})
     return
   }
   if (!["startup", "clear", "compact"].includes(input.source)) return
+  // Legacy scalar scopes are admitted by Vigil's canonical mode owner too. Ask the
+  // bound helper instead of growing a second legacy-track schema here. After a
+  // compaction the recovery hook runs that same check within its own bound.
+  if (scope.tracks == null) {
+    if (input.source !== "compact") {
+      const modes = JSON.parse(execFileSync(context.vigil_cli, ["engagement", "mode", "--json"],
+        {env, timeout: 3500, encoding: "utf8", maxBuffer: 1024 * 1024, stdio: ["pipe", "pipe", "pipe"]}))
+      if (modes.mode !== context.mode || !modes.enabled_tracks?.includes(context.mode))
+        throw new Error("Bound mode is not enabled by the canonical engagement contract")
+    }
+  } else if (!scope.tracks?.[context.mode]) {
+    throw new Error("Bound mode is not enabled for this engagement")
+  }
   const actor = input.agent_type || input.agentType
   const specialist = typeof actor === "string" && actor && actor !== "operator"
-  let text = specialist ? [
-    "Restore only this specialist's assigned role, mandatory constraints, active ownership, and Runtime Identity; never load an operator core.",
-    `Use ${JSON.stringify(context.vigil_cli)} for every Vigil command and read client context ${JSON.stringify(bindingPath)} for literal artifact paths.`,
-  ].join("\n") : [
+  const cli = JSON.stringify(context.vigil_cli)
+  const pointers = [
     `Restore the session-selected ${context.mode} Vigil operator. Engagement: ${JSON.stringify(context.engagement_dir)}.`,
-    `Use ${JSON.stringify(context.vigil_cli)} instead of bare vigil for every command.`,
+    `Use ${cli} instead of bare vigil for every command.`,
     `Read client context ${JSON.stringify(bindingPath)} for literal artifact paths; do not rely on GUI environment variables.`,
     `Read ${JSON.stringify(join(context.workspace, "AGENTS.md"))} for this task's immutable workflow router. Resolve every agent/... path against ${JSON.stringify(context.agent_root)}.`,
-    `Run the bound helper's engagement mode command and read only its selected canonical prompt.`,
+  ]
+  const specialists = "Every specialist assignment includes this client-context path, absolute helper, literal artifact paths, and its normal Runtime Identity. Specialists load their role/constraints, not the operator core."
+  let text = specialist ? [
+    "Restore only this specialist's assigned role, mandatory constraints, active ownership, and Runtime Identity; never load an operator core.",
+    `Use ${cli} for every Vigil command and read client context ${JSON.stringify(bindingPath)} for literal artifact paths.`,
+  ].join("\n") : [...pointers,
+    `Run ${cli} engagement mode and read only its selected canonical prompt.`,
     `Read the engagement's ENGAGEMENT.md when present and apply agent/rules/resume.md before dependent work.`,
-    "Every specialist assignment includes this client-context path, absolute helper, literal artifact paths, and its normal Runtime Identity. Specialists load their role/constraints, not the operator core.",
+    specialists,
   ].join("\n")
   if (input.source === "compact" && !specialist) {
-    const recovery = call("post-compact-resume.sh", {hook_event_name: "SessionStart", source: "compact"})
-    if (!recovery.trim()) throw new Error("Compaction recovery is unavailable")
-    text += "\n" + recovery
+    // The recovery hook verifies the mode and states current engagement files. It
+    // fails open: within the dispatcher's 4.5 s budget, never into STOP.
+    let recovery = ""
+    try {
+      recovery = execFileSync(shell, [hook("post-compact-resume.sh")], {input: JSON.stringify({hook_event_name: "SessionStart",
+        source: "compact", cwd: context.engagement_dir}), env, timeout: 3500, encoding: "utf8", maxBuffer: 1024 * 1024,
+        stdio: ["pipe", "pipe", "pipe"]})
+      if (!recovery.trim()) throw new Error("it printed nothing")
+    } catch (error) {
+      process.stderr.write(`[vigil] Compaction recovery hook failed: ${error.message}\n`)
+      recovery = [`Vigil compaction recovery could not run (${error.code === "ETIMEDOUT" ? "timed out" : error.message.split("\n")[0]}).`,
+        `The summary is a lossy index; the backend is canonical. Before any target-facing work, run ${cli} engagement mode, `
+        + `re-read the canonical prompt it names to its end, apply agent/rules/resume.md and run ${cli} assess resume-brief.`].join("\n")
+    }
+    text = [...pointers, specialists, recovery].join("\n")
   }
   // This records delivery of context, never completion of the model's hydration.
   const health = join(context.workspace, ".vigil-health-" + hash(session) + ".json")
@@ -132,8 +184,10 @@ const restore = async () => {
   process.stdout.write(JSON.stringify({hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: text}}) + "\n")
 }
 try { await restore() } catch (error) {
-  // Native compaction must never be wedged by an unavailable backend/helper.
+  // Native compaction must never be wedged by an unavailable backend/helper. Only a
+  // session start that cannot bind its context stops dependent work; after a tool
+  // result the failure is a diagnostic, since the call itself already succeeded.
   process.stderr.write(`[vigil] Native context unavailable: ${error.message}\n`)
-  if (nativeEvent) process.stdout.write(JSON.stringify({hookSpecificOutput: {hookEventName: nativeEvent,
+  if (nativeEvent === "SessionStart") process.stdout.write(JSON.stringify({hookSpecificOutput: {hookEventName: nativeEvent,
     additionalContext: "Vigil context could not be verified. STOP dependent work, read this workspace AGENTS.md, check the enabled plugin, and restore the selected workflow through its bound helper."}}) + "\n")
 }

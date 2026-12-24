@@ -2041,11 +2041,13 @@ def start_engagement(install_root: Path, engagement_dir: Path, client: str, extr
     if selected_mode == "code":
         source = engagement_source_state(engagement_dir)
         print(f"source: {source['path']} ({source['state']})", file=sys.stderr, flush=True)
+    # A resumed or continued conversation already holds its kickoff; a second one
+    # would re-ask the source-trust question there.
     resume_requested = (
         client == "codex" and "resume" in extra_args
     ) or (
         client == "claude" and any(
-            arg in {"-r", "--resume"} or arg.startswith(("-r=", "--resume="))
+            arg in {"-r", "--resume", "-c", "--continue"} or arg.startswith(("-r=", "--resume="))
             for arg in extra_args
         )
     )
@@ -2976,8 +2978,6 @@ def _operator_pointer_body(
 
 Artifacts:
 {artifact_guidance}- Treat backend records and indexed engagement artifacts as shared durable memory; client-local memory is not visible to other clients or the audit trail
-- Start clients through this engagement directory's launcher so ENGAGEMENT_DIR is exported for artifact paths and VIGIL_SESSION_ENGAGEMENT_DIR binds engagement state
-- The local .orchestrator.env carries an ORCHESTRATOR_BASE_URL only when this engagement was created under a non-default backend override; an empty file is normal and means the URL resolves through the ORCHESTRATOR_BASE_URL environment variable, then `vigil config get orchestrator_base_url`, then install-root env files, then the built-in default
 """
     return (
         f"{_SPECIALIST_STOP_SIGN}\n"
@@ -2990,9 +2990,7 @@ def _write_claude_pointer(eng_dir: Path) -> None:
     (eng_dir / "CLAUDE.md").write_text(
         f"{_SPECIALIST_STOP_SIGN}\n"
         "# Engagement Workspace\n\n"
-        "Read `AGENTS.md` (in this same directory) for operator instructions.\n"
-        "Do not also load this file — it is a pointer to AGENTS.md to avoid\n"
-        "double-loading the operator prompt.\n\n"
+        "Operator instructions: `AGENTS.md` in this directory.\n\n"
         f"{_ENGAGEMENT_ROE_POINTER}",
         encoding="utf-8",
     )

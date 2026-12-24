@@ -1,24 +1,22 @@
 #!/usr/bin/env bash
 # goose-hook-adapter.sh <target-hook-script>
-# Goose hook payload adapter (the Goose analog of OpenCode's standard-hooks.js reshape).
+# Goose PostToolUse payload adapter (the Goose analog of OpenCode's standard-hooks.js reshape).
 #
-# Goose's `developer` builtin exposes a shell tool plus file tools. In goose v1.38.0 the
-# tool names are BARE — `shell`, `write`, `edit`, `tree`, `read_image` — NOT `developer__*`
-# (goose's docs are wrong; verified by a live run). The SHARED hook scripts
-# (such as post-tool-log.sh) key on the Claude contract
-# {tool_name:"Bash", tool_input:{command}}. This adapter reshapes Goose's payload to that
-# contract and runs <target> with the reshaped JSON on stdin, PROPAGATING the target's exit
-# code (2 => block a PreToolUse tool call):
-#   - the shell tool (name CONTAINS "shell": bare `shell` or `developer__shell`)
-#     -> the real command at .tool_input.command.
-#   - any OTHER tool that carries a PATH field -> a synthetic `fileop <path>` command
-#     carrying the tool's PATH arg, so audit hooks can record tree/write/edit/read operations. The branch
-#     is NAME-AGNOSTIC (keyed on path PRESENCE, not the tool name) because the bare file
-#     tools `write`/`edit`/`tree`/`read_image` do NOT contain `developer__` — a name-based
-#     branch would be dead for them. ONLY explicit path fields are scanned (never file
-#     CONTENT) so a legitimate write whose body mentions a path is not false-blocked.
-#     (A tool with no path field — e.g. a future no-arg tool — falls through to passthrough.)
+# The shared hook scripts (post-tool-log.sh) key on the Claude contract: tool_name Bash
+# with tool_input.command, Write/Edit with tool_input.file_path, Agent with
+# tool_input.subagent_type/description/prompt, and mcp__<server>__<tool>. This adapter
+# reshapes Goose's payload to that contract and runs <target> with it on stdin:
+#   - the shell tool (bare `shell`, or `developer__shell` in older builds) -> Bash;
+#   - `write` -> Write and `edit` -> Edit; `text_editor` by its command (`write` -> Write,
+#     `str_replace`/`insert`/`undo_edit` -> Edit, `view` is a read);
+#   - `delegate`, the specialist dispatch tool -> Agent;
+#   - any other `<extension>__<tool>` (an MCP extension tool) -> mcp__<extension>__<tool>;
+#   - read-only tools (`tree`, `read_image`, a `text_editor` view) are not logged.
+# In goose v1.38.0 the builtin tool names are bare (verified by a live run); the
+# `developer__` forms are the doc and older-build spellings.
 #
+# Logging is a signal only: the target's exit code is propagated, but only PostToolUse
+# is registered (ADR 0019: Vigil does not filter its own operator's commands).
 # If jq is unavailable or the payload is malformed, pass the original payload through so
 # the target hook can apply its own fallback behavior.
 set -uo pipefail
@@ -29,30 +27,34 @@ target="${1:-}"
 payload="$(cat)"
 
 reshaped="$(printf '%s' "$payload" | jq -c '
-  (.tool_name // "") as $tn
-  | (.working_dir // .cwd // "") as $cwd
-  | (.event // .hook_event_name // "") as $evt
-  | ( (.tool_input.path // .tool_input.file_path // .tool_input.file
-       // .tool_input.directory // .tool_input.dir // "") | tostring ) as $p
-  | if ($tn | ascii_downcase | test("shell")) then
-      { tool_name: "Bash",
-        tool_input: { command: (.tool_input.command // "") },
-        tool_response: (.tool_response // .tool_output // .output // {}),
-        cwd: $cwd, hook_event_name: $evt,
-        tool_use_id: (.tool_use_id // .call_id // "") }
-    elif ($p != "") then
-      # NAME-AGNOSTIC file-tool branch: any non-shell tool that carries a path field
-      # (write/edit/tree/read_image — bare names in goose v1.38.0, which do NOT contain
-      # "developer__") becomes `fileop <path>` so the hook can audit the PATH.
-      { tool_name: "Bash",
-        tool_input: { command: ("fileop " + $p) },
-        cwd: $cwd, hook_event_name: $evt, tool_use_id: "" }
+  (.tool_name // "") as $name
+  | ($name | sub("^developer__"; "")) as $tool
+  | {cwd: (.working_dir // .cwd // ""), hook_event_name: (.event // .hook_event_name // ""),
+     tool_use_id: (.tool_use_id // .call_id // ""),
+     tool_response: (.tool_response // .tool_output // .output // {})} as $common
+  | (.tool_input // {}) as $in
+  | ($in.path // $in.file_path // $in.file // "") as $path
+  | if $tool == "shell" then
+      $common + {tool_name: "Bash", tool_input: {command: ($in.command // "")}}
+    elif $tool == "write" or ($tool == "text_editor" and $in.command == "write") then
+      $common + {tool_name: "Write", tool_input: {file_path: $path}}
+    elif $tool == "edit" or ($tool == "text_editor" and ($in.command | IN("str_replace", "insert", "undo_edit"))) then
+      $common + {tool_name: "Edit", tool_input: {file_path: $path}}
+    elif $tool == "delegate" then
+      $common + {tool_name: "Agent", tool_input: {
+        subagent_type: ($in.recipe // $in.subagent_type // $in.name // ""),
+        description: ($in.description // $in.title // ""),
+        prompt: ($in.instructions // $in.prompt // "")}}
+    elif ($name | test("^[^_].*__.")) and ($name | startswith("developer__") | not) then
+      $common + {tool_name: ("mcp__" + $name), tool_input: $in}
     else
-      { tool_name: $tn, tool_input: (.tool_input // {}),
-        cwd: $cwd, hook_event_name: $evt, tool_use_id: "" }
-    end' 2>/dev/null || true)"
+      null
+    end' 2>/dev/null)"
+status=$?
 
 # Reshape failed (jq absent / malformed payload): pass the original payload through.
-[ -z "$reshaped" ] && reshaped="$payload"
+[ "$status" -ne 0 ] || [ -z "$reshaped" ] && reshaped="$payload"
+# A read-only or unknown tool is not part of the logged-tool set.
+[ "$reshaped" = "null" ] && exit 0
 
 printf '%s' "$reshaped" | bash "$target"

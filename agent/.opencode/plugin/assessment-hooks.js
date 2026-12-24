@@ -16,13 +16,36 @@ const ACTIVITY_BACKLOG = 200
 // Hooks writing activity at once, across sessions.
 const ACTIVITY_LOGGERS = 4
 const FINAL_HANDOFF = new Set(["ready", "blocked"])
+// Model-facing error text keeps its last DETAIL characters; the OpenCode log keeps the whole text.
+const DETAIL = 500
+// Shared hook scripts (pre-compact.sh, post-compact-resume.sh) get this long.
+const HOOK_TIMEOUT_MS = 5000
+// Recovery runs for one native summary: the first try and one retry, then the recovery note stays.
+const RECOVERY_ATTEMPTS = 2
 const shellWord = value => /^[A-Za-z0-9_./:=@%+,-]+$/.test(String(value)) ? String(value)
   : `'${String(value).replace(/'/g, `'\\''`)}'`
+
+// The same two functions are in standard-hooks.js.
+// A row of an engagement's unrecorded-activity spool names its call by the identity
+// post-tool-log.sh claims (client, session, call), or else by the exact payload bytes.
+const spoolIdentity = (payload, body) => createHash("sha256").update(typeof payload.tool_use_id === "string"
+  && payload.tool_use_id ? JSON.stringify([payload.client_name || "legacy", payload.session_id || "legacy",
+    payload.tool_use_id]) : body).digest("hex")
+// Appends {recorded_at, error, identity_digest, payload} as one line; `body` is the hook's exact input.
+const appendSpoolRow = (path, body, payload, error) => {
+  try { if (lstatSync(path).isSymbolicLink()) throw new Error("Unsafe activity spool path") } catch (problem) {
+    if (problem.code !== "ENOENT") throw problem
+  }
+  appendFileSync(path, JSON.stringify({recorded_at: new Date().toISOString(), error,
+    identity_digest: spoolIdentity(payload, body)}).slice(0, -1) + `,"payload":${body}}\n`, {mode: 0o600})
+}
 
 // Everything below is independent of the native host API; the adapter
 // (VigilAssessmentHooksV2) supplies the native session, message and tool-catalog reads.
 const runtime = ({bindingPath, activityTimeoutMs}) => {
   const states = new Map()
+  // Binding and identity failures throw. An engagement that is not in progress throws an
+  // `inactive` error, which callers answer with silence, as Claude, Codex and ZCode do.
   const readContext = () => {
     if (!bindingPath) throw new Error("No native Vigil context binding")
     const binding = readFileSync(bindingPath)
@@ -32,11 +55,20 @@ const runtime = ({bindingPath, activityTimeoutMs}) => {
     for (const key of ["workspace", "engagement_dir", "agent_root", "vigil_cli", "install_root", "release_id"])
       if (typeof context[key] !== "string" || !context[key]) throw new Error(`Missing context ${key}`)
     const scope = JSON.parse(readFileSync(join(context.engagement_dir, "scope.json"), "utf8"))
-    if (scope.status !== "in_progress") throw new Error("Engagement is not in progress")
     realpathSync(context.workspace)
+    if (scope.status !== "in_progress")
+      throw Object.assign(new Error("Engagement is not in progress"), {inactive: true})
     return {...context, binding_sha256: createHash("sha256").update(binding).digest("hex")}
   }
-  const env = context => ({...process.env, ENGAGEMENT_DIR: context.engagement_dir,
+  // The binding's helper when the full context cannot be read, so a manual check still names it.
+  const boundHelper = () => {
+    try {
+      const helper = JSON.parse(readFileSync(bindingPath, "utf8")).vigil_cli
+      if (typeof helper === "string" && helper.startsWith("/")) return helper
+    } catch {}
+    return "vigil"
+  }
+  const env = context => ({...process.env, VIGIL_CLI: context.vigil_cli, ENGAGEMENT_DIR: context.engagement_dir,
     VIGIL_SESSION_ENGAGEMENT_DIR: context.engagement_dir, VIGIL_AGENT_ROOT: context.agent_root,
     VIGIL_INSTALL_DIR: context.install_root, VIGIL_OPERATOR_MODE: context.mode,
     VIGIL_CLIENT_CONTEXT: bindingPath, VIGIL_APPLICATION_DIR: dirname(context.agent_root),
@@ -47,7 +79,7 @@ const runtime = ({bindingPath, activityTimeoutMs}) => {
   // A context hook's output joins the request; it runs off the event loop so other sessions keep working.
   const hook = (context, name, payload) => new Promise((resolve, reject) => {
     const child = execFile(context.tools?.bash || "bash", [join(context.agent_root, "scripts/hooks", name)],
-      {env: env(context), encoding: "utf8", timeout: 5000, maxBuffer: 1024 * 1024},
+      {env: env(context), encoding: "utf8", timeout: HOOK_TIMEOUT_MS, maxBuffer: 1024 * 1024},
       (error, stdout) => error ? reject(error) : resolve(stdout))
     child.stdin.on("error", () => {})
     child.stdin.end(JSON.stringify({...payload, cwd: context.engagement_dir}))
@@ -110,7 +142,12 @@ const runtime = ({bindingPath, activityTimeoutMs}) => {
       encoding: "utf8", timeout: 15000, maxBuffer: 4 * 1024 * 1024})
     return JSON.parse(whole ? stdout : stdout.trim().split("\n").at(-1))
   }
-  const failure = error => String(error.stderr || error.message || error).trim().slice(-500)
+  const errorText = error => String(error?.stderr || error?.message || error).trim()
+  const failure = error => {
+    const text = errorText(error)
+    return text.length <= DETAIL ? text
+      : `[${text.length - DETAIL} earlier characters omitted; OpenCode's log has the whole error] ${text.slice(-DETAIL)}`
+  }
   const packetIdentity = (context, id, sha256) => {
     const path = join(realpathSync(context.engagement_dir), "tools/dispatch-packets", id, sha256 + ".md")
     const metadata = lstatSync(path)
@@ -152,7 +189,8 @@ const runtime = ({bindingPath, activityTimeoutMs}) => {
     let row
     try { row = await helper(context, ["assess", "agent", "get", record.agent_id]) } catch (error) {
       if (error.code === 2) return outcome({status: "unresolved", reason: "dispatch_not_found"})
-      return outcome({status: "failed", reason: "helper_failed", detail: failure(error), attempts: attempts + 1})
+      return outcome({status: "failed", reason: "helper_failed", detail: failure(error), logged: errorText(error),
+        attempts: attempts + 1})
     }
     if (row?.id !== record.dispatch_id || row.agent_id !== record.agent_id || row.agent_role !== record.registered_role)
       return outcome({status: "unresolved", reason: "dispatch_identity_mismatch"})
@@ -173,24 +211,26 @@ const runtime = ({bindingPath, activityTimeoutMs}) => {
         "--session-namespace", record.session_namespace, "--handle", session, "--note", note])
       return outcome({status: bound?.already_bound ? "already_bound" : "bound", binding_version: bound?.binding?.binding_version})
     } catch (error) {
-      return outcome({status: "failed", reason: "helper_failed", detail: failure(error), attempts: attempts + 1})
+      return outcome({status: "failed", reason: "helper_failed", detail: failure(error), logged: errorText(error),
+        attempts: attempts + 1})
     }
   }
   const dispatchFor = async (context, session, launch) => {
     const previous = await dispatches.get(session)
     if (previous && !(previous.status === "failed" && previous.attempts < BIND_ATTEMPTS)) return previous
     const pending = resolveDispatch(context, session, launch, previous?.attempts || 0).catch(error =>
-      ({status: "failed", reason: "plugin_error", detail: failure(error), attempts: (previous?.attempts || 0) + 1, advisories: []}))
+      ({status: "failed", reason: "plugin_error", detail: failure(error), logged: errorText(error),
+        attempts: (previous?.attempts || 0) + 1, advisories: []}))
     dispatches.set(session, pending)
     const record = await pending
-    if (record.status === "failed") console.error(`[vigil] Dispatch binding for ${session} failed: ${record.detail}`)
+    if (record.status === "failed") console.error(`[vigil] Dispatch binding for ${session} failed: ${record.logged}`)
     return record
   }
   // The operator sees the task's return, never the child's system prompt. The
   // caller marks the record reported once the line has been delivered.
   const bindingReport = record => {
     if (record.reason === "no_dispatch_packet" || record.reported) return null
-    const {reported, attempts, ...shown} = record
+    const {reported, attempts, logged, ...shown} = record
     return `Vigil dispatch binding: ${JSON.stringify(shown)}`
       + (["bound", "already_bound"].includes(record.status)
         ? "\nThis handle is recorded; run `agent bind-client-handle` only to correct it." : "")
@@ -228,6 +268,7 @@ const runtime = ({bindingPath, activityTimeoutMs}) => {
     try {
       [handoff, page] = await Promise.all([readHandoff(context, agentId), code ? readLeases(context, agentId) : null])
     } catch (error) {
+      console.error(`[vigil] Dispatch status for ${agentId} could not be read: ${errorText(error)}`)
       return {...reference, verified: false, detail: failure(error), check: [
         vigilCommand(context, "agent", "render-handoff", agentId),
         ...(code ? [vigilCommand(context, ...leaseRead(agentId))] : [])]}
@@ -266,10 +307,13 @@ const runtime = ({bindingPath, activityTimeoutMs}) => {
     if (!record.agent_id || !(["bound", "already_bound", "failed"].includes(record.status) || empty)) return null
     let status
     try { status = await dispatchStatus(readContext(), record, empty) } catch (error) {
+      if (error.inactive) return null
+      console.error(`[vigil] Dispatch status for ${record.agent_id} could not be read: ${errorText(error)}`)
+      const helper = boundHelper()
       status = {agent_id: record.agent_id, dispatch_id: record.dispatch_id, empty_result: empty,
         verified: false, detail: failure(error), check: [
-          ["vigil", "assess", "agent", "render-handoff", record.agent_id],
-          ["vigil", "assess", ...leaseRead(record.agent_id)]].map(words => words.map(shellWord).join(" "))}
+          [helper, "assess", "agent", "render-handoff", record.agent_id],
+          [helper, "assess", ...leaseRead(record.agent_id)]].map(words => words.map(shellWord).join(" "))}
     }
     return status ? `Vigil dispatch status: ${JSON.stringify(status)}` : null
   }
@@ -301,7 +345,7 @@ const runtime = ({bindingPath, activityTimeoutMs}) => {
   const running = new Map()
   const spools = new Map()
   process.once("exit", () => {
-    const writes = [...queued].filter(write => !write.failed).sort((left, right) => left.sequence - right.sequence)
+    const writes = [...queued].sort((left, right) => left.sequence - right.sequence)
     for (const write of writes) keepUnconfirmed(write.context, write.payload, write.body,
       new Error("OpenCode exited before the queued write was confirmed; a detached hook still writes it"))
   })
@@ -390,22 +434,23 @@ const runtime = ({bindingPath, activityTimeoutMs}) => {
       : code === UNSPOOLED && !existsSync(item.file) ? Object.assign(new Error("its spool file is gone"), {unspooled: true})
       : new Error(`post-tool-log.sh exited ${signal ? "on " + signal : code}`), true))
   })
+  // An unconfirmed row joins the engagement's unrecorded-activity spool, the shape
+  // post-tool-log.sh writes when its own post fails: the identity digest is the hook's
+  // claim identity for a native call, else the digest of the exact payload bytes.
   const keepUnconfirmed = (context, payload, body, error) => {
     unconfirmed += 1
-    const path = join(context.workspace, ".vigil-activity-unrecorded.jsonl")
+    const path = join(context.engagement_dir, ".vigil-activity-unrecorded.jsonl")
     let kept = `its hook payload is kept in ${path}`
     try {
-      if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new Error("Unsafe activity spool path")
-      appendFileSync(path, JSON.stringify({recorded_at: new Date().toISOString(), error: error.message,
-        unconfirmed_this_session: unconfirmed}).slice(0, -1) + `,"payload":${body}}\n`, {mode: 0o600})
+      appendSpoolRow(path, body, payload, error.message)
     } catch (spool) { kept = `its hook payload could not be kept (${spool.message})` }
     console.error(`[vigil] Native activity for ${payload.tool_name} call ${payload.tool_use_id} in session `
       + `${payload.session_id} was not confirmed recorded: ${error.message}. ${unconfirmed} unconfirmed this session; `
-      + `${kept}. Compare with \`vigil assess fetch activity-entries\`.`)
+      + `${kept}. Compare with \`${shellWord(context.vigil_cli)} assess fetch activity-entries\`.`)
   }
   const write = async item => {
     await item.ready
-    if (item.failed) return console.error(`[vigil] Native activity was not recorded: ${item.failed.message}`)
+    if (item.failed) throw item.failed
     if (!existsSync(item.file)) place(item)
     try { await runHook(item) } catch (error) {
       // A row whose file went before its hook read it is spooled again (its claim with it) and written once more.
@@ -493,19 +538,59 @@ const runtime = ({bindingPath, activityTimeoutMs}) => {
       push(contract)
       observe(context, session, {compacting_observed: true, recovery_pending: true})
     } catch (error) {
+      if (error.inactive) return
       push(`Vigil preservation unavailable: ${error.message}. Restore canonical backend state before continuing.`)
     }
   }
+  const standing = summary => `Standing recovery contract for native summary ${summary}: apply the following once if hydration for this exact summary is not already completed in the current native tool history. Do not restart hydration already completed in this continuation.\n`
+  // What a recovery run that printed nothing usable did, for the recovery note.
+  const hookFailure = error => error.killed ? `did not finish within ${HOOK_TIMEOUT_MS} ms`
+    : Number.isInteger(error.code) ? `exited ${error.code}` : error.signal ? `ended on ${error.signal}` : error.message
+  const recoveryNote = (context, summary, reason) => {
+    const helper = shellWord(context.vigil_cli)
+    return `Vigil recovery context for native summary ${summary} is unavailable: post-compact-resume.sh ${reason}. `
+      + `Recover once before dependent work: run \`${helper} engagement mode\` and load only the prompt it names, `
+      + `read ${JSON.stringify(join(context.agent_root, "rules/resume.md"))}, then run \`${helper} assess resume-brief\`.`
+  }
+  // Runs the recovery hook once per visible summary and keeps its text in the session's
+  // health row, so later requests repeat the same text without spawning the hook. A run
+  // that fails is retried once on a later request; after that the recovery note stays.
+  const recover = async (context, session, row, native, push) => {
+    if (row.last_summary_id === native.summary && typeof row.recovery_text === "string") {
+      push(standing(native.summary) + row.recovery_text)
+      return observe(context, session, {recovery_pending: false, revert_boundary: native.boundary})
+    }
+    const attempts = row.recovery_failed_summary_id === native.summary ? row.recovery_attempts || 0 : 0
+    if (attempts >= RECOVERY_ATTEMPTS) {
+      push(recoveryNote(context, native.summary, row.recovery_error))
+      return observe(context, session, {recovery_pending: false, revert_boundary: native.boundary})
+    }
+    let resume = "", reason = "printed no recovery context"
+    try { resume = await hook(context, "post-compact-resume.sh", {hook_event_name: "SessionStart", source: "compact"}) }
+    catch (error) {
+      reason = hookFailure(error)
+      console.error(`[vigil] post-compact-resume.sh for native summary ${native.summary} failed: ${errorText(error)}`)
+    }
+    if (resume.trim()) {
+      push(standing(native.summary) + resume)
+      return observe(context, session, {last_summary_id: native.summary, recovery_text: resume, context_injected: true,
+        recovery_pending: false, recovery_failed_summary_id: null, recovery_attempts: 0, recovery_error: null,
+        revert_boundary: native.boundary})
+    }
+    push(recoveryNote(context, native.summary, reason))
+    observe(context, session, {recovery_failed_summary_id: native.summary, recovery_attempts: attempts + 1,
+      recovery_error: reason, recovery_pending: false, revert_boundary: native.boundary})
+  }
+  // Clears what a revert makes stale: the pending compaction and the cached recovery.
+  const forgetRecovery = {last_summary_id: null, recovery_text: null, recovery_pending: false,
+    recovery_failed_summary_id: null, recovery_attempts: 0, recovery_error: null}
   // One request's context. `native` names the request's agent, its parent, an active
   // revert boundary, the latest visible native summary, and how to read the task's launch.
   const restore = async (context, session, native, push) => {
     push(pointers(context))
     const row = state(context, session)
-    if (Object.hasOwn(row, "revert_boundary") && row.revert_boundary !== native.boundary) {
-      row.last_summary_id = null
-      row.recovery_pending = false
-      row.revert_boundary = native.boundary
-    }
+    if (Object.hasOwn(row, "revert_boundary") && row.revert_boundary !== native.boundary)
+      Object.assign(row, forgetRecovery)
     row.revert_boundary = native.boundary
     if (native.agent !== "operator" || native.parentID) {
       push("Restore only this specialist's assigned role, mandatory constraints, and active ownership after a context boundary; never load an operator core.")
@@ -520,20 +605,19 @@ const runtime = ({bindingPath, activityTimeoutMs}) => {
       return
     }
     if (native.summary) {
-      const resume = await hook(context, "post-compact-resume.sh", {hook_event_name: "SessionStart", source: "compact"})
-      if (!resume.trim()) throw new Error("Recovery context is unavailable")
-      push(`Standing recovery contract for native summary ${native.summary}: apply the following once if hydration for this exact summary is not already completed in the current native tool history. Do not restart hydration already completed in this continuation.\n` + resume)
-      observe(context, session, {last_summary_id: native.summary, context_injected: true,
-        recovery_pending: false, revert_boundary: native.boundary})
+      await recover(context, session, row, native, push)
     } else if (row.recovery_pending) {
-      throw new Error("Compaction is pending but its successful summary is not visible")
+      push("Vigil compaction has not produced a visible summary yet; recovery context follows once it does. "
+        + "Do not resume target-facing work from memory meanwhile.")
+      observe(context, session, {request_observed: true, revert_boundary: native.boundary})
     } else {
       observe(context, session, {request_observed: true, revert_boundary: native.boundary})
     }
   }
   const unverified = error => `Vigil context could not be verified: ${error.message}. STOP dependent work and use the bound helper to restore the selected workflow; do not infer state from a summary.`
+  const incomplete = error => `Vigil could not complete this request's context (${error.message}); any recovery context for a compaction is missing from it. Do not infer Vigil state from a summary: re-read your canonical instructions before dependent work.`
   return {readContext, state, observe, dispatches, dispatchFor, bindingReport, statusReport, writeActivity,
-    catalogRead, compacting, restore, unverified}
+    catalogRead, compacting, restore, unverified, incomplete, pointers, forgetRecovery}
 }
 
 // The row under its catalog-resolved name. The shared logger retains its existing bounded
@@ -586,7 +670,7 @@ export const registerV2Hooks = async (ctx, invoke) => {
 export const VigilAssessmentHooksV2 = async ({ctx, bindingPath = process.env.VIGIL_CLIENT_CONTEXT,
   activityTimeoutMs = 60000}) => {
   const {readContext, state, observe, dispatches, dispatchFor, bindingReport, statusReport, writeActivity,
-    catalogRead, compacting, restore, unverified} = runtime({bindingPath, activityTimeoutMs})
+    catalogRead, compacting, restore, unverified, incomplete, pointers, forgetRecovery} = runtime({bindingPath, activityTimeoutMs})
   const system = event => text => event.system.push({type: "text", text})
   const session = async sessionID => {
     const info = await ctx.session.get({sessionID})
@@ -670,7 +754,7 @@ export const VigilAssessmentHooksV2 = async ({ctx, bindingPath = process.env.VIG
         occurred_at: occurredAt}
       const guess = () => { const known = knownToolName(event.tool); return known && withToolName(payload, known) }
       writeActivity(context, (named && guess()) || payload, named?.then(name => withToolName(payload, name)), guess)
-    } catch (error) { console.error(`[vigil] Native activity was not recorded: ${error.message}`) }
+    } catch (error) { if (!error.inactive) console.error(`[vigil] Native activity was not recorded: ${error.message}`) }
   }
   return {
     "tool.execute.after": log,
@@ -686,11 +770,22 @@ export const VigilAssessmentHooksV2 = async ({ctx, bindingPath = process.env.VIG
         const launch = launchOf(info, event.prompt?.text, info.model, "launch prompt")
         launches.set(event.sessionID, launch)
         dispatchFor(context, event.sessionID, launch).catch(() => {})
-      } catch (error) { console.error(`[vigil] Dispatch launch of ${event.sessionID} was not observed: ${error.message}`) }
+      } catch (error) {
+        if (!error.inactive) console.error(`[vigil] Dispatch launch of ${event.sessionID} was not observed: ${error.message}`)
+      }
     },
+    // Only a binding or identity failure stops dependent work. A failed native read or
+    // receipt write after the binding verified is transient: that request says what is
+    // missing instead, and the next request tries again.
     "session.context": async event => {
+      let context
+      try { context = readContext() } catch (error) {
+        if (!error.inactive) system(event)(unverified(error))
+        return
+      }
+      let pushed = 0
+      const push = text => { pushed += 1; system(event)(text) }
       try {
-        const context = readContext()
         const info = await session(event.sessionID)
         let messages = await history(event.sessionID)
         // A staged revert hides its boundary and everything after it; a boundary before
@@ -706,9 +801,11 @@ export const VigilAssessmentHooksV2 = async ({ctx, bindingPath = process.env.VIG
           // A launch observed in an earlier process is still the child's first message until it compacts.
           launch: () => launches.get(event.sessionID) ?? launchOf(info,
             compacted.length ? "" : messages.find(message => message?.type === "user")?.text, event.model, "first request"),
-        }, system(event))
+        }, push)
       } catch (error) {
-        system(event)(unverified(error))
+        console.error(`[vigil] session.context for ${event.sessionID} is incomplete: ${error.message}`)
+        if (!pushed) push(pointers(context))
+        push(incomplete(error))
       }
     },
     "session.compaction": async event => compacting(event.sessionID, system(event)),
@@ -744,9 +841,11 @@ export const VigilAssessmentHooksV2 = async ({ctx, bindingPath = process.env.VIG
         if (typeof sessionID !== "string") return
         const context = readContext()
         const row = state(context, sessionID)
-        if (row.recovery_pending || row.last_summary_id)
-          observe(context, sessionID, {last_summary_id: null, recovery_pending: false})
-      } catch (error) { console.error(`[vigil] Revert was not applied to recovery state: ${error.message}`) }
+        if (row.recovery_pending || row.last_summary_id || row.recovery_failed_summary_id)
+          observe(context, sessionID, forgetRecovery)
+      } catch (error) {
+        if (!error.inactive) console.error(`[vigil] Revert was not applied to recovery state: ${error.message}`)
+      }
     },
   }
 }

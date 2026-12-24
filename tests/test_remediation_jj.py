@@ -14,6 +14,19 @@ def jj(path, *args):
     ).stdout.strip()
 
 
+def assert_no_git_checkout_of_its_own(workspace):
+    """A jj workspace has no `.git` checkout; colocated repos may link one with a `gitdir:` file.
+
+    jj 0.47 writes that link file into workspaces of colocated repositories, so `gh` could
+    discover a repository from the working directory. The `gh` mocks below fail without an
+    explicit `--repo`, which keeps the routing assertion independent of the marker.
+    """
+    marker = workspace / ".git"
+    assert not marker.is_dir()
+    if marker.exists():
+        assert marker.read_text().startswith("gitdir:")
+
+
 @pytest.fixture(params=[False, True], ids=["standalone-jj", "colocated-jj"])
 def repository(tmp_path, request):
     path = tmp_path / "repo"
@@ -243,7 +256,7 @@ def test_jj_github_pr_list_routes_explicit_origin_without_git_marker(
 
     workspace = tmp_path / "gh-case"
     remediation._vcs().create_workspace(repository, workspace, "codex/gh-case", "main")
-    assert not (workspace / ".git").exists()
+    assert_no_git_checkout_of_its_own(workspace)
     jj(repository, "git", "remote", "add", "origin", origin)
     monkeypatch.setenv("GH_REPO", "unrelated/wrong-repository")
     sha = remediation._revision(workspace)
@@ -297,7 +310,7 @@ def test_jj_github_pr_creation_and_reconciliation_use_same_explicit_origin(
     workspace.parent.mkdir(parents=True)
     adapter = remediation._vcs()
     adapter.create_workspace(repository, workspace, "codex/gh-case", "main")
-    assert not (workspace / ".git").exists()
+    assert_no_git_checkout_of_its_own(workspace)
     jj(repository, "git", "remote", "add", "origin", "git@github.com:example/repo.git")
     monkeypatch.setenv("GH_REPO", "unrelated/wrong-repository")
     sha = remediation._revision(workspace)

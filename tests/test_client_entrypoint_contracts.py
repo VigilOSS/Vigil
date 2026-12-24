@@ -192,6 +192,7 @@ def test_claude_settings_materialize_absolute_hooks_for_bare_engagement_sessions
     settings = json.loads((claude_dir / "settings.json").read_text())
     assert [item["matcher"] for item in settings["hooks"]["PostToolUse"]] == [
         "Bash",
+        "Agent",
         "Write",
     ]
     commands = [
@@ -526,7 +527,7 @@ def test_generated_client_entrypoint_executes_canonical_contract(
 
     if client == "claude":
         assert payload["env"]["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
-        assert "Read `AGENTS.md`" in payload["files"]["CLAUDE.md"]
+        assert "`AGENTS.md` in this directory" in payload["files"]["CLAUDE.md"]
         assert json.loads(payload["files"][".claude/settings.json"]) == {
             "autoMemoryEnabled": False,
         }
@@ -1845,7 +1846,8 @@ def test_codex_config_materializes_absolute_paths_for_all_hooks(tmp_path: Path) 
     )
     assert config["model_auto_compact_token_limit"] == 510_000
     assert "# Vigil compaction contract" in config["compact_prompt"]
-    assert "vigil assess resume-brief" in config["compact_prompt"]
+    # Stored once for every later session: it names where the launch-selected mode lives.
+    assert "VIGIL_OPERATOR_MODE" in config["compact_prompt"]
     commands = [
         hook["command"]
         for event in config["hooks"].values()
@@ -1994,7 +1996,7 @@ def test_remediation_prompt_wrappers_use_case_commands(tmp_path: Path, client_ki
     assert "vigil assess" not in wrapper
     assert "operator-core-remediation.md" in wrapper
     if client_kind in {"claude", "both"}:
-        assert "Read `AGENTS.md`" in (engagement_dir / "CLAUDE.md").read_text()
+        assert "`AGENTS.md` in this directory" in (engagement_dir / "CLAUDE.md").read_text()
 
 
 @pytest.mark.parametrize(
@@ -2030,6 +2032,87 @@ def test_engagement_codex_project_doc_stays_under_the_silent_truncation_cap(
     project_doc = (engagement_dir / "AGENTS.md").read_bytes()
     assert str(agent_root / canonical).encode() in project_doc
     assert len(project_doc) < _CODEX_PROJECT_DOC_MAX_BYTES
+
+
+# The canonical logged-tool set (post-tool-log.sh records these and skips the rest),
+# as each client names them, and tools that must not start the logger.
+_LOGGED_TOOLS = ("Bash", "Agent", "Write", "Edit", "mcp__acme__search")
+_UNLOGGED_TOOLS = ("Read", "Grep", "NotebookEdit", "WebFetch")
+
+
+def _claude_matches(matcher: str, tool: str) -> bool:
+    """Claude Code matches a plain name exactly and anything else as a regular expression."""
+    import re
+
+    return matcher == tool if re.fullmatch(r"[A-Za-z0-9_]+", matcher) else re.search(matcher, tool) is not None
+
+
+def test_every_client_registers_one_asynchronous_logged_tool_set(tmp_path: Path) -> None:
+    import re
+
+    repo_root = Path(__file__).resolve().parents[1]
+    claude = json.loads((repo_root / "agent" / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    entries = claude["hooks"]["PostToolUse"]
+    for tool in _LOGGED_TOOLS:
+        assert any(_claude_matches(entry["matcher"], tool) for entry in entries), tool
+    for tool in _UNLOGGED_TOOLS:
+        assert not any(_claude_matches(entry["matcher"], tool) for entry in entries), tool
+    commands = [command for entry in entries for command in entry["hooks"]]
+    assert all("post-tool-log.sh" in command["command"] for command in commands)
+    # Logging is a signal written off the tool's path; it never returns per-call context.
+    assert all(command.get("async") is True for command in commands)
+
+    codex = tomllib.loads((repo_root / "agent" / ".codex" / "config.toml").read_text(encoding="utf-8"))
+    (codex_entry,) = codex["hooks"]["PostToolUse"]
+    for tool in (*_LOGGED_TOOLS, "apply_patch"):
+        assert re.search(codex_entry["matcher"], tool), tool
+    for tool in _UNLOGGED_TOOLS:
+        assert not re.search(codex_entry["matcher"], tool), tool
+    assert all(command.get("async") is True for command in codex_entry["hooks"])
+
+    agent_root = tmp_path / "agent"
+    (agent_root / "scripts" / "hooks").mkdir(parents=True)
+    (agent_root / "scripts" / "hooks" / "goose-hook-adapter.sh").write_text("#!/bin/bash\n")
+    engagement = tmp_path / "engagement"
+    client_rosters.ensure_goose_standard_hooks(agent_root, engagement)
+    goose = json.loads((engagement / ".agents/plugins/vigil-standard/hooks/hooks.json").read_text())
+    (goose_entry,) = goose["hooks"]["PostToolUse"]
+    # Goose matches by regular-expression search; the adapter maps these onto the set.
+    for tool in ("shell", "developer__shell", "write", "edit", "text_editor", "delegate", "acme__search"):
+        assert re.search(goose_entry["matcher"], tool), tool
+    assert "PreToolUse" not in goose["hooks"]
+
+
+def test_claude_settings_refresh_brings_existing_generated_hooks_to_the_logged_tool_set(tmp_path: Path) -> None:
+    """An engagement written by an earlier release gains the new matchers, and its
+    generated logger hooks become asynchronous; operator hooks are left alone."""
+    agent_root = tmp_path / "agent"
+    hooks_dir = agent_root / "scripts" / "hooks"
+    hooks_dir.mkdir(parents=True)
+    (hooks_dir / "post-tool-log.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
+    (agent_root / ".claude").mkdir()
+    shutil.copy2(Path(__file__).resolve().parents[1] / "agent" / ".claude" / "settings.json",
+                 agent_root / ".claude" / "settings.json")
+    claude_dir = tmp_path / "engagement" / ".claude"
+    claude_dir.mkdir(parents=True)
+    generated = shlex.join(["bash", str(hooks_dir / "post-tool-log.sh")])
+    (claude_dir / "settings.json").write_text(json.dumps({"hooks": {"PostToolUse": [
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": generated}]},
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": "acme-audit --bash"}]},
+    ]}}))
+
+    client_rosters.ensure_claude_settings(agent_root, claude_dir, preserve_existing=True)
+
+    entries = json.loads((claude_dir / "settings.json").read_text())["hooks"]["PostToolUse"]
+    logger = [(entry["matcher"], command) for entry in entries for command in entry["hooks"]
+              if command["command"] == generated]
+    for tool in _LOGGED_TOOLS:
+        assert any(_claude_matches(matcher, tool) for matcher, _ in logger), tool
+    assert all(command.get("async") is True for _, command in logger)
+    assert len([matcher for matcher, _ in logger if matcher == "Bash"]) == 1
+    (operator_hook,) = [command for entry in entries for command in entry["hooks"]
+                        if command["command"] == "acme-audit --bash"]
+    assert "async" not in operator_hook
 
 
 def test_committed_claude_settings_register_compaction_and_session_end_hooks() -> None:

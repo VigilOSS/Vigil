@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
 
 import pytest
 
@@ -49,6 +50,16 @@ def _zcode_plugin(tmp_path: Path) -> Path:
     shutil.copy2(ZCODE, script)
     (plugin / "vigil-release.json").write_text('{"release_id":"test-release"}')
     return script
+
+
+def _written(path: Path, *, within: float = 15) -> str:
+    """The text a detached logger writes, once it has finished writing it."""
+    deadline = time.monotonic() + within
+    while time.monotonic() < deadline:
+        if path.exists() and path.read_text().endswith("}"):
+            return path.read_text()
+        time.sleep(0.05)
+    raise AssertionError(f"{path} was not written within {within} s")
 
 
 def _zcode_run(script: Path, payload: dict, *, cwd: Path) -> subprocess.CompletedProcess:
@@ -104,14 +115,100 @@ def test_zcode_specialist_receives_role_context_without_operator_hydration(tmp_p
     assert context["vigil_cli"] in output
 
 
-@pytest.mark.parametrize("event", ["PostToolUse", "PostToolUseFailure"])
-def test_zcode_error_context_matches_native_event(tmp_path: Path, event: str) -> None:
+def test_zcode_session_start_identity_failure_stops_dependent_work(tmp_path: Path) -> None:
     script = _zcode_plugin(tmp_path)
-    # Missing session identity makes the adapter emit a recoverable diagnostic.
-    result = _zcode_run(script, {"hook_event_name": event}, cwd=tmp_path)
-    output = json.loads(result.stdout)
-    assert output["hookSpecificOutput"]["hookEventName"] == event
+    # Missing session identity: the task's context cannot be bound, so dependent work stops.
+    result = _zcode_run(script, {"hook_event_name": "SessionStart", "source": "startup"}, cwd=tmp_path)
+    output = json.loads(result.stdout)["hookSpecificOutput"]
+    assert output["hookEventName"] == "SessionStart"
+    assert "STOP" in output["additionalContext"]
     assert result.stderr
+
+
+@pytest.mark.parametrize("event", ["PostToolUse", "PostToolUseFailure"])
+def test_zcode_tool_hook_failure_is_a_diagnostic_not_context(tmp_path: Path, event: str) -> None:
+    """A tool result already succeeded; a logging or lookup failure must not steer the model."""
+    script = _zcode_plugin(tmp_path)
+    result = _zcode_run(script, {"hook_event_name": event}, cwd=tmp_path)
+    assert result.stdout == ""
+    assert result.stderr
+
+
+def _legacy_scope_with_helper(tmp_path: Path, context: dict, binding: Path, helper_body: str) -> Path:
+    scope = {"status": "in_progress", "engagement_type": "code", "current_phase": "hunt", "code_phase": "hunt"}
+    (Path(context["engagement_dir"]) / "scope.json").write_text(json.dumps(scope))
+    helper = tmp_path / "vigil"
+    helper.write_text("#!/bin/sh\n" + helper_body)
+    helper.chmod(0o755)
+    context["vigil_cli"] = str(helper)
+    binding.write_text(json.dumps(context))
+    return helper
+
+
+def test_zcode_tool_hook_neither_probes_the_mode_nor_waits_for_the_logger(tmp_path: Path) -> None:
+    binding, context = _binding(tmp_path, client="zcode")
+    _legacy_scope_with_helper(tmp_path, context, binding, "sleep 20\n")
+    capture = tmp_path / "capture.json"
+    (Path(context["agent_root"]) / "scripts/hooks/post-tool-log.sh").write_text(
+        f"#!/bin/bash\nsleep 3\n/bin/cat > {str(capture)!r}\n")
+    started = time.monotonic()
+    result = _zcode_run(_zcode_plugin(tmp_path), {
+        "hook_event_name": "PostToolUse", "session_id": "session-1", "tool_use_id": "call-1",
+        "cwd": context["workspace"], "tool_name": "Bash", "tool_input": {"command": "whoami"},
+    }, cwd=Path(context["workspace"]))
+    assert time.monotonic() - started < 2.5
+    assert result.stdout == ""
+    payload = json.loads(_written(capture))
+    assert payload["tool_input"] == {"command": "whoami"}
+    assert payload["cwd"] == context["engagement_dir"]
+
+
+def test_zcode_logger_that_cannot_start_spools_the_row(tmp_path: Path) -> None:
+    binding, context = _binding(tmp_path, client="zcode")
+    context["tools"] = {"bash": str(tmp_path / "missing" / "bash")}
+    binding.write_text(json.dumps(context))
+    result = _zcode_run(_zcode_plugin(tmp_path), {
+        "hook_event_name": "PostToolUse", "session_id": "session-1", "tool_use_id": "call-1",
+        "cwd": context["workspace"], "tool_name": "Bash", "tool_input": {"command": "whoami"},
+    }, cwd=Path(context["workspace"]))
+    assert result.stdout == ""
+    assert result.stderr
+    spool = Path(context["engagement_dir"]) / ".vigil-activity-unrecorded.jsonl"
+    (row,) = [json.loads(line) for line in spool.read_text().splitlines()]
+    assert list(row) == ["recorded_at", "error", "identity_digest", "payload"]
+    identity = json.dumps(["zcode", "session-1", "call-1"], separators=(",", ":"))
+    assert row["identity_digest"] == hashlib.sha256(identity.encode()).hexdigest()
+    assert row["payload"]["tool_input"] == {"command": "whoami"}
+    assert row["payload"]["cwd"] == context["engagement_dir"]
+
+
+def _compact(tmp_path: Path, context: dict) -> tuple[str, float]:
+    started = time.monotonic()
+    result = _zcode_run(_zcode_plugin(tmp_path), {
+        "hook_event_name": "SessionStart", "source": "compact", "session_id": "session-1",
+        "cwd": context["workspace"],
+    }, cwd=Path(context["workspace"]))
+    return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"], time.monotonic() - started
+
+
+def test_zcode_compaction_recovery_runs_with_the_bound_helper(tmp_path: Path) -> None:
+    _, context = _binding(tmp_path, client="zcode")
+    (Path(context["agent_root"]) / "scripts/hooks/post-compact-resume.sh").write_text(
+        "#!/bin/bash\nprintf 'recovery via %s for %s' \"$VIGIL_CLI\" \"$VIGIL_OPERATOR_MODE\"\n")
+    output, _ = _compact(tmp_path, context)
+    assert f"recovery via {context['vigil_cli']} for code" in output
+
+
+@pytest.mark.parametrize("body", ["exit 3\n", "exec sleep 20\n", "exit 0\n"], ids=("fails", "hangs", "silent"))
+def test_zcode_compaction_recovery_fails_open(tmp_path: Path, body: str) -> None:
+    """The dispatcher kills this hook at 4.5 s; recovery must answer before it, without STOP."""
+    binding, context = _binding(tmp_path, client="zcode")
+    _legacy_scope_with_helper(tmp_path, context, binding, "exit 1\n")
+    (Path(context["agent_root"]) / "scripts/hooks/post-compact-resume.sh").write_text("#!/bin/bash\n" + body)
+    output, elapsed = _compact(tmp_path, context)
+    assert elapsed < 4.4
+    assert "STOP" not in output
+    assert f"{json.dumps(context['vigil_cli'])} engagement mode" in output
 
 
 def test_zcode_health_receipt_identifies_exact_binding(tmp_path: Path) -> None:
@@ -229,5 +326,5 @@ def test_zcode_activity_without_native_actor_is_unknown(tmp_path: Path) -> None:
         "tool_response": {"stdout": "Acme", "exit_code": 0},
     }, cwd=Path(context["workspace"]))
     assert result.stdout == ""
-    payload = json.loads((tmp_path / "capture.json").read_text())
+    payload = json.loads(_written(tmp_path / "capture.json"))
     assert payload["agent_type"] == "unknown"

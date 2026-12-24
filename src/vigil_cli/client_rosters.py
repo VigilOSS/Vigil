@@ -248,9 +248,13 @@ def _render_codex_compact_prompt(
             "include_engagement_additions": False,
         }
     )
+    # The prompt is stored in engagement config and serves every later session, so
+    # it names `vigil` rather than whatever helper the installing process carries.
+    environment = {key: value for key, value in os.environ.items() if key != "VIGIL_CLI"}
     rendered = subprocess.run(
         ["bash", str(compact_hook)],
         cwd=engagement_dir,
+        env=environment,
         input=payload,
         text=True,
         capture_output=True,
@@ -270,7 +274,7 @@ def refresh_codex_compact_prompt(
     *,
     rendered_agent_root: Path | None = None,
 ) -> None:
-    """Refresh only the mode-aware prompt, preserving engagement-local config."""
+    """Refresh only the stable compaction prompt, preserving engagement-local config."""
     config_path = codex_dir / "config.toml"
     unsafe_destination = unsafe_symlink_destination(
         codex_dir.parent, (".codex/config.toml",)
@@ -534,13 +538,6 @@ def ensure_claude_settings(
     source_commands = _hook_commands(settings.get("hooks", {}))
     settings["autoMemoryEnabled"] = False
     hooks = settings.get("hooks", {})
-    post_hooks = hooks.get("PostToolUse")
-    if isinstance(post_hooks, list):
-        hooks["PostToolUse"] = [
-            item
-            for item in post_hooks
-            if not (isinstance(item, dict) and item.get("matcher") == "Agent")
-        ]
     for phase_hooks in hooks.values():
         if not isinstance(phase_hooks, list):
             continue
@@ -578,6 +575,20 @@ def ensure_claude_settings(
             entries = existing_hooks.setdefault(phase, [])
             if not isinstance(entries, list):
                 raise ValueError(f"Claude {phase} hooks must contain a list: {settings_dest}")
+            # A generated command takes the canonical entry's other fields too (for
+            # example `async`), so a release that changes how a hook runs reaches it.
+            canonical_fields = {
+                (canonical_entry.get("matcher"), script): {
+                    key: value for key, value in canonical_command.items() if key != "command"
+                }
+                for canonical_entry in canonical_entries
+                if isinstance(canonical_entry, dict)
+                for canonical_command in canonical_entry.get("hooks", [])
+                if isinstance(canonical_command, dict)
+                and (script := _generated_hook_script(
+                    canonical_command.get("command"), _CLAUDE_HOOK_SCRIPTS, source_commands,
+                )) is not None
+            }
             for entry in entries:
                 if not isinstance(entry, dict):
                     continue
@@ -589,6 +600,7 @@ def ensure_claude_settings(
                     )
                     if recognized_script is not None:
                         command["command"] = shlex.join(["bash", str((rendered_agent_root or agent_root) / "scripts/hooks" / recognized_script)])
+                        command.update(canonical_fields.get((entry.get("matcher"), recognized_script), {}))
             for canonical_entry in canonical_entries:
                 if not isinstance(canonical_entry, dict):
                     continue
@@ -668,10 +680,9 @@ def ensure_goose_recipes_link(agent_root: Path, goose_dir: Path) -> None:
 def _goose_hook_command(agent_root: Path, target: Path) -> str:
     """The shell command a Goose hook runs: reshape the payload, then the target script.
 
-    Goose's PreToolUse/PostToolUse payload uses the bare shell tool name ``shell`` (goose
-    v1.38.0; ``developer__shell`` in older/doc-form builds) with the command at
-    ``tool_input.command``; the shared hook scripts
-    key on the Claude ``tool_name == "Bash"`` contract.
+    Goose's PostToolUse payload uses bare tool names (``shell``, ``write``, ``edit``,
+    ``delegate``; ``developer__shell`` in older/doc-form builds); the shared hook scripts
+    key on the Claude contract (``Bash``, ``Write``, ``Edit``, ``Agent``, ``mcp__*``).
     ``goose-hook-adapter.sh`` reshapes Goose's payload to that contract and pipes it to
     ``<target>``, propagating the exit code.
     """
@@ -699,13 +710,13 @@ def ensure_goose_standard_hooks(
     command_hooks_src = command_agent_root / "scripts" / "hooks"
     if not (hooks_src / "goose-hook-adapter.sh").is_file():
         return
-    # Goose v1.38.0's tool names are BARE — `shell`, `write`, `edit`, `tree`, `read_image`
-    # — NOT `developer__*` (its docs are wrong; verified by a live run). The earlier
-    # `developer__.*` matcher matched NOTHING, so post-tool-log.sh never ran on Goose.
-    # Goose matches by regex-SEARCH, so listing the bare names also catches the doc-form
-    # `developer__shell`/`developer__write` of older builds. The file tools are in the
-    # matcher so post-tool-log records file writes, not only shell commands.
-    matcher = "shell|write|edit|tree|read_image|text_editor"
+    # Goose v1.38.0's builtin tool names are BARE (`shell`, `write`, `edit`, `delegate`),
+    # not `developer__*` (verified by a live run). Goose matches by regex SEARCH, so the
+    # bare names also catch the doc-form `developer__shell` of older builds, and `__`
+    # catches extension (MCP) tools, named `<extension>__<tool>`. goose-hook-adapter.sh
+    # maps these onto the logged-tool set every client shares (Bash, Agent, Write, Edit,
+    # MCP) and drops read-only tools.
+    matcher = "shell|write|edit|text_editor|delegate|__"
     config = {
         "hooks": {
             "PostToolUse": [

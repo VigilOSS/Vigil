@@ -12,9 +12,12 @@
 # context. Codex accepts an absolute token threshold, not a percentage.
 model_auto_compact_token_limit = 510000
 
-# `ensure_codex_config` replaces this sentinel with the mode-aware output of the
-# canonical pre-compact.sh contract for each engagement. Keep one source of
-# compaction truth rather than maintaining a second Codex-only prompt here.
+# `ensure_codex_config` replaces this sentinel with the canonical pre-compact.sh
+# contract rendered for each engagement. Engagement config outlives any one
+# session, so that rendering names no mode: it says the mode was selected at
+# launch, and the SessionStart(compact) hook below supplies the verified mode and
+# its hydration. Keep one source of compaction truth rather than maintaining a
+# second Codex-only prompt here.
 compact_prompt = "__VIGIL_RENDER_COMPACT_PROMPT__"
 
 # Keep the engagement record in Vigil's backend ledger, not in a second
@@ -49,8 +52,10 @@ matcher = "^compact$"
 type = "command"
 command = "bash -c 'if [ -n \"${VIGIL_AGENT_ROOT:-}\" ]; then exec bash \"$VIGIL_AGENT_ROOT/scripts/hooks/post-compact-resume.sh\"; fi; if [ -f scripts/hooks/post-compact-resume.sh ]; then exec bash scripts/hooks/post-compact-resume.sh; fi; if [ -f agent/scripts/hooks/post-compact-resume.sh ]; then exec bash agent/scripts/hooks/post-compact-resume.sh; fi'"
 timeout = 30
+# post-compact-resume.sh keeps its output within this limit itself: it cuts the
+# inlined COMPACT.md to fit and says how much it showed and where the rest is.
 additionalContextLimit = 5000
-statusMessage = "Rehydrating Vigil operator state"
+statusMessage = "Verifying Vigil mode and injecting recovery context"
 
 # Session-end activity receipt. No matcher: SessionEnd has no tool to match on.
 # Codex fires this on client-driven session termination (`clear`, `logout`, normal
@@ -59,7 +64,8 @@ statusMessage = "Rehydrating Vigil operator state"
 #
 # Codex's PreCompact stdout is ignored, so compaction steering comes from the
 # rendered `compact_prompt` above. SessionStart(compact) supplies the other half:
-# automatic authoritative-state hydration before the immediate continuation.
+# the verified session mode, its canonical prompt and the recovery goal, before
+# the immediate continuation. The model performs the backend hydration itself.
 #
 # The 3s timeout below is not a preference. Codex 0.154.0 hard-caps SessionEnd at
 # 3s and warns "clamping SessionEnd hook timeout to 3s" on every launch for any

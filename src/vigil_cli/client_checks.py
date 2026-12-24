@@ -360,6 +360,50 @@ def _observed_context_checks(client: str, engagement: Path, mode: str | None,
     return checks, observed
 
 
+ACTIVITY_SPOOL = ".vigil-activity-unrecorded.jsonl"
+
+
+def _spooled_rows(path: Path) -> int:
+    """Count one spool's rows without following a link or reading a row's content into a report."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise ValueError("not a regular file")
+        return sum(chunk.count(b"\n") for chunk in iter(lambda: handle.read(1 << 20), b""))
+
+
+def _activity_spool_check(engagement: Path) -> Check:
+    """Activity rows a hook could not confirm recorded, kept for replay.
+
+    The hooks append them to the engagement's spool; earlier releases of the OpenCode
+    adapter kept them in its client workspace, so those are counted too. Rows are
+    target-derived text: the check reports counts and paths only (ADR 0018).
+    """
+    candidates = [engagement / ACTIVITY_SPOOL]
+    contexts = engagement / "client-context"
+    if contexts.is_dir() and not contexts.is_symlink():
+        for context in sorted(contexts.iterdir())[:MAX_CONTEXTS]:
+            if re.fullmatch(r"[0-9a-f]{24}", context.name) and context.is_dir() and not context.is_symlink():
+                candidates.extend(sorted(path / ACTIVITY_SPOOL for path in context.iterdir()
+                                         if path.is_dir() and not path.is_symlink()))
+    findings = []
+    for path in candidates:
+        if not path.is_symlink() and not path.exists():
+            continue
+        try:
+            rows = _spooled_rows(path)
+        except (OSError, ValueError) as exc:
+            findings.append(f"{path} was not read ({exc.strerror if isinstance(exc, OSError) else exc}); "
+                            "inspect it before replaying")
+            continue
+        if rows:
+            findings.append(f"{rows} activity row(s) not confirmed recorded in {path}; "
+                            f"replay: vigil assess log --replay {path}")
+    if not findings:
+        return Check("activity-spool", "OK", "No unconfirmed activity rows are kept for replay.")
+    return Check("activity-spool", "WARN", " ".join(f"{finding}." for finding in findings))
+
+
 def _version_check(name: str, version: str, minimum: tuple[int, int, int], major: int) -> Check:
     match = re.fullmatch(r"\s*(\d+)\.(\d+)\.(\d+)\s*", version)
     if not match:
@@ -423,6 +467,7 @@ def collect_client_checks(client: str, *, engagement: Path | None = None,
         Check("backend-hydration", "UNVERIFIED", "No backend was contacted; hook injection alone does not prove hydration."),
     ])
     if engagement is not None:
+        checks.append(_activity_spool_check(engagement))
         try:
             context_checks, observations = _observed_context_checks(client, engagement, mode, install_root, context_file)
         except (OSError, ValueError, TypeError, KeyError, UnicodeError) as exc:

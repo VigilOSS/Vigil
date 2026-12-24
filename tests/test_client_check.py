@@ -353,3 +353,46 @@ def test_plugin_release_must_match_even_with_consistent_file_digests(observed_co
     manifest.write_text(json.dumps(inventory))
     checks = client_checks.collect_client_checks("zcode", engagement=engagement, mode="code", install_root=root)
     assert next(check for check in checks if check.name == "client-context").status == "FAIL"
+
+
+def _spool_rows(path: Path, count: int) -> None:
+    path.write_text("".join(json.dumps({
+        "recorded_at": "2026-12-01T10:00:00Z", "error": "vigil log exited 1", "identity_digest": "d" * 64,
+        "payload": {"tool_name": "Bash", "tool_input": {"command": f"curl https://acme.example/TARGET-TEXT-{index}"}},
+    }) + "\n" for index in range(count)))
+
+
+def test_unrecorded_activity_is_counted_with_its_replay_command(observed_context):
+    root, engagement, workspace, _, _ = observed_context
+    _spool_rows(engagement / ".vigil-activity-unrecorded.jsonl", 3)
+    _spool_rows(workspace / ".vigil-activity-unrecorded.jsonl", 2)
+
+    checks = client_checks.collect_client_checks("zcode", engagement=engagement, mode="code", install_root=root)
+
+    (spool,) = [check for check in checks if check.name == "activity-spool"]
+    assert spool.status == "WARN"
+    for path, rows in ((engagement / ".vigil-activity-unrecorded.jsonl", 3),
+                       (workspace / ".vigil-activity-unrecorded.jsonl", 2)):
+        assert f"{rows} activity row(s)" in spool.detail
+        assert f"vigil assess log --replay {path}" in spool.detail
+    # Spooled payloads are target-derived text: the check reports counts and paths only.
+    assert "TARGET-TEXT" not in spool.detail
+
+
+def test_no_unrecorded_activity_is_reported_as_such(observed_context):
+    root, engagement, _, _, _ = observed_context
+    checks = client_checks.collect_client_checks("zcode", engagement=engagement, mode="code", install_root=root)
+    (spool,) = [check for check in checks if check.name == "activity-spool"]
+    assert spool.status == "OK"
+
+
+def test_a_symlinked_activity_spool_is_named_and_not_read(observed_context, tmp_path):
+    root, engagement, _, _, _ = observed_context
+    outside = tmp_path / "outside.jsonl"
+    _spool_rows(outside, 4)
+    (engagement / ".vigil-activity-unrecorded.jsonl").symlink_to(outside)
+    checks = client_checks.collect_client_checks("zcode", engagement=engagement, mode="code", install_root=root)
+    (spool,) = [check for check in checks if check.name == "activity-spool"]
+    assert spool.status == "WARN"
+    assert str(engagement / ".vigil-activity-unrecorded.jsonl") in spool.detail
+    assert "4 activity row(s)" not in spool.detail

@@ -39,7 +39,14 @@
 # Codex cannot consume this stdout from PreCompact. Its engagement installer
 # renders the standing output into Codex's stable `compact_prompt`, excluding
 # mutable COMPACT.md content; the post-compaction hook injects the current local
-# additions instead. This script remains the source for both clients' contract.
+# additions instead. That rendering (`include_engagement_additions: false`) is
+# stored in engagement config and serves every later session, so it cannot name
+# a mode: it says the mode was selected at launch and leaves the mode-specific
+# hydration to the post-compaction hook. This script remains the source for both
+# clients' contract.
+#
+# Commands are printed with ${VIGIL_CLI:-vigil}: native adapters export the
+# absolute bound helper there because their sessions do not inherit a PATH.
 #
 # Fail-safe: this script never blocks a compaction. Every failure path exits 0
 # with (at worst) a note on stderr. Compaction proceeding unsteered is bad;
@@ -80,24 +87,33 @@ fi
 # client session.  `vigil engagement start --mode` selects the seat and exports
 # this value; a compacted session must preserve that seat verbatim.
 OPERATOR_MODE="${VIGIL_OPERATOR_MODE:-}"
-if [ "$INCLUDE_ENGAGEMENT_ADDITIONS" = "false" ]; then
-  # Codex stores this text in engagement config, which survives across sessions.
-  # A later session can select a different mode without regenerating config.
-  OPERATOR_MODE=""
-fi
 case "$OPERATOR_MODE" in
   web|code|blue|remediation|android) ;;
   "")
-    if [ "$INCLUDE_ENGAGEMENT_ADDITIONS" != "false" ]; then
-      case "$ENGAGEMENT_TYPE" in
-        web|code|blue|remediation|android) OPERATOR_MODE="$ENGAGEMENT_TYPE" ;;
-      esac
-    fi
+    case "$ENGAGEMENT_TYPE" in
+      web|code|blue|remediation|android) OPERATOR_MODE="$ENGAGEMENT_TYPE" ;;
+    esac
     ;;
   *)
     OPERATOR_MODE=""
     ;;
 esac
+if [ "$INCLUDE_ENGAGEMENT_ADDITIONS" = "false" ]; then
+  # Codex stores this text in engagement config, which survives across sessions.
+  # A later session can select a different mode without regenerating config.
+  OPERATOR_MODE="launch"
+fi
+
+# A word as the model should type it: bare when it is shell-safe, single-quoted otherwise.
+shell_word() {
+  if [[ "$1" =~ ^[A-Za-z0-9_./:=@%+,-]+$ ]]; then
+    printf '%s' "$1"
+  else
+    local quote="'\\''"
+    printf "'%s'" "${1//\'/$quote}"
+  fi
+}
+CLI_WORD=$(shell_word "${VIGIL_CLI:-vigil}")
 
 emit_mode_intro() {
   case "$OPERATOR_MODE" in
@@ -126,11 +142,18 @@ emit_mode_intro() {
         'This summary replaces the working context of the session-selected `remediation` operator mode.' \
         'Preserve the selected case, worktree revision, approval state, and red/green evidence.'
       ;;
+    launch)
+      printf '%s\n' \
+        "This summary replaces the working context of a live Vigil operator session. Its operator mode" \
+        "was selected at launch (\`VIGIL_OPERATOR_MODE\`) and is confirmed by \`$CLI_WORD engagement mode\`;" \
+        'record that mode verbatim under Scope and ROE, with the state that mode tracks. Do not infer or' \
+        'combine a workflow from engagement capabilities.'
+      ;;
     *)
       printf '%s\n' \
         'This summary replaces the working context of a live Vigil engagement, but no operator mode is selected.' \
-        'Do not infer or combine a workflow from engagement capabilities. After compaction, run' \
-        '`vigil engagement mode` and start or resume a client with its selected mode.'
+        "Do not infer or combine a workflow from engagement capabilities. After compaction, run" \
+        "\`$CLI_WORD engagement mode\` and start or resume a client with its selected mode."
       ;;
   esac
 }
@@ -138,10 +161,10 @@ emit_mode_intro() {
 emit_mode_hydration() {
   case "$OPERATOR_MODE" in
     web)
-      printf '    vigil assess check-phase-readiness --phase report # web report readiness\n'
+      printf '    %s assess check-phase-readiness --phase report # web report readiness\n' "$CLI_WORD"
       ;;
     code)
-      printf '    vigil assess code-coverage                       # code-track coverage/readiness\n'
+      printf '    %s assess code-coverage                       # code-track coverage/readiness\n' "$CLI_WORD"
       ;;
   esac
 }
@@ -163,8 +186,11 @@ emit_mode_prompt_route() {
     remediation)
       printf '%s\n' 'For this session-selected `remediation` mode, read the engagement router and only `agent/operator-core-remediation.md`.'
       ;;
+    launch)
+      printf '%s\n' "Read only the canonical prompt \`$CLI_WORD engagement mode\` names for this session's mode."
+      ;;
     *)
-      printf '%s\n' "Use \`vigil engagement mode\` and the engagement's \`AGENTS.md\` router to select one operator contract; do not guess the mode."
+      printf '%s\n' "Use \`$CLI_WORD engagement mode\` and the engagement's \`AGENTS.md\` router to select one operator contract; do not guess the mode."
       ;;
   esac
 }
@@ -230,27 +256,35 @@ Re-hydrate from the BACKEND, not from this summary. Lead with the bounded
 hydration for the session mode, then drill down only where you need to:
 CONTRACT
 if [ "$OPERATOR_MODE" = "remediation" ]; then
-  cat <<'CONTRACT'
+  cat <<CONTRACT
 
     Read PROJECT.md.
-    vigil remediation -k <key> list
-    vigil remediation -k <key> show <case-id>          # selected case, evidence, approvals
+    $CLI_WORD remediation -k <key> list
+    $CLI_WORD remediation -k <key> show <case-id>          # selected case, evidence, approvals
+CONTRACT
+elif [ "$OPERATOR_MODE" = "launch" ]; then
+  cat <<CONTRACT
+
+The post-compaction hook injects the verified mode, its canonical prompt and that
+mode's hydration. End the summary with this line, verbatim, so the next turn sees it:
+
+    After compaction: follow the Vigil recovery block injected after this summary; if none arrived, run \`$CLI_WORD engagement mode\` and that mode's hydration (agent/rules/resume.md, or the remediation case commands) before any other action.
 CONTRACT
 else
-  cat <<'CONTRACT'
+  cat <<CONTRACT
 
-Read `agent/rules/resume.md` first: it owns the hydration below, and compaction
+Read \`agent/rules/resume.md\` first: it owns the hydration below, and compaction
 drops any copy loaded earlier in the session. End the summary with this line,
 verbatim, so the next turn sees it:
 
-    After compaction: read agent/rules/resume.md and run its hydration before any other action.
+    After compaction: follow the Vigil recovery block injected after this summary; if none arrived, read agent/rules/resume.md and run its hydration before any other action.
 
 Then run:
 
-    vigil assess resume-brief                         # core hydration; run this first
-    vigil assess operator-checkpoint show             # your own last recorded intent
-    vigil assess agent list --status in-progress      # who is running, and what they own
-    vigil assess finding list                         # the real finding set
+    $CLI_WORD assess resume-brief                         # core hydration; run this first
+    $CLI_WORD assess operator-checkpoint show             # your own last recorded intent
+    $CLI_WORD assess agent list --status in-progress      # who is running, and what they own
+    $CLI_WORD assess finding list                         # the real finding set
 CONTRACT
 fi
 emit_mode_hydration

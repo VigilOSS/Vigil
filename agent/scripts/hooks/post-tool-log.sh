@@ -224,30 +224,42 @@ ENG_DIR=$(resolve_engagement_dir "$HOOK_CWD" || true)
 STATUS=$(jq -r '.status // "unknown"' "$ENG_DIR/scope.json" 2>/dev/null || echo "unknown")
 [ "$STATUS" != "in_progress" ] && exit 0
 
+# --- Identity ---
+# IDENTITY_DIGEST names this logged event. A native call is named by the compact
+# JSON of [client, session, call id]; a payload without a call id by its own bytes.
+# The digest names the call's claim marker below, travels in the row's metadata,
+# and keys its unrecorded-activity spool row, so replaying a spooled row whose
+# first write did land is recognisable as the same event.
+sha256_hex() {
+  local digest=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    digest=$(sha256sum 2>/dev/null)
+  elif command -v shasum >/dev/null 2>&1; then
+    digest=$(shasum -a 256 2>/dev/null)
+  fi
+  digest=${digest%% *}
+  [[ "$digest" =~ ^[a-f0-9]{64}$ ]] && printf '%s' "$digest"
+}
+
 # --- Deduplication ---
 # Native calls are claimed atomically by client/session/call identity. Bash
 # noclobber uses exclusive creation without depending on mkdir utility behavior.
 # Flat hashed names keep raw IDs (including slashes/newlines) out of paths.
 # Successful claims persist; definite write failures release this process's
-# marker for later retry.
+# marker, so a replay of the spooled row can claim the call again.
 # Calls without native identity retain the short command/time fallback.
 DEDUP_FILE="$ENG_DIR/.last_hook_log"
 hook_value TOOL_USE_ID tool_use_id
 NATIVE_CLAIM=""
+IDENTITY_DIGEST=""
 
 if [ -n "$TOOL_USE_ID" ]; then
   hook_value IDENTITY identity
-  DIGEST=""
-  if command -v sha256sum >/dev/null 2>&1; then
-    DIGEST=$(printf '%s' "$IDENTITY" | sha256sum 2>/dev/null)
-  elif command -v shasum >/dev/null 2>&1; then
-    DIGEST=$(printf '%s' "$IDENTITY" | shasum -a 256 2>/dev/null)
-  fi
-  DIGEST=${DIGEST%% *}
+  IDENTITY_DIGEST=$(printf '%s' "$IDENTITY" | sha256_hex)
   # Without a valid digest, do not pretend duplicate suppression succeeded.
   # Logging remains best-effort and does not fall back to command-text identity.
-  if [[ "$DIGEST" =~ ^[a-f0-9]{64}$ ]]; then
-    NATIVE_CLAIM="$ENG_DIR/.hook_tool_use_$DIGEST"
+  if [ -n "$IDENTITY_DIGEST" ]; then
+    NATIVE_CLAIM="$ENG_DIR/.hook_tool_use_$IDENTITY_DIGEST"
     # Existing directories, symlinks and nonregular objects are already claimed;
     # do not open a FIFO/device. Concurrent hooks create only regular markers.
     # Operator filesystem replacements are outside this protocol (ADR 0019).
@@ -256,6 +268,8 @@ if [ -n "$TOOL_USE_ID" ]; then
     fi
     (umask 077; set -o noclobber; : > "$NATIVE_CLAIM") 2>/dev/null || exit 0
   fi
+else
+  IDENTITY_DIGEST=$(printf '%s' "$INPUT" | sha256_hex)
 fi
 
 # A finish time is forwarded as one `--occurred-at=` word, so a value shaped like
@@ -276,9 +290,16 @@ else
   NATIVE_AGENT_METADATA=$(printf '%s' "$INPUT" | jq -cs --arg client "${VIGIL_CLIENT_NAME:-legacy}" \
     "if length == 1 then .[0] | ($HOOK_FILTER) else empty end" 2>/dev/null) || NATIVE_AGENT_METADATA=""
 fi
-NATIVE_AGENT_METADATA_ARGS=()
-if [ -n "$NATIVE_AGENT_METADATA" ]; then
-  NATIVE_AGENT_METADATA_ARGS=("--metadata-inline=$NATIVE_AGENT_METADATA")
+# The row's metadata: the identity digest (64 hex digits, so it needs no
+# escaping) and, from a complete payload, the namespaced native agent.
+METADATA="$NATIVE_AGENT_METADATA"
+if [ -n "$IDENTITY_DIGEST" ]; then
+  METADATA="{\"identity_digest\":\"$IDENTITY_DIGEST\"}"
+  [ -n "$NATIVE_AGENT_METADATA" ] && METADATA="{\"identity_digest\":\"$IDENTITY_DIGEST\",${NATIVE_AGENT_METADATA#\{}"
+fi
+METADATA_ARGS=()
+if [ -n "$METADATA" ]; then
+  METADATA_ARGS=("--metadata-inline=$METADATA")
 fi
 
 # post_activity_entry <actor_kind> <title> <action> <result>
@@ -295,50 +316,66 @@ fi
 # `--` ends the options: every field is payload-derived text, and one shaped like
 # an option (`-n`, `--help`, `--engagement-dir`) is still that field's value.
 #
-# Best-effort and SILENT on every path. This fires after each tool call, so a
-# diagnostic on failure would be noise on a per-command cadence, and a non-zero
-# exit must never turn a successful tool call into a failed one.
+# SILENT on every path. This fires after each tool call, so a diagnostic would be
+# noise on a per-command cadence, and a non-zero exit must never turn a successful
+# tool call into a failed one. A row the logger did not confirm is kept instead:
+# see spool_unrecorded_row. POST_ERROR says why the last write failed.
+POST_ERROR=""
 post_activity_entry() {
   local actor_kind="$1"
   local title="$2"
   local action="$3"
   local result="$4"
+  local runner stderr status
 
   if command -v vigil >/dev/null 2>&1; then
-    if ENGAGEMENT_DIR="$ENG_DIR" \
-      vigil assess --engagement-dir "$ENG_DIR" log \
-        --actor-kind "$actor_kind" \
-        "${OCCURRED_AT_ARGS[@]}" \
-        "${NATIVE_AGENT_METADATA_ARGS[@]}" \
-        -- \
-        "$AGENT_TYPE" \
-        "$title" \
-        "$action" \
-        "$result" \
-        >/dev/null 2>&1
-    then
-      return 0
-    fi
+    runner=(vigil)
+  elif [ -x "$ASSESS_PY" ]; then
+    runner=("$ASSESS_PY")
+  else
+    POST_ERROR="no Vigil runner: neither vigil on PATH nor an executable $ASSESS_PY"
     return 1
   fi
-
-  if [ -x "$ASSESS_PY" ]; then
-    if ENGAGEMENT_DIR="$ENG_DIR" \
-      "$ASSESS_PY" --engagement-dir "$ENG_DIR" log \
+  stderr=$(
+    ENGAGEMENT_DIR="$ENG_DIR" \
+      "${runner[@]}" assess --engagement-dir "$ENG_DIR" log \
         --actor-kind "$actor_kind" \
         "${OCCURRED_AT_ARGS[@]}" \
-        "${NATIVE_AGENT_METADATA_ARGS[@]}" \
+        "${METADATA_ARGS[@]}" \
         -- \
         "$AGENT_TYPE" \
         "$title" \
         "$action" \
         "$result" \
-        >/dev/null 2>&1
-    then
-      return 0
-    fi
-  fi
+        2>&1 >/dev/null | LC_ALL=C tr -d '\000'
+    exit "${PIPESTATUS[0]}"
+  )
+  status=$?
+  [ "$status" -eq 0 ] && return 0
+  stderr=$(printf '%s\n' "$stderr" | sed '/^[[:space:]]*$/d' | tail -n 1)
+  POST_ERROR="${runner[0]##*/} log exited $status${stderr:+: $stderr}"
   return 1
+}
+
+# spool_unrecorded_row appends one {recorded_at, error, identity_digest, payload}
+# line to $ENG_DIR/.vigil-activity-unrecorded.jsonl: the hook payload exactly as
+# this hook read it, so `vigil assess log --replay` can write it later. A
+# symlinked or non-regular spool path is left alone. Readers report counts and
+# paths only: the payload is target-derived text.
+spool_unrecorded_row() {
+  local spool="$ENG_DIR/.vigil-activity-unrecorded.jsonl" row
+  if [ -L "$spool" ] || { [ -e "$spool" ] && [ ! -f "$spool" ]; }; then
+    return 0
+  fi
+  row=$(printf '%s' "$INPUT" | jq -cs \
+    --arg recorded_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --arg error "${POST_ERROR:-the activity row was not confirmed recorded}" \
+    --arg identity_digest "$IDENTITY_DIGEST" \
+    'if length == 1 then {recorded_at: $recorded_at, error: $error,
+       identity_digest: (if $identity_digest == "" then null else $identity_digest end),
+       payload: .[0]} else empty end' 2>/dev/null) || return 0
+  [ -n "$row" ] || return 0
+  (umask 077; printf '%s\n' "$row" >> "$spool") 2>/dev/null || true
 }
 
 release_dedup_claim() {
@@ -355,8 +392,20 @@ release_dedup_claim() {
 }
 
 post_activity_entry_or_release() {
-  post_activity_entry "$@" || release_dedup_claim
+  if ! post_activity_entry "$@"; then
+    release_dedup_claim
+    spool_unrecorded_row
+  fi
   return 0
+}
+
+# A line with more than one command: a separator, a pipe, a background or
+# conditional operator, a command or process substitution, or a newline.
+command_is_compound() {
+  case "$1" in
+    *';'* | *'&'* | *'|'* | *'$('* | *'`'* | *'<('* | *'>('* | *$'\n'*) return 0 ;;
+  esac
+  return 1
 }
 
 case "$TOOL_NAME" in
@@ -364,14 +413,19 @@ case "$TOOL_NAME" in
     hook_value COMMAND command
     [ -z "$COMMAND" ] && exit 0
 
-    # Skip routine local-only noise; target-facing commands remain auditable.
-    case "$COMMAND" in
-      cat\ *|ls\ *|git\ *|echo\ *|test\ *|"["*|pwd*)
-        exit 0
-        ;;
-    esac
+    # Skip routine local-only noise. Only a single simple command is noise: a
+    # compound line such as `echo start; curl https://target` can carry target
+    # traffic, so it is logged and checked for raw curl below.
+    if ! command_is_compound "$COMMAND"; then
+      case "$COMMAND" in
+        cat\ *|ls\ *|git\ *|echo\ *|test\ *|"["*|pwd*)
+          exit 0
+          ;;
+      esac
+    fi
 
-    SHORT_CMD=$(echo "$COMMAND" | head -c 200)
+    # The duplicate-window key for calls without native identity.
+    SHORT_CMD=$(printf '%s' "$COMMAND" | head -c 200)
 
     # A different native ID is a different call, even with identical command
     # text. Only callers without identity use the historical short window.
@@ -392,7 +446,11 @@ case "$TOOL_NAME" in
     OUTPUT_SUMMARY=$(hook_field_prefix response_text 300 || true)
     hook_value EXIT_CODE exit_code
 
-    ACTION="bash: $SHORT_CMD"
+    # The whole command: the activity row is the only record of a host command.
+    # `vigil assess log` bounds the field and marks its own cut; the 64 KiB bound
+    # here only keeps one argv word under the kernel's per-argument limit, and is
+    # far above the logger's field bound, so it never decides what the row shows.
+    ACTION="bash: $(printf '%s' "$COMMAND" | head -c 65536)"
     RESULT=""
     if [ -n "$EXIT_CODE" ] && [ "$EXIT_CODE" != "0" ]; then
       RESULT="exit=${EXIT_CODE}"

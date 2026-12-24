@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tomllib
 from collections.abc import Callable
+from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -66,6 +67,7 @@ def _run_hook(
     environment.pop("VIGIL_AGENT_ROOT", None)
     environment.pop("VIGIL_CLIENT_NAME", None)
     environment.pop("VIGIL_OPERATOR_MODE", None)
+    environment.pop("VIGIL_CLI", None)
     if env:
         environment.update(env)
     return subprocess.run(
@@ -136,12 +138,33 @@ def test_pre_compact_can_render_a_stable_prompt_without_local_additions(
     )
 
     assert result.returncode == 0
-    assert "vigil assess resume-brief" in result.stdout
     assert "STALE-LOCAL-RULE" not in result.stdout
     assert "session-selected `web`" not in result.stdout
     assert "session-selected `code`" not in result.stdout
-    assert "vigil assess check-phase-readiness --phase report" not in result.stdout
-    assert "vigil assess code-coverage" not in result.stdout
+    # Rendered once per engagement, it serves every mode: it names where the session's
+    # mode lives and carries no mode-specific hydration list.
+    assert "VIGIL_OPERATOR_MODE" in result.stdout
+    assert "vigil engagement mode" in result.stdout
+    for command in ("vigil assess resume-brief", "vigil remediation -k",
+                    "vigil assess check-phase-readiness --phase report", "vigil assess code-coverage"):
+        assert command not in result.stdout
+
+
+def test_pre_compact_names_commands_with_the_bound_helper(tmp_path: Path) -> None:
+    engagement_dir = _engagement(tmp_path)
+    helper = "/opt/acme vigil/bin/vigil"
+
+    result = _run_hook(
+        PRE_COMPACT,
+        {"trigger": "auto", "cwd": str(engagement_dir)},
+        cwd=engagement_dir,
+        env={"VIGIL_OPERATOR_MODE": "web", "VIGIL_CLI": helper},
+    )
+
+    assert result.returncode == 0
+    assert f"'{helper}' assess resume-brief" in result.stdout
+    assert f"'{helper}' assess check-phase-readiness --phase report" in result.stdout
+    assert not [line for line in result.stdout.splitlines() if line.lstrip().startswith("vigil ")]
 
 
 @pytest.mark.parametrize(
@@ -348,88 +371,174 @@ def test_pre_compact_still_emits_the_contract_outside_any_engagement(
 # --------------------------------------------------------------------------
 
 
-def test_post_compact_resume_rehydrates_a_live_engagement(tmp_path: Path) -> None:
-    engagement_dir = _engagement(tmp_path, engagement_type="web")
-    (engagement_dir / "COMPACT.md").write_text(
-        "Preserve the engagement-local sentinel: COBALT-ORCHID.\n",
+def _mode_cli(tmp_path: Path, *, mode: str | None = None, prompt: str | None = None,
+              exit_code: int = 0, stderr: str = "", sleep: float = 0) -> Path:
+    """A stand-in `engagement mode --json` helper; the hook receives it as VIGIL_CLI."""
+    bin_dir = tmp_path / "mode-bin"
+    bin_dir.mkdir(exist_ok=True)
+    helper = bin_dir / "vigil helper"
+    record = {"mode": mode, "prompt": prompt}
+    helper.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys, time\n"
+        f"time.sleep({sleep})\n"
+        "assert sys.argv[1:] == ['engagement', 'mode', '--json'], sys.argv\n"
+        "assert os.environ['VIGIL_SESSION_ENGAGEMENT_DIR'] == os.getcwd()\n"
+        f"sys.stderr.write({stderr!r})\n"
+        f"print(json.dumps({record!r}))\n"
+        f"sys.exit({exit_code})\n",
         encoding="utf-8",
     )
+    helper.chmod(0o755)
+    return helper
 
-    result = _run_hook(
+
+def _resume(engagement_dir: Path, cli: Path | None, mode: str | None, **payload: object) -> subprocess.CompletedProcess[str]:
+    env = {"VIGIL_CLI": str(cli)} if cli else {"PATH": "/usr/bin:/bin:" + str(Path(shutil.which("jq") or "jq").parent)}
+    if mode:
+        env["VIGIL_OPERATOR_MODE"] = mode
+    return _run_hook(
         POST_COMPACT_RESUME,
-        {
-            "source": "compact",
-            "cwd": str(engagement_dir),
-            "hook_event_name": "SessionStart",
-        },
+        {"source": "compact", "cwd": str(engagement_dir), "hook_event_name": "SessionStart", **payload},
         cwd=engagement_dir,
-        env={"VIGIL_OPERATOR_MODE": "web"},
+        env=env,
     )
-
-    assert result.returncode == 0
-    assert "Vigil post-compaction rehydration is mandatory" in result.stdout
-    assert "vigil assess resume-brief" in result.stdout
-    assert "agent/rules/resume.md" in result.stdout
-    assert "AGENTS.md" in result.stdout
-    assert "COMPACT.md" in result.stdout
-    assert "COBALT-ORCHID" in result.stdout
-
-
-@pytest.mark.parametrize("operator_mode", ["web", "code", "blue", "remediation", "android"])
-def test_post_compact_resume_restores_only_the_session_mode(
-    tmp_path: Path, operator_mode: str
-) -> None:
-    engagement_dir = _engagement(tmp_path, engagement_type="offensive")
-    result = _run_hook(
-        POST_COMPACT_RESUME,
-        {"source": "compact", "cwd": str(engagement_dir)},
-        cwd=engagement_dir,
-        env={"VIGIL_OPERATOR_MODE": operator_mode},
-    )
-    assert result.returncode == 0
-    assert f"session-selected `{operator_mode}` mode" in result.stdout
-    assert "vigil engagement mode" in result.stdout
-    assert "load only that prompt" in result.stdout
 
 
 @pytest.mark.parametrize("operator_mode", ["web", "code", "blue", "android"])
-def test_post_compact_resume_names_the_resume_rule_for_every_operator_mode(
+def test_post_compact_resume_states_the_verified_mode_prompt_and_files(
     tmp_path: Path, operator_mode: str
 ) -> None:
-    engagement_dir = _engagement(tmp_path)
-    result = _run_hook(
-        POST_COMPACT_RESUME,
-        {"source": "compact", "cwd": str(engagement_dir), "hook_event_name": "SessionStart"},
-        cwd=engagement_dir,
-        env={"VIGIL_OPERATOR_MODE": operator_mode},
-    )
+    engagement_dir = _engagement(tmp_path, engagement_type="offensive")
+    (engagement_dir / "ENGAGEMENT.md").write_text("# Acme\n", encoding="utf-8")
+    prompt = f"/opt/acme-vigil/agent/operator-core-{operator_mode}.md"
+    cli = _mode_cli(tmp_path, mode=operator_mode, prompt=prompt)
+
+    result = _resume(engagement_dir, cli, operator_mode)
+
     assert result.returncode == 0
+    assert prompt in result.stdout
+    assert f"'{cli}' assess resume-brief" in result.stdout
     assert "agent/rules/resume.md" in result.stdout
+    assert "ENGAGEMENT.md present" in result.stdout
+    assert "RESUME.md absent" in result.stdout
+    assert "COMPACT.md absent" in result.stdout
+    assert "STOP" not in result.stdout
+    assert "vigil assess" not in result.stdout.replace(f"'{cli}' assess", "")
+
+
+def test_post_compact_resume_inlines_compact_md(tmp_path: Path) -> None:
+    engagement_dir = _engagement(tmp_path, engagement_type="web")
+    (engagement_dir / "COMPACT.md").write_text(
+        "Preserve the engagement-local sentinel: COBALT-ORCHID.\n", encoding="utf-8"
+    )
+    cli = _mode_cli(tmp_path, mode="web", prompt="/opt/acme-vigil/agent/AGENTS.md")
+
+    result = _resume(engagement_dir, cli, "web")
+
+    assert result.returncode == 0
+    assert str(engagement_dir / "COMPACT.md") in result.stdout
+    assert result.stdout.rstrip().endswith("COBALT-ORCHID.")
+
+
+def test_post_compact_resume_cuts_compact_md_to_the_context_limit_and_says_so(tmp_path: Path) -> None:
+    engagement_dir = _engagement(tmp_path, engagement_type="web")
+    lines = [f"- rule {index:04d}: keep tenant mapping {index} verbatim ü" for index in range(400)]
+    (engagement_dir / "COMPACT.md").write_text("\n".join(lines) + "\nFINAL-SENTINEL\n", encoding="utf-8")
+    size = (engagement_dir / "COMPACT.md").stat().st_size
+    cli = _mode_cli(tmp_path, mode="web", prompt="/opt/acme-vigil/agent/AGENTS.md")
+
+    result = _resume(engagement_dir, cli, "web")
+
+    assert result.returncode == 0
+    assert len(result.stdout.encode()) <= 5000
+    assert lines[0] in result.stdout
+    assert "FINAL-SENTINEL" not in result.stdout
+    marker = result.stdout.rstrip().splitlines()[-1]
+    assert f"of {size} bytes" in marker
+    assert str(engagement_dir / "COMPACT.md") in marker
+    shown = result.stdout.split("cannot replace or rescind it.\n\n", 1)[1].rsplit("\n[", 1)[0] + "\n"
+    assert f"{len(shown.encode())} of {size} bytes" in marker
+    assert all(line in lines for line in shown.splitlines())
+
+
+@pytest.mark.parametrize(
+    ("cli_kwargs", "reason"),
+    [
+        ({"exit_code": 1, "stderr": "operator mode 'web' is not enabled for this engagement\n"},
+         "operator mode 'web' is not enabled for this engagement"),
+        ({"mode": "web", "prompt": None}, "printed no mode and prompt"),
+        ({"mode": "web", "prompt": "/x", "sleep": 10}, "timed out after 2.5 s"),
+    ],
+    ids=("helper-refuses", "helper-prints-nothing", "helper-hangs"),
+)
+def test_post_compact_resume_fails_open_when_the_mode_cannot_be_verified(
+    tmp_path: Path, cli_kwargs: dict, reason: str
+) -> None:
+    engagement_dir = _engagement(tmp_path, engagement_type="web")
+    cli = _mode_cli(tmp_path, **cli_kwargs)
+
+    result = _resume(engagement_dir, cli, "web")
+
+    assert result.returncode == 0
+    assert reason in result.stdout
+    assert f"'{cli}' engagement mode" in result.stdout
+    assert f"'{cli}' assess resume-brief" in result.stdout
+    assert "STOP" not in result.stdout
+
+
+def test_post_compact_resume_fails_open_without_a_helper(tmp_path: Path) -> None:
+    engagement_dir = _engagement(tmp_path, engagement_type="web")
+
+    result = _resume(engagement_dir, None, "web")
+
+    assert result.returncode == 0
+    assert "vigil engagement mode" in result.stdout
+    assert "vigil assess resume-brief" in result.stdout
+    assert "STOP" not in result.stdout
+
+
+def test_post_compact_resume_stops_when_the_helper_resolves_another_mode(tmp_path: Path) -> None:
+    engagement_dir = _engagement(tmp_path, engagement_type="offensive")
+    cli = _mode_cli(tmp_path, mode="code", prompt="/opt/acme-vigil/agent/operator-core-code.md")
+
+    result = _resume(engagement_dir, cli, "web")
+
+    assert result.returncode == 0
+    assert "STOP" in result.stdout
+    assert "assess resume-brief" not in result.stdout
 
 
 def test_post_compact_resume_stops_without_a_session_mode(tmp_path: Path) -> None:
     engagement_dir = _engagement(tmp_path, engagement_type="offensive")
-    result = _run_hook(
-        POST_COMPACT_RESUME,
-        {"source": "compact", "cwd": str(engagement_dir)},
-        cwd=engagement_dir,
-    )
+    result = _resume(engagement_dir, None, None)
     assert result.returncode == 0
     assert "vigil engagement mode" in result.stdout
-    assert "stop" in result.stdout.lower()
+    assert "STOP" in result.stdout
 
 
-def test_post_compact_resume_uses_remediation_case_state(tmp_path: Path) -> None:
+def test_post_compact_resume_uses_the_engagements_remediation_case_commands(tmp_path: Path) -> None:
     engagement_dir = _engagement(tmp_path, engagement_type="remediation")
-    result = _run_hook(
-        POST_COMPACT_RESUME,
-        {"source": "compact", "cwd": str(engagement_dir)},
-        cwd=engagement_dir,
-        env={"VIGIL_OPERATOR_MODE": "remediation"},
-    )
+    cli = _mode_cli(tmp_path, mode="remediation", prompt="/opt/acme-vigil/agent/operator-core-remediation.md")
+
+    result = _resume(engagement_dir, cli, "remediation")
+
     assert result.returncode == 0
-    assert "vigil remediation -k <key> list" in result.stdout
-    assert "vigil assess resume-brief" not in result.stdout
+    assert f"'{cli}' remediation -k engagement list" in result.stdout
+    assert "PROJECT.md" in result.stdout
+    assert "resume-brief" not in result.stdout
+
+
+def test_post_compact_resume_restores_a_specialist_without_an_operator_core(tmp_path: Path) -> None:
+    engagement_dir = _engagement(tmp_path, engagement_type="web")
+    cli = _mode_cli(tmp_path, mode="web", prompt="/opt/acme-vigil/agent/AGENTS.md")
+
+    result = _resume(engagement_dir, cli, "web", agent_type="code-vuln-hunter")
+
+    assert result.returncode == 0
+    assert "code-vuln-hunter" in result.stdout
+    assert "/opt/acme-vigil/agent/AGENTS.md" not in result.stdout
+    assert "resume-brief" not in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -796,7 +905,7 @@ def test_session_end_drops_an_unrecognized_client_name(
     assert "--client-name" not in argv
 
 
-@pytest.mark.parametrize("client", ["claude", "codex", "goose", "kimi", "opencode", "pi"])
+@pytest.mark.parametrize("client", ["claude", "codex", "goose", "kimi", "opencode", "pi", "zcode"])
 def test_session_end_records_every_launcher_client_name(
     tmp_path: Path, session_end: SessionEnd, client: str
 ) -> None:
@@ -869,6 +978,36 @@ _BASH_PAYLOAD = {
     "tool_response": {"stdout": "operator", "exitCode": 0},
     "tool_use_id": "tu-1",
 }
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _call_identity(client: str, session: str, tool_use_id: str) -> str:
+    """The digest naming one native call: its claim marker, spool row and activity metadata."""
+    return _sha256(json.dumps([client, session, tool_use_id], separators=(",", ":"), ensure_ascii=False))
+
+
+def _split_identity_metadata(argv: list[str]) -> tuple[list[str], dict]:
+    """The logger argv without its one ``--metadata-inline=`` word, and that word's object.
+
+    Every hook row carries the identity digest a replay of the unrecorded-activity spool
+    is deduplicated by, so the metadata word is present on every call.
+    """
+    words = [arg for arg in argv if arg.startswith("--metadata-inline=")]
+    assert len(words) == 1, argv
+    metadata = json.loads(words[0].split("=", 1)[1])
+    assert len(metadata["identity_digest"]) == 64
+    int(metadata["identity_digest"], 16)
+    return [arg for arg in argv if arg is not words[0]], metadata
+
+
+def _spooled(engagement_dir: Path) -> list[dict]:
+    spool = engagement_dir / ".vigil-activity-unrecorded.jsonl"
+    if not spool.exists():
+        return []
+    return [json.loads(line) for line in spool.read_text(encoding="utf-8").splitlines() if line]
 
 
 def test_post_tool_log_records_through_the_vigil_launcher(tmp_path: Path) -> None:
@@ -984,6 +1123,69 @@ def test_post_tool_log_releases_failed_dedup_claim_for_retry(tmp_path: Path) -> 
     assert len(_captured(capture)) == 2
     seen = engagement_dir / ".hook_seen_tool_uses"
     assert not seen.exists() or "tu-1" not in seen.read_text(encoding="utf-8").splitlines()
+
+
+def test_post_tool_log_spools_a_row_the_backend_did_not_record(tmp_path: Path) -> None:
+    """A lost row is kept for replay, keyed by the call identity its metadata also carries."""
+    engagement_dir = _engagement(tmp_path)
+    capture = tmp_path / "capture.jsonl"
+    _fake_vigil(tmp_path / "bin", capture, exit_code=1)
+    payload = _native_log_payload(engagement_dir)
+
+    result = _run_hook(POST_TOOL_LOG, payload, cwd=engagement_dir, env=_session_end_env(tmp_path / "bin"))
+
+    assert result.returncode == 0
+    assert result.stdout == result.stderr == ""
+    digest = _call_identity("opencode", "session-1", "tu-1")
+    (call,) = _captured(capture)
+    assert _split_identity_metadata(call["argv"])[1]["identity_digest"] == digest
+    (row,) = _spooled(engagement_dir)
+    assert list(row) == ["recorded_at", "error", "identity_digest", "payload"]
+    assert row["payload"] == payload
+    assert row["identity_digest"] == digest
+    assert row["error"]
+    assert datetime.fromisoformat(row["recorded_at"]).tzinfo is not None
+    assert not (engagement_dir / f".hook_tool_use_{digest}").exists()
+
+
+def test_post_tool_log_spools_an_unnamed_row_by_its_payload_bytes(tmp_path: Path) -> None:
+    engagement_dir = _engagement(tmp_path)
+    hook = _isolated_hook(tmp_path, POST_TOOL_LOG)
+    text = json.dumps({key: value for key, value in _BASH_PAYLOAD.items() if key != "tool_use_id"}
+                      | {"cwd": str(engagement_dir)})
+
+    result = _run_hook(hook, None, stdin=text, cwd=engagement_dir, env={"PATH": _path_without_vigil(tmp_path)})
+
+    assert result.returncode == 0
+    assert result.stdout == result.stderr == ""
+    (row,) = _spooled(engagement_dir)
+    assert row["identity_digest"] == _sha256(text)
+    assert row["payload"] == json.loads(text)
+
+
+def test_post_tool_log_does_not_follow_a_symlinked_spool(tmp_path: Path) -> None:
+    engagement_dir = _engagement(tmp_path)
+    capture = tmp_path / "capture.jsonl"
+    _fake_vigil(tmp_path / "bin", capture, exit_code=1)
+    elsewhere = tmp_path / "elsewhere.jsonl"
+    (engagement_dir / ".vigil-activity-unrecorded.jsonl").symlink_to(elsewhere)
+
+    result = _run_hook(POST_TOOL_LOG, _native_log_payload(engagement_dir), cwd=engagement_dir,
+                       env=_session_end_env(tmp_path / "bin"))
+
+    assert result.returncode == 0
+    assert not elsewhere.exists()
+
+
+def test_post_tool_log_does_not_spool_a_recorded_row(tmp_path: Path) -> None:
+    engagement_dir = _engagement(tmp_path)
+    _fake_vigil(tmp_path / "bin", tmp_path / "capture.jsonl")
+
+    result = _run_hook(POST_TOOL_LOG, _native_log_payload(engagement_dir), cwd=engagement_dir,
+                       env=_session_end_env(tmp_path / "bin"))
+
+    assert result.returncode == 0
+    assert _spooled(engagement_dir) == []
 
 
 def _native_log_payload(engagement_dir: Path, **identity: str) -> dict:
@@ -1240,7 +1442,7 @@ _POST_TOOL_LOG_PIN_CASES: list[tuple[str, object, list[list[str]]]] = [
         "tool_name": "Bash", "tool_use_id": "tu-lu",
         "tool_input": {"command": "x" * 230},
         "tool_response": {"stdout": _LONG_UNICODE, "exitCode": "0"},
-    }, [["operator", "Bash", "bash: " + "x" * 200, "Z" * 281 + "é" * 9 + "\udcc3"]]),
+    }, [["operator", "Bash", "bash: " + "x" * 230, "Z" * 281 + "é" * 9 + "\udcc3"]]),
     ("bash_nul_inside_the_kept_output", {
         "tool_name": "Bash", "tool_use_id": "tu-nul",
         "tool_input": {"command": "xxd -r dump"},
@@ -1275,7 +1477,7 @@ _POST_TOOL_LOG_PIN_CASES: list[tuple[str, object, list[list[str]]]] = [
         "tool_name": "Bash", "tool_use_id": "tu-dash",
         "tool_input": {"command": "-n"},
         "tool_response": {"stdout": "-e", "exitCode": 0},
-    }, [["operator", "Bash", "bash: ", "-e"]]),
+    }, [["operator", "Bash", "bash: -n", "-e"]]),
     ("bash_in_scope_raw_curl_is_flagged", {
         "tool_name": "Bash", "tool_use_id": "tu-curl",
         "tool_input": {"command": "cd x && /usr/bin/curl -sk https://EXAMPLE.com:8443/login"},
@@ -1294,6 +1496,26 @@ _POST_TOOL_LOG_PIN_CASES: list[tuple[str, object, list[list[str]]]] = [
     ("bash_noise_is_skipped", {
         "tool_name": "Bash", "tool_use_id": "tu-ls", "tool_input": {"command": "ls -la"},
     }, []),
+    ("bash_simple_noise_with_a_redirect_is_skipped", {
+        "tool_name": "Bash", "tool_use_id": "tu-echo", "tool_input": {"command": "echo done > notes.txt"},
+    }, []),
+    # A noise prefix hides only a single simple command: a compound line can carry target traffic.
+    ("bash_compound_echo_prefix_reaches_the_audit_trail", {
+        "tool_name": "Bash", "tool_use_id": "tu-cmp1",
+        "tool_input": {"command": "echo start; curl -s https://app.example.com/"},
+    }, [["operator", "Bash", "bash: echo start; curl -s https://app.example.com/",
+         "VIOLATION: host-side target traffic bypassed 'vigil assess kali'. "]]),
+    ("bash_compound_test_prefix_reaches_the_audit_trail", {
+        "tool_name": "Bash", "tool_use_id": "tu-cmp2",
+        "tool_input": {"command": "test -f x && curl -s https://example.com/"},
+    }, [["operator", "Bash", "bash: test -f x && curl -s https://example.com/",
+         "VIOLATION: host-side target traffic bypassed 'vigil assess kali'. "]]),
+    ("bash_piped_cat_prefix_is_logged", {
+        "tool_name": "Bash", "tool_use_id": "tu-cmp3", "tool_input": {"command": "cat urls.txt | xargs -n1 wc -c"},
+    }, [["operator", "Bash", "bash: cat urls.txt | xargs -n1 wc -c", ""]]),
+    ("bash_multiline_ls_prefix_is_logged", {
+        "tool_name": "Bash", "tool_use_id": "tu-cmp4", "tool_input": {"command": "ls\nwc -l notes.txt"},
+    }, [["operator", "Bash", "bash: ls\nwc -l notes.txt", ""]]),
     ("bash_non_string_input_is_skipped", {
         "tool_name": "Bash", "tool_use_id": "tu-str", "tool_input": "rg x",
     }, []),
@@ -1404,7 +1626,9 @@ def test_post_tool_log_hands_the_logger_the_exact_activity_fields(
     assert [call["argv"][:5] for call in calls] == [
         ["assess", "--engagement-dir", str(engagement_dir), "log", "--actor-kind"]
     ] * len(expected)
-    assert [call["argv"][5:] for call in calls] == [["hook", "--", *fields] for fields in expected]
+    assert [_split_identity_metadata(call["argv"])[0][5:] for call in calls] == [
+        ["hook", "--", *fields] for fields in expected
+    ]
 
 
 def test_post_tool_log_claims_non_ascii_native_identities_by_their_compact_json(
@@ -1510,7 +1734,7 @@ def test_post_tool_log_dates_the_row_by_the_calls_finish(tmp_path: Path, occurre
 
     assert result.returncode == 0
     (call,) = _captured(capture)
-    assert call["argv"][5:] == ["hook", *([f"--occurred-at={forwarded}"] if forwarded else []),
+    assert _split_identity_metadata(call["argv"])[0][5:] == ["hook", *([f"--occurred-at={forwarded}"] if forwarded else []),
                                 "--", "operator", "Bash", "bash: whoami", "operator"]
 
 
@@ -1561,7 +1785,8 @@ def test_post_tool_log_records_the_row_when_its_finish_time_is_unusable(tmp_path
 
     assert result.returncode == 0
     assert _captured(capture) == [{"actor_kind": "hook", "actor_name": "operator", "title": "Bash",
-                                   "action": "bash: whoami", "result": "operator"}]
+                                   "action": "bash: whoami", "result": "operator",
+                                   "metadata": {"identity_digest": _call_identity("opencode", "session-1", "tu-1")}}]
     assert list(engagement_dir.glob(".hook_tool_use_*"))
 
 
@@ -1578,7 +1803,8 @@ def test_post_tool_log_records_the_row_at_its_finish_time(tmp_path: Path) -> Non
     assert result.returncode == 0
     assert _captured(capture) == [{"actor_kind": "hook", "actor_name": "operator", "title": "Bash",
                                    "action": "bash: whoami", "result": "operator",
-                                   "occurred_at": "2026-11-16T10:00:00.123Z"}]
+                                   "occurred_at": "2026-11-16T10:00:00.123Z",
+                                   "metadata": {"identity_digest": _call_identity("opencode", "session-1", "tu-1")}}]
 
 
 @pytest.mark.parametrize(
@@ -1607,7 +1833,8 @@ def test_post_tool_log_records_only_namespaced_native_agent_identity(
     assert result.returncode == 0
     (entry,) = _captured(capture)
     assert entry["actor_name"] == "reviewer"
-    assert entry.get("metadata") == expected
+    digest = _call_identity("claude", identity["session_id"] or "legacy", "tu-1")
+    assert entry["metadata"] == {"identity_digest": digest, **(expected or {})}
 
 
 def test_post_tool_log_omits_identity_from_a_partial_payload(tmp_path: Path) -> None:
@@ -1626,7 +1853,7 @@ def test_post_tool_log_omits_identity_from_a_partial_payload(tmp_path: Path) -> 
     assert result.returncode == 0
     (entry,) = _captured(capture)
     assert entry["title"] == "Dispatch: Acme review"
-    assert entry.get("metadata") is None
+    assert entry["metadata"] == {"identity_digest": _call_identity("claude", "session-1", "tool-1")}
 
 
 def _parsing_vigil(bin_dir: Path, capture: Path) -> None:
@@ -1701,3 +1928,56 @@ def test_post_tool_log_rows_survive_option_shaped_values(
         "engagement_dir": str(engagement_dir), "eng_dir": None, "actor_kind": "hook",
         "agent": agent, "title": title, "action": action, "result": outcome,
     }]
+
+
+# --------------------------------------------------------------------------
+# goose-hook-adapter.sh
+# --------------------------------------------------------------------------
+
+GOOSE_ADAPTER = HOOKS_DIR / "goose-hook-adapter.sh"
+
+
+@pytest.mark.parametrize(
+    ("goose", "expected"),
+    [
+        ({"tool_name": "shell", "tool_input": {"command": "rg acme"}},
+         {"tool_name": "Bash", "tool_input": {"command": "rg acme"}}),
+        ({"tool_name": "developer__shell", "tool_input": {"command": "rg acme"}},
+         {"tool_name": "Bash", "tool_input": {"command": "rg acme"}}),
+        ({"tool_name": "write", "tool_input": {"path": "/work/engagements/acme/notes.md", "content": "x"}},
+         {"tool_name": "Write", "tool_input": {"file_path": "/work/engagements/acme/notes.md"}}),
+        ({"tool_name": "edit", "tool_input": {"path": "/work/engagements/acme/notes.md"}},
+         {"tool_name": "Edit", "tool_input": {"file_path": "/work/engagements/acme/notes.md"}}),
+        ({"tool_name": "text_editor", "tool_input": {"command": "str_replace", "path": "/work/a.md"}},
+         {"tool_name": "Edit", "tool_input": {"file_path": "/work/a.md"}}),
+        ({"tool_name": "delegate", "tool_input": {"recipe": "recon-specialist", "instructions": "Map acme"}},
+         {"tool_name": "Agent", "tool_input": {"subagent_type": "recon-specialist", "description": "",
+                                               "prompt": "Map acme"}}),
+        ({"tool_name": "acme_search__query", "tool_input": {"q": "x"}},
+         {"tool_name": "mcp__acme_search__query", "tool_input": {"q": "x"}}),
+        ({"tool_name": "tree", "tool_input": {"path": "/work"}}, None),
+        ({"tool_name": "read_image", "tool_input": {"path": "/work/a.png"}}, None),
+        ({"tool_name": "text_editor", "tool_input": {"command": "view", "path": "/work/a.md"}}, None),
+    ],
+    ids=("shell", "doc-form-shell", "write", "edit", "text-editor-edit", "delegate", "extension-tool",
+         "tree", "read-image", "text-editor-view"),
+)
+def test_goose_adapter_maps_tools_onto_the_logged_tool_set(tmp_path: Path, goose: dict, expected: dict | None) -> None:
+    capture = tmp_path / "reshaped.json"
+    target = tmp_path / "target.sh"
+    target.write_text(f"#!/bin/bash\ncat > {shlex.quote(str(capture))}\n", encoding="utf-8")
+
+    result = subprocess.run(
+        ["bash", str(GOOSE_ADAPTER), str(target)],
+        input=json.dumps({**goose, "cwd": "/work/engagements/acme", "tool_use_id": "call-1"}),
+        capture_output=True, text=True, timeout=30,
+    )
+
+    assert result.returncode == 0
+    if expected is None:
+        assert not capture.exists()
+        return
+    reshaped = json.loads(capture.read_text(encoding="utf-8"))
+    assert {key: reshaped[key] for key in expected} == expected
+    assert reshaped["cwd"] == "/work/engagements/acme"
+    assert reshaped["tool_use_id"] == "call-1"

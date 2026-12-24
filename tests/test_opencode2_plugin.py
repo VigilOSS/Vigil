@@ -126,6 +126,38 @@ def _texts(event: dict) -> list[str]:
     return [part["text"] for part in event["system"]]
 
 
+def _stops(text: str) -> bool:
+    """The runtime's unverified-context STOP, kept only for binding and identity failures."""
+    return text.startswith("Vigil context could not be verified")
+
+
+def _spool_rows(path: Path) -> list[tuple[dict, bytes]]:
+    """Each unrecorded-activity row, with the exact payload bytes the logger would have read."""
+    rows = []
+    for line in path.read_bytes().splitlines():
+        row = json.loads(line)
+        head = line.index(b',"payload":')
+        assert line.endswith(b"}")
+        rows.append((row, line[head + len(b',"payload":'):-1]))
+    return rows
+
+
+def _identity_digest(payload: dict, body: bytes) -> str:
+    """The spool row's identity digest: the logger's native claim identity, else the payload bytes."""
+    if isinstance(payload.get("tool_use_id"), str) and payload["tool_use_id"]:
+        identity = [payload.get("client_name") or "legacy", payload.get("session_id") or "legacy", payload["tool_use_id"]]
+        return hashlib.sha256(json.dumps(identity, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+    return hashlib.sha256(body).hexdigest()
+
+
+def _assert_spool_row(row: dict, body: bytes) -> None:
+    assert list(row) == ["recorded_at", "error", "identity_digest", "payload"]
+    assert datetime.fromisoformat(row["recorded_at"]).tzinfo is not None
+    assert isinstance(row["error"], str) and row["error"]
+    assert json.loads(body) == row["payload"]
+    assert row["identity_digest"] == _identity_digest(row["payload"], body)
+
+
 def _context_event(session: str, agent: str = "operator") -> dict:
     return {"sessionID": session, "agent": agent, "model": {"id": "model-1", "providerID": "acme", "variant": "max"},
             "system": [{"type": "text", "text": "native-default"}], "messages": [], "options": {}, "tools": {}}
@@ -195,7 +227,7 @@ def test_standard_hooks_log_each_sessions_shell_commands_as_its_agent(tmp_path, 
         {"hook": "tool.execute.after", "event": {"tool": "shell", "sessionID": "s", "agent": agent,
          "messageID": "m", "id": "c1", "input": {"command": "id"}, "status": "completed",
          "result": {"output": {"output": "uid=0", "exitCode": 0}, "content": []}}}])
-    assert log["registered"] == ["tool.execute.after"]
+    assert sorted(log["registered"]) == ["session.compaction", "session.context", "tool.execute.after"]
     payload = json.loads(capture.read_text())
     assert (payload["tool_name"], payload["tool_input"], payload["cwd"], payload["agent_type"]) == (
         "Bash", {"command": "id"}, str(tmp_path), agent)
@@ -297,9 +329,141 @@ def test_standard_hooks_name_each_call_and_when_it_finished(tmp_path):
     payload = timed["payload"]
     finished = datetime.fromisoformat(payload.pop("occurred_at")).timestamp()
     assert payload == {"hook_event_name": "PostToolUse", "client_name": "opencode", "session_id": "ses_a",
-                       "tool_use_id": "msg_7/call_1", "tool_name": "Bash", "tool_input": {"command": "id"},
-                       "tool_response": {}, "agent_type": "fuzzer", "cwd": str(tmp_path)}
+                       "tool_use_id": "msg_7/call_1", "tool_name": "Bash", "native_tool_name": "shell",
+                       "tool_input": {"command": "id"}, "tool_response": {"content": [], "output": ""},
+                       "agent_type": "fuzzer", "cwd": str(tmp_path)}
     assert before <= finished <= timed["start"]
+
+
+def _standard_call(tool, input, call_id, **result):
+    return {"tool": tool, "sessionID": "ses_a", "agent": "operator", "messageID": "msg_1", "id": call_id,
+            "input": input, **result}
+
+
+def test_standard_hooks_log_the_shared_tool_set_with_native_results(tmp_path):
+    """Shell, file, patch, dispatch and catalog-verified MCP calls are logged with their native result; read-only tools are not."""
+    rows = _row_logger(tmp_path)
+    patch = "*** Begin Patch\n*** Update File: src/acme.py\n@@\n-a\n+b\n*** End Patch"
+    events = [
+        _standard_call("read", {"path": "/acme/notes.md"}, "c-read", status="completed", result={"content": []}),
+        _standard_call("write", {"path": "/acme/engagements/acme/notes.md", "content": "Acme"}, "c-write",
+                       status="completed", result={"output": "saved", "content": []}),
+        _standard_call("edit", {"path": "/acme/engagements/acme/notes.md", "oldString": "a", "newString": "b"}, "c-edit",
+                       status="completed", result={"output": "edited", "content": []}),
+        _standard_call("patch", {"patchText": patch}, "c-patch", status="completed",
+                       result={"output": {}, "content": [{"type": "text", "text": "Applied"}]}),
+        _standard_call("subagent", {"agent": "recon-specialist", "description": "Acme recon", "prompt": "Read the packet"},
+                       "c-agent", status="completed", result={"output": {"sessionID": "ses_child", "output": "working"},
+                                                              "content": []}),
+        _standard_call("acme-server_lookup", {"query": "Acme"}, "c-mcp", status="completed",
+                       result={"output": {"count": 2}, "content": [{"type": "text", "text": "Acme answer"}]}),
+        _standard_call("local_custom", {"query": "Acme"}, "c-local", status="completed", result={"content": []}),
+        _standard_call("webfetch", {"url": "https://acme.example"}, "c-fetch", status="completed", result={"content": []}),
+        _standard_call("shell", {"command": "printf Acme"}, "c-shell", status="completed",
+                       result={"output": {"output": "Acme", "exitCode": 7}, "content": [], "metadata": {"exit": 7}}),
+        _standard_call("shell", {"command": "id"}, "c-denied", status="error", error={"_tag": "Tool.Error", "message": "Acme denied"}),
+    ]
+    _host(STANDARD, env={"VIGIL_AGENT_ROOT": str(tmp_path), "ENGAGEMENT_DIR": str(tmp_path)},
+          steps=[{"hook": "tool.execute.after", "event": event} for event in events], **_MCP)
+    written = _rows(rows, 7)
+    time.sleep(0.5)
+    assert [(row["tool_use_id"], row["tool_name"]) for row in _rows(rows, 7)] == [
+        ("msg_1/c-write", "Write"), ("msg_1/c-edit", "Edit"), ("msg_1/c-patch", "apply_patch"), ("msg_1/c-agent", "Agent"),
+        ("msg_1/c-mcp", "mcp__acme-server_lookup"), ("msg_1/c-shell", "Bash"), ("msg_1/c-denied", "Bash")]
+    write, edit, applied, agent, mcp, shell, denied = written
+    assert write["tool_input"]["file_path"] == edit["tool_input"]["file_path"] == "/acme/engagements/acme/notes.md"
+    assert applied["tool_input"]["command"] == patch
+    assert agent["tool_input"]["subagent_type"] == "recon-specialist"
+    assert '"count":2' in mcp["tool_response"]["output"]
+    assert (shell["tool_response"]["output"], shell["tool_response"]["exit_code"]) == ("Acme", 7)
+    assert (denied["tool_response"]["stderr"], denied["tool_response"]["exit_code"]) == ("Acme denied", 1)
+    assert all(row["cwd"] == str(tmp_path) and row["agent_type"] == "operator" for row in written)
+
+
+def test_standard_hooks_spool_a_row_the_logger_did_not_finish(tmp_path):
+    """A logger that fails is not a silent drop: the row is kept in the engagement's spool."""
+    hooks = tmp_path / "agent/scripts/hooks"
+    hooks.mkdir(parents=True)
+    (hooks / "post-tool-log.sh").write_text("#!/bin/bash\ncat >/dev/null\nexit 3\n")
+    engagement = tmp_path / "acme"
+    engagement.mkdir()
+    (engagement / "scope.json").write_text(json.dumps({"status": "in_progress"}))
+    named = _shell_event("ses_a", "operator", "id")
+    anonymous = {key: value for key, value in _shell_event("ses_b", "operator", "whoami").items() if key != "id"}
+    _host(STANDARD, env={"VIGIL_AGENT_ROOT": str(tmp_path / "agent"), "ENGAGEMENT_DIR": str(engagement)},
+          steps=[{"hook": "tool.execute.after", "event": named}, {"hook": "tool.execute.after", "event": anonymous}])
+    spool = engagement / ".vigil-activity-unrecorded.jsonl"
+    kept = _spool_rows(spool)
+    assert sorted(row["payload"]["tool_input"]["command"] for row, _ in kept) == ["id", "whoami"]
+    for row, body in kept:
+        _assert_spool_row(row, body)
+    assert oct(spool.stat().st_mode & 0o777) == oct(0o600)
+
+
+def _standard_compaction(tmp_path, recovery: str, *, sessions: dict | None = None, steps: list) -> tuple[dict, Path]:
+    hooks = tmp_path / "agent/scripts/hooks"
+    hooks.mkdir(parents=True)
+    (hooks / "post-tool-log.sh").write_text("#!/bin/sh\ncat >/dev/null\n")
+    (hooks / "pre-compact.sh").write_text("#!/bin/sh\nprintf '%s' preserve-marker\n")
+    runs = _counting_hook(tmp_path / "agent", "post-compact-resume.sh", recovery)
+    engagement = tmp_path / "acme"
+    engagement.mkdir()
+    log = _host(STANDARD, env={"VIGIL_AGENT_ROOT": str(tmp_path / "agent"), "ENGAGEMENT_DIR": str(engagement),
+                               "VIGIL_OPERATOR_MODE": "blue", "VIGIL_CLI": "/opt/acme/vigil"},
+                sessions=sessions or {"ses_root": {"id": "ses_root", "agent": "operator"}}, steps=steps)
+    return log, runs
+
+
+def test_standard_hooks_steer_compaction_and_recover_once_per_summary(tmp_path):
+    context = {"hook": "session.context", "event": _context_event("ses_root")}
+    log, runs = _standard_compaction(tmp_path, "printf '%s' recovery-marker", sessions={
+        "ses_root": {"id": "ses_root", "agent": "operator"},
+        "ses_child": {"id": "ses_child", "parentID": "ses_root", "agent": "operator"},
+        "ses_specialist": {"id": "ses_specialist", "agent": "code-architect"}}, steps=[
+        context,
+        {"hook": "session.compaction", "event": _context_event("ses_root")},
+        {"contexts": {"ses_root": _summary("msg_s1"), "ses_child": _summary("msg_c1"),
+                      "ses_specialist": _summary("msg_x1")}},
+        context, context,
+        {"hook": "session.context", "event": _context_event("ses_child")},
+        {"hook": "session.context", "event": _context_event("ses_specialist", "code-architect")},
+        {"contexts": {"ses_root": _summary("msg_s2")}},
+        context])
+    before, compaction, recovered, again, child, specialist, second = (_texts(result["event"]) for result in log["results"])
+    assert before == child == specialist == ["native-default"]
+    assert compaction == ["native-default", "preserve-marker"]
+    assert recovered == again and len(recovered) == 2
+    assert recovered[1].endswith("recovery-marker") and "msg_s1" in recovered[1]
+    assert len(second) == 2 and "msg_s2" in second[1]
+    assert _run_count(runs) == 2
+
+
+@pytest.mark.parametrize(("recovery", "noted"), [("exit 3", True), ("true", False)], ids=["failed", "not-applicable"])
+def test_standard_recovery_fails_open_and_stays_silent_when_not_applicable(tmp_path, recovery, noted):
+    """A failed recovery is a note naming the helper, never STOP, retried once; empty output (no live engagement) is silence."""
+    context = {"hook": "session.context", "event": _context_event("ses_root")}
+    log, runs = _standard_compaction(tmp_path, recovery, steps=[{"contexts": {"ses_root": _summary("msg_s1")}}] + [context] * 4)
+    assert _run_count(runs) == (2 if noted else 1)
+    for result in log["results"]:
+        texts = _texts(result["event"])
+        assert not any("STOP" in text for text in texts), texts
+        if noted:
+            assert len(texts) == 2 and "/opt/acme/vigil" in texts[1] and "msg_s1" in texts[1]
+        else:
+            assert texts == ["native-default"]
+
+
+def test_standard_hook_failures_are_contained(tmp_path):
+    hooks = tmp_path / "agent/scripts/hooks"
+    hooks.mkdir(parents=True)
+    log = _host(STANDARD, env={"VIGIL_AGENT_ROOT": str(tmp_path / "agent"), "ENGAGEMENT_DIR": str(tmp_path)},
+                fail=["session.get", "session.context", "mcp.list"], steps=[
+        {"hook": "session.context", "event": _context_event("ses_root")},
+        {"hook": "session.compaction", "event": _context_event("ses_root")},
+        {"hook": "tool.execute.after", "event": _standard_call("acme-server_lookup", {}, "c-mcp", status="completed",
+                                                               result={"content": []})}])
+    assert len(log["results"]) == 3
+    assert _texts(log["results"][0]["event"]) == ["native-default"]
 
 
 def test_standard_hooks_log_a_repeated_command_once_per_call(tmp_path):
@@ -393,7 +557,7 @@ def test_compaction_contract_and_post_compaction_recovery(tmp_path):
         steps=[
             {"hook": "session.context", "event": _context_event("ses_root")},
             {"hook": "session.compaction", "event": _context_event("ses_root")},
-            # The summary has not been swapped in yet: dependent work must stop.
+            # The summary has not been swapped in yet: a hold note, never STOP.
             {"hook": "session.context", "event": _context_event("ses_root")},
             {"contexts": {"ses_root": [summary, {"id": "msg_u", "type": "user", "text": "continue"}]}},
             {"hook": "session.context", "event": _context_event("ses_root")},
@@ -402,7 +566,8 @@ def test_compaction_contract_and_post_compaction_recovery(tmp_path):
     first, compaction, pending, recovered, again = (_texts(result["event"]) for result in log["results"])
     assert first[0] == "native-default" and str(binding) in first[1] and len(first) == 2
     assert compaction == ["native-default", "preserve-marker"]
-    assert any(text.startswith("Vigil context could not be verified: Compaction is pending") for text in pending)
+    assert pending[:2] == first and len(pending) == 3
+    assert not any(_stops(text) for text in pending), pending
     for texts in (recovered, again):
         contract = [text for text in texts if "recovery-marker" in text]
         assert len(contract) == 1 and "msg_summary" in contract[0]
@@ -455,6 +620,103 @@ def test_committed_revert_clears_a_pending_compaction(tmp_path):
     assert not any(text.startswith("Vigil context could not be verified") for text in texts), texts
 
 
+def _counting_hook(agent_root: Path, name: str, body: str) -> Path:
+    """A hook that appends one line per run to `<name>.runs`, then runs `body`."""
+    runs = agent_root / f"{name}.runs"
+    (agent_root / "scripts/hooks" / name).write_text(f"#!/bin/sh\necho run >> {shlex.quote(str(runs))}\n{body}\n")
+    return runs
+
+
+def _summary(summary_id: str) -> list[dict]:
+    return [{"id": summary_id, "type": "compaction", "status": "completed", "summary": "Acme"},
+            {"id": "msg_u_" + summary_id, "type": "user", "text": "continue"}]
+
+
+def _run_count(runs: Path) -> int:
+    return len(runs.read_text().splitlines()) if runs.exists() else 0
+
+
+def test_recovery_runs_once_per_summary_and_repeats_its_cached_text(tmp_path):
+    """The recovery hook runs once per visible summary; later requests, and a restarted process, reuse its text."""
+    binding, _, agent = _binding(tmp_path)
+    runs = _counting_hook(agent, "post-compact-resume.sh", "printf 'recovery-marker %s' \"$(wc -l < " + shlex.quote(
+        str(agent / "post-compact-resume.sh.runs")) + " | tr -d ' ')\"")
+    sessions = {"ses_root": {"id": "ses_root", "agent": "operator"}}
+    context = {"hook": "session.context", "event": _context_event("ses_root")}
+    log = _host(RUNTIME, env={"VIGIL_CLIENT_CONTEXT": str(binding)}, sessions=sessions,
+                contexts={"ses_root": _summary("msg_s1")},
+                steps=[context, context, context, {"contexts": {"ses_root": _summary("msg_s2")}}, context, context])
+    texts = [_texts(result["event"]) for result in log["results"]]
+    assert _run_count(runs) == 2
+    assert texts[0] == texts[1] == texts[2] and texts[3] == texts[4]
+    first, second = ([text for text in group if "recovery-marker" in text] for group in (texts[0], texts[3]))
+    assert len(first) == len(second) == 1
+    assert "msg_s1" in first[0] and first[0].endswith("recovery-marker 1")
+    assert "msg_s2" in second[0] and second[0].endswith("recovery-marker 2")
+    health = json.loads((tmp_path / (".vigil-health-" + hashlib.sha256(b"ses_root").hexdigest() + ".json")).read_text())
+    assert (health["last_summary_id"], health["recovery_text"]) == ("msg_s2", "recovery-marker 2")
+    again = _host(RUNTIME, env={"VIGIL_CLIENT_CONTEXT": str(binding)}, sessions=sessions,
+                  contexts={"ses_root": _summary("msg_s2")}, steps=[context])
+    assert _run_count(runs) == 2
+    assert _texts(again["results"][0]["event"]) == texts[3]
+
+
+@pytest.mark.parametrize("failure", ["exit 3", "true"])
+def test_recovery_hook_failure_fails_open_and_retries_once(tmp_path, failure):
+    """A failed or empty recovery is a recovery note naming the bound helper, never STOP; it is retried once per summary."""
+    binding, _, agent = _binding(tmp_path)
+    runs = _counting_hook(agent, "post-compact-resume.sh", failure)
+    context = {"hook": "session.context", "event": _context_event("ses_root")}
+    log = _host(RUNTIME, env={"VIGIL_CLIENT_CONTEXT": str(binding)}, sessions={"ses_root": {"id": "ses_root", "agent": "operator"}},
+                contexts={"ses_root": _summary("msg_s1")}, steps=[context] * 4)
+    assert _run_count(runs) == 2
+    for result in log["results"]:
+        texts = _texts(result["event"])
+        assert not any(_stops(text) for text in texts), texts
+        (note,) = texts[2:]
+        assert "/bin/false" in note and str(agent / "rules/resume.md") in note and "msg_s1" in note
+    health = json.loads((tmp_path / (".vigil-health-" + hashlib.sha256(b"ses_root").hexdigest() + ".json")).read_text())
+    assert not health.get("context_injected") and not health.get("last_summary_id")
+
+
+def test_recovery_hook_timeout_fails_open(tmp_path):
+    binding, _, agent = _binding(tmp_path)
+    (agent / "scripts/hooks/post-compact-resume.sh").write_text("#!/bin/sh\nexec sleep 8\n")
+    log = _host(RUNTIME, env={"VIGIL_CLIENT_CONTEXT": str(binding)}, sessions={"ses_root": {"id": "ses_root", "agent": "operator"}},
+                contexts={"ses_root": _summary("msg_s1")},
+                steps=[{"hook": "session.context", "event": _context_event("ses_root")}])
+    texts = _texts(log["results"][0]["event"])
+    assert not any(_stops(text) for text in texts), texts
+    assert len(texts) == 3 and "/bin/false" in texts[2]
+
+
+def test_inactive_engagement_is_silent(tmp_path):
+    """An engagement that is not in progress gets no system text, no compaction text and no activity row."""
+    binding, engagement, agent = _binding(tmp_path)
+    (engagement / "scope.json").write_text(json.dumps({"status": "complete"}))
+    capture = tmp_path / "logged.json"
+    (agent / "scripts/hooks/post-tool-log.sh").write_text(f"#!/bin/sh\ncat > {shlex.quote(str(capture))}\n")
+    (agent / "scripts/hooks/pre-compact.sh").write_text("#!/bin/sh\nprintf '%s' preserve-marker\n")
+    (agent / "scripts/hooks/post-compact-resume.sh").write_text("#!/bin/sh\nprintf '%s' recovery-marker\n")
+    log = _host(RUNTIME, env={"VIGIL_CLIENT_CONTEXT": str(binding)},
+        sessions={"ses_root": {"id": "ses_root", "agent": "operator"},
+                  "ses_child": {"id": "ses_child", "parentID": "ses_root", "agent": "explore"}},
+        steps=[{"hook": "session.context", "event": _context_event("ses_root")},
+               {"hook": "session.compaction", "event": _context_event("ses_root")},
+               {"hook": "session.context", "event": _context_event("ses_root")},
+               {"contexts": {"ses_root": _summary("msg_s1")}},
+               {"hook": "session.context", "event": _context_event("ses_root")},
+               {"hook": "session.context", "event": _context_event("ses_child", "explore")},
+               {"hook": "tool.execute.after", "event": _call("shell", {"command": "id"}, status="completed",
+                                                             result={"content": []})}])
+    for result in log["results"]:
+        if result["hook"] != "tool.execute.after":
+            assert _texts(result["event"]) == ["native-default"]
+    time.sleep(0.5)
+    assert not capture.exists()
+    assert log["errors"] == []
+
+
 def test_specialist_context_restores_only_its_role(tmp_path):
     binding, _, _ = _binding(tmp_path)
     log = _host(RUNTIME, env={"VIGIL_CLIENT_CONTEXT": str(binding)},
@@ -482,10 +744,22 @@ def test_every_hook_fails_open(tmp_path, failure):
             {"hook": "tool.execute.after", "event": {**shell, "status": "error", "error": {"message": "denied"}}},
             {"hook": "session.experimental.idle", "event": {"sessionID": "ses_child", "background": []}},
         ])
-    assert any(text.startswith("Vigil context could not be verified")
-               for text in _texts(log["results"][1]["event"]))
+    # A failed native read is transient: the request says its context is incomplete, without STOP.
+    context_texts = _texts(log["results"][1]["event"])
+    assert context_texts and not any("STOP" in text for text in context_texts)
+    assert any(text.startswith("Vigil mode: code") for text in context_texts)
     assert any(text.startswith("Vigil preservation unavailable")
                for text in _texts(log["results"][2]["event"]))
+
+
+def test_an_unverifiable_binding_still_stops_dependent_work(tmp_path):
+    binding, _, _ = _binding(tmp_path)
+    binding.write_text("{}")
+    log = _host(RUNTIME, env={"VIGIL_CLIENT_CONTEXT": str(binding)},
+        sessions={"ses_root": {"id": "ses_root", "agent": "operator"}},
+        steps=[{"hook": "session.context", "event": _context_event("ses_root", "operator")}])
+    assert any(text.startswith("Vigil context could not be verified") and "STOP" in text
+               for text in _texts(log["results"][0]["event"]))
 
 
 _RETAINED_HOST = r"""
@@ -503,7 +777,7 @@ def test_retained_runtime_supplies_its_own_shell_hook_environment(tmp_path):
     application = tmp_path / "application-b"
     (application / "agent/scripts/hooks").mkdir(parents=True)
     (application / "agent/scripts/hooks/pre-compact.sh").write_text(
-        '#!/bin/sh\nprintf "%s\\n" "$VIGIL_CLIENT_CONTEXT" "$VIGIL_APPLICATION_DIR" "$PATH"\n')
+        '#!/bin/sh\nprintf "%s\\n" "$VIGIL_CLIENT_CONTEXT" "$VIGIL_APPLICATION_DIR" "$PATH" "$VIGIL_CLI"\n')
     binding, _, _ = _binding(tmp_path, agent=application / "agent")
     tools = tmp_path / "tools-b"
     binding.write_text(json.dumps({**json.loads(binding.read_text()),
@@ -512,9 +786,11 @@ def test_retained_runtime_supplies_its_own_shell_hook_environment(tmp_path):
         env={**os.environ, "VIGIL_CLIENT_CONTEXT": str(tmp_path / "context-a.json"),
              "VIGIL_APPLICATION_DIR": str(tmp_path / "application-a"), "PATH": "/launch/tools-a:/usr/bin:/bin"},
         capture_output=True, text=True, timeout=20, check=True)
-    context, app, path = _texts(json.loads(result.stdout))[0].splitlines()
+    context, app, path, helper = _texts(json.loads(result.stdout))[0].splitlines()
     assert context == str(binding)
     assert app == str(application)
+    # Shared hook scripts print their commands with the bound helper.
+    assert helper == "/bin/false"
     directories = path.split(os.pathsep)
     assert directories[0] == str(tmp_path / "bin")
     assert directories.index(str(tools)) < directories.index("/launch/tools-a")
@@ -687,7 +963,7 @@ def test_activity_write_does_not_hold_the_tool_result(tmp_path):
         {"touch": str(tmp_path / "release")}])
     assert [row["tool_use_id"] for row in _rows(rows, 1)] == ["msg_1/call-1"]
     assert not (tmp_path / "held").exists()
-    assert not list(tmp_path.glob(".vigil-activity-unrecorded*"))
+    assert not list(tmp_path.glob("**/.vigil-activity-unrecorded*"))
 
 
 _TIMEOUT_HOST = r"""
@@ -695,27 +971,32 @@ import {pathToFileURL} from 'node:url';
 const {VigilAssessmentHooksV2} = await import(pathToFileURL(process.argv[1]).href);
 const ctx = {tool: {list: async () => []}, mcp: {list: async () => ({data: []})}};
 const adapter = await VigilAssessmentHooksV2({ctx, activityTimeoutMs: 300});
-await adapter['tool.execute.after']({tool: 'shell', sessionID: 'ses_1', agent: 'operator', messageID: 'msg_1', id: 'call-1',
-  input: {command: 'id'}, status: 'completed', result: {output: {output: 'uid=0', exitCode: 0}, content: []}});
+await adapter['tool.execute.after'](JSON.parse(process.argv[2]));
 """
+_TIMED_OUT_CALL = {"tool": "shell", "sessionID": "ses_1", "agent": "operator", "messageID": "msg_1", "id": "call-1",
+                   "input": {"command": "id"}, "status": "completed",
+                   "result": {"output": {"output": "uid=0", "exitCode": 0}, "content": []}}
 
 
-def test_activity_timeout_keeps_the_unconfirmed_row(tmp_path):
+@pytest.mark.parametrize("named", [True, False], ids=["native-call", "anonymous"])
+def test_activity_timeout_keeps_the_unconfirmed_row(tmp_path, named):
+    """A timed-out row is kept in the engagement's spool with the digest a replay deduplicates on."""
     agent = tmp_path / "agent"
     (agent / "scripts/hooks").mkdir(parents=True)
     (agent / "scripts/hooks/post-tool-log.sh").write_text("#!/bin/bash\ncat >/dev/null\nexec sleep 8\n")
-    binding, _, _ = _binding(tmp_path, agent=agent)
-    result = subprocess.run(["node", "--input-type=module", "-e", _TIMEOUT_HOST, str(RUNTIME)],
+    binding, engagement, _ = _binding(tmp_path, agent=agent)
+    call = _TIMED_OUT_CALL if named else {key: value for key, value in _TIMED_OUT_CALL.items() if key not in ("id", "messageID")}
+    result = subprocess.run(["node", "--input-type=module", "-e", _TIMEOUT_HOST, str(RUNTIME), json.dumps(call)],
                             env={**os.environ, "VIGIL_CLIENT_CONTEXT": str(binding)}, capture_output=True, text=True,
                             timeout=60, check=True)
-    spool = tmp_path / ".vigil-activity-unrecorded.jsonl"
+    spool = engagement / ".vigil-activity-unrecorded.jsonl"
     assert spool.exists(), result.stderr
-    rows = [json.loads(line) for line in spool.read_text().splitlines()]
-    assert len(rows) == 1
-    assert rows[0]["unconfirmed_this_session"] == 1
-    assert rows[0]["error"]
-    assert (rows[0]["payload"]["tool_use_id"], rows[0]["payload"]["session_id"]) == ("msg_1/call-1", "ses_1")
+    ((row, body),) = _spool_rows(spool)
+    _assert_spool_row(row, body)
+    assert row["payload"]["session_id"] == "ses_1" and row["payload"]["cwd"] == str(engagement)
+    assert row["payload"].get("tool_use_id") == ("msg_1/call-1" if named else None)
     assert str(spool) in result.stderr
+    assert not list(tmp_path.glob(".vigil-activity-unrecorded*"))
 
 
 def test_compaction_contract_does_not_stall_other_sessions(tmp_path):
@@ -770,8 +1051,10 @@ def test_activity_queued_at_exit_is_still_written_in_order(tmp_path, runtime):
     time.sleep(0.5)
     assert [row["tool_use_id"] for row in _rows(rows, 3)] == ["m/call-0", "m/call-1", "m/call-2"]
     assert [row["tool_input"]["command"] for row in written] == ["nmap acme.example", "dig acme.example", "whoami"]
-    kept = [json.loads(line) for line in (tmp_path / ".vigil-activity-unrecorded.jsonl").read_text().splitlines()]
-    assert [row["payload"]["tool_use_id"] for row in kept] == ["m/call-0", "m/call-1", "m/call-2"]
+    kept = _spool_rows(tmp_path / "acme/.vigil-activity-unrecorded.jsonl")
+    assert [row["payload"]["tool_use_id"] for row, _ in kept] == ["m/call-0", "m/call-1", "m/call-2"]
+    for row, body in kept:
+        _assert_spool_row(row, body)
     deadline = time.monotonic() + 5
     while list(spool.iterdir()) and time.monotonic() < deadline:
         time.sleep(0.05)
@@ -1022,7 +1305,8 @@ def test_the_first_call_reads_the_catalog_for_a_later_mcp_row(tmp_path):
 
 # --- dispatch binding and the end-of-task report ------------------------------------------
 
-def _dispatch_fixture(tmp_path, *, binding=None, mode="web", handoff=None, leases=(), reads_fail=False):
+def _dispatch_fixture(tmp_path, *, binding=None, mode="web", handoff=None, leases=(), reads_fail=False,
+                      bind_error=None):
     agent = tmp_path / "agent"
     (agent / "scripts/hooks").mkdir(parents=True)
     (agent / "scripts/hooks/post-tool-log.sh").write_text("#!/bin/sh\ncat >/dev/null\n")
@@ -1050,6 +1334,10 @@ if {reads_fail!r} and verb not in (["agent", "get"], ["agent", "bind-client-hand
 if verb == ["agent", "get"]:
     print(json.dumps({row!r}))
 elif verb == ["agent", "bind-client-handle"]:
+    bind_error = {bind_error!r}
+    if bind_error is not None:
+        print(bind_error, file=sys.stderr)
+        sys.exit(1)
     print(json.dumps({{"binding": {{"binding_version": 1}}, "superseded": None, "already_bound": False}}))
 elif sys.argv[2] == "fetch" and sys.argv[3] == "dispatch-handoffs/acme-recon-1":
     if {handoff!r} is None:
@@ -1279,6 +1567,35 @@ def test_dispatch_status_fails_open_with_manual_checks(tmp_path):
     assert ["agent", "render-handoff"] in verbs and ["code-dispatch", "list"] in verbs
     # Bounded: one attempt per read, no polling.
     assert len([call for call in _calls(calls) if call[1:3] == ["code-dispatch", "list"]]) <= 1
+
+
+def test_dispatch_status_checks_name_the_bound_helper_when_state_is_unreadable(tmp_path):
+    context, _, launch, helper = _dispatch_fixture(tmp_path, mode="code")
+    sessions = {"ses_root": {"id": "ses_root", "agent": "operator"},
+                "ses_child": {"id": "ses_child", "parentID": "ses_root", "agent": "recon-specialist"}}
+    log = _host(RUNTIME, env={"VIGIL_CLIENT_CONTEXT": str(context)}, sessions=sessions,
+        steps=[{"hook": "session.prompt", "event": {"sessionID": "ses_child", "messageID": "m",
+                                                   "prompt": {"text": launch}, "delivery": "steer"}},
+               {"contexts": {"ses_child": [{"id": "msg_a", "type": "assistant", "content": []}]}},
+               # The engagement state turns unreadable after the dispatch was bound.
+               {"write": {"path": str(tmp_path / "acme/scope.json"), "text": "{"}},
+               {"hook": "session.experimental.idle", "event": {"sessionID": "ses_child", "background": []}}])
+    _, _, status = _report(log)
+    assert status["verified"] is False
+    verbs = [_argv(command, helper)[:2] for command in status["check"]]
+    assert ["agent", "render-handoff"] in verbs and ["code-dispatch", "list"] in verbs
+
+
+def test_failed_binding_detail_marks_its_cut_and_logs_the_whole_error(tmp_path):
+    error = "ERROR: " + "".join(f"acme-{index:04d} " for index in range(120))
+    context, _, launch, _ = _dispatch_fixture(tmp_path, bind_error=error)
+    log = _run_child(context, launch=launch)
+    _, report, _ = _report(log)
+    assert report["status"] == "failed"
+    tail = error.strip()[-500:]
+    assert report["detail"].endswith(tail) and error.strip() not in report["detail"]
+    assert str(len(error.strip()) - 500) in report["detail"].removesuffix(tail)
+    assert any(error.strip() in line for line in log["errors"])
 
 
 def test_report_delivery_failure_is_contained(tmp_path):

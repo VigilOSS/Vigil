@@ -165,6 +165,9 @@ def test_start_no_autoprompt_preserves_only_explicit_client_arguments(workspace,
     ("claude", ["--resume", "acme-session"]),
     ("claude", ["--resume=acme-session"]),
     ("claude", ["--resume", "acme-session", "Focus on Acme's parser."]),
+    ("claude", ["-c"]),
+    ("claude", ["--continue"]),
+    ("claude", ["-c", "Focus on Acme's parser."]),
 ])
 def test_resume_starts_preserve_client_arguments_without_automatic_message(workspace, monkeypatch, client, forwarded):
     path = _code_engagement(workspace)
