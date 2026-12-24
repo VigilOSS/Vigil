@@ -99,8 +99,8 @@ tuple, and:
 
 - **Lane and file paths** -- set `prompt_context.lane_file` to the `fetch` JSON (inventory check:
   `agent/operator-core-code.md` "Dispatch"); it also names each lease's `scratch_dir`. Paths
-  resolve beneath the Code Source Identity `snapshot_path`, never the mutable origin. Add the
-  keepalive command `fetch` printed for the claim, which the hunter starts before its first read.
+  resolve beneath the Code Source Identity `snapshot_path`, never the mutable origin. The packet
+  renders the keepalive for those leases from the same file; the hunter starts it before its first read.
 - **Batch theme and slot types** -- the module grouping and each file's Phase 1 slot types.
 - **Applicable vulnerability classes** -- do not type them. `prompt_context.queue_item_ids` (or
   `lane_file`) makes `agent start` render each item's `applicable_vuln_classes`,

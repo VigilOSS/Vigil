@@ -304,6 +304,38 @@ def test_lane_file_manifest_renders_leased_item_scratch_dir(tmp_path: Path):
     assert _dispatch_scratch_relative(queue_item_id=44, lease_token="tok-1").as_posix() in rendered
 
 
+def test_lane_file_manifest_carries_the_keepalive_for_a_fetched_claim(tmp_path: Path):
+    """A lane file that is `code-dispatch fetch` output names its own leases, so
+    the packet hands the hunter the one keepalive that renews them."""
+    import shlex
+
+    lane_file = tmp_path / "lane claims.json"
+    claimed = {"id": 44, "repo_generation": 3, "repo": {"id": 7},
+               "file": {"file_path": "src/a.py", "loc": 12}}
+
+    class BackendClient:
+        def get(self, endpoint):
+            if endpoint.startswith("code/analysis-queue?"):
+                return {"items": [{"id": 44, "file_path": "src/a.py", "repo_generation": 3, "repo_id": 7,
+                                   "status": "processing", "lease_token": "tok-1", "loc": 12,
+                                   "applicable_vuln_classes": []}], "has_more": False}
+            raise AssertionError(f"unexpected endpoint: {endpoint}")
+
+    def render(rows):
+        lane_file.write_text(json.dumps(rows), encoding="utf-8")
+        return "\n".join(agent._lane_file_manifest(
+            lane_file, client=BackendClient(), source_identity=["repo_id: 7", "repo_generation: 3"],
+        ))
+
+    keepalive = (
+        "vigil assess code-dispatch heartbeat --keepalive --claims-file "
+        f"{shlex.quote(str(lane_file.resolve()))} --owner-pid $PPID &"
+    )
+    assert keepalive in render([{**claimed, "agent_name": "code-vuln-hunter-1", "lease_token": "tok-1"}])
+    # A selection without lease identities names no keepalive it could not run.
+    assert "--keepalive" not in render([claimed])
+
+
 def test_backend_queue_manifest_states_the_required_vuln_class_families():
     """`done` enforces applicable_vuln_classes, and the hunter never runs fetch.
 

@@ -86,8 +86,8 @@ receipt fields, anchors, dispositions, and lease verbs. What to carry while you 
 
 - Every result, heartbeat, and closeout carries the fetched `queue_item_id`, `agent_name` (your
   Runtime Identity `agent_id`, never the role name), and `lease_token`. A reclaimed lease rejects
-  results and closeouts, so right after fetch start the one background keepalive command
-  `code-dispatch fetch` prints for the lane. It renews each lease and stops by itself when the
+  results and closeouts, so before your first read start the one background keepalive your
+  packet's lane manifest names (the command `code-dispatch fetch` printed). It renews each lease and stops by itself when the
   item closes, the lease moves, the lane's shell exits, or the dispatch ends, so a dead lane's
   leases go stale for recovery. Use that command rather than a heartbeat loop of your own, so one
   lane can never silence another's heartbeats.

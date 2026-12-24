@@ -11,7 +11,7 @@ from urllib.parse import quote, urlencode
 
 from assess.commands import kali_sweep_orphans
 from assess.commands.code_dispatch import _format_lease_age
-from assess.commands.log_entry import spool_summary
+from assess.commands.log_entry import replay_command, spool_summary
 from assess.commands.operator_checkpoint import (
     render_checkpoint_reference_lines,
     render_intent_lines,
@@ -271,7 +271,10 @@ def run(args) -> None:
             file=sys.stderr,
         )
         raise SystemExit(1)
-    unrecorded = spool_summary(getattr(cfg, "engagement_dir", args.engagement_dir))
+    engagement_dir = str(getattr(cfg, "engagement_dir", args.engagement_dir))
+    unrecorded = spool_summary(engagement_dir)
+    if unrecorded:
+        unrecorded = {**unrecorded, "replay": replay_command(engagement_dir)}
     if as_json:
         if unrecorded:
             print(f"WARN: {_unrecorded_activity_line(unrecorded)}", file=sys.stderr)
@@ -289,7 +292,7 @@ def _unrecorded_activity_line(summary: dict) -> str:
     since = f" since {summary['since']}" if summary.get("since") else ""
     return (
         f"{summary['rows']} activity row(s) a logging hook could not confirm recorded{since} "
-        f"are unrecorded (spool: {summary['path']}); replay them with `vigil assess log --replay`"
+        f"are unrecorded (spool: {summary['path']}); replay them with `{summary['replay']}`"
     )
 
 

@@ -4233,13 +4233,10 @@ def bulk_create_queue_items(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="queue request contains duplicate file IDs",
         )
+    # An omitted priority takes the file's stored analysis_priority (the value
+    # classification computed or accepted); a supplied one must equal it.
     submitted_priorities: list[int | None] = []
     for item in items:
-        if normalized_mode == "initial" and item.get("priority") is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="every initial queue item requires an integer priority",
-            )
         priority = (
             None
             if item.get("priority") is None

@@ -478,6 +478,16 @@ def _run_logging_hook(eng_dir: str, payload: dict[str, Any], identity_digest: st
     )
 
 
+def _engagement_status(eng_dir: str) -> str:
+    """scope.json's status, the field the logging hook reads before recording."""
+    try:
+        scope = json.loads((Path(eng_dir) / "scope.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "unreadable"
+    status = scope.get("status") if isinstance(scope, dict) else None
+    return status if isinstance(status, str) and status else "unset"
+
+
 def _replay_row(
     client: AssessmentClient, eng_dir: str, row: dict[str, Any], digest: str
 ) -> tuple[str, str]:
@@ -487,6 +497,13 @@ def _replay_row(
         return "kept", "payload is not a logging-hook input"
     if _is_recorded(client, digest):
         return "already_recorded", ""
+    status = _engagement_status(eng_dir)
+    if status != "in_progress":
+        # The logging hook records only while the engagement is in progress.
+        return "kept", (
+            f"the logging hook records only while scope.json status is in_progress, and "
+            f"scope.json status is {status}"
+        )
     # The hook keeps a claim per native call and skips a claimed call. The
     # backend just proved this call unrecorded, so a claim left behind by a
     # write that timed out is stale.
@@ -521,7 +538,8 @@ def _append_lines(path: Path, lines: list[str]) -> None:
         handle.write("".join(f"{line}\n" for line in fresh))
 
 
-def _replay_command(eng_dir: str) -> str:
+def replay_command(eng_dir: str) -> str:
+    """The replay command for an engagement's own spool, runnable from any directory."""
     return f"vigil assess --engagement-dir {shlex.quote(eng_dir)} log --replay"
 
 
@@ -546,6 +564,20 @@ def _spool_to_replay(eng_dir: str, named: str) -> Path:
     return path.parent.resolve() / SPOOL_NAME
 
 
+def _replay_owner_alive(work: Path) -> bool:
+    """Whether the replay that claimed *work* (``<spool>.replay-<pid>``) still runs."""
+    suffix = work.name.rsplit("-", 1)[-1]
+    if not suffix.isdigit() or int(suffix) == os.getpid():
+        return False
+    try:
+        os.kill(int(suffix), 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 def _replay(engagement_dir_flag: str | None, named_spool: str = "") -> None:
     """Replay a spool; keep what is still unrecorded in the engagement's spool and exit 1 if any is."""
     cfg = load_config(engagement_dir_flag)
@@ -558,8 +590,11 @@ def _replay(engagement_dir_flag: str | None, named_spool: str = "") -> None:
         fail(label, f"refusing to read the symlinked spool {source}")
     # Take the spool away from the writers first: a hook that fails during the
     # replay starts a fresh spool, and a work file a crashed replay left behind is
-    # picked up again.
-    work_files = sorted(source.parent.glob(f"{SPOOL_NAME}.replay-*"))
+    # picked up again. A replay still running owns its own work file.
+    work_files = sorted(
+        work for work in source.parent.glob(f"{SPOOL_NAME}.replay-*")
+        if not _replay_owner_alive(work)
+    )
     if source.is_file():
         claimed = source.with_name(f"{SPOOL_NAME}.replay-{os.getpid()}")
         os.replace(source, claimed)
@@ -627,6 +662,6 @@ def _replay(engagement_dir_flag: str | None, named_spool: str = "") -> None:
         fail(
             label,
             f"{counts['kept']} row(s) are still unrecorded and stay in {home}{detail}. "
-            f"Check the backend with `vigil orchestrator status`, then re-run `{_replay_command(eng_dir)}`; "
+            f"Check the backend with `vigil orchestrator status`, then re-run `{replay_command(eng_dir)}`; "
             "it is idempotent, so a row recorded meanwhile is not recorded twice.",
         )

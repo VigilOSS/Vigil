@@ -124,10 +124,11 @@ candidates.
 
 **Step 11 — API surface**: OpenAPI/Swagger paths and GraphQL endpoints (POST `{__typename}`).
 
-**Step 12 — recon to hypothesis.** Record each lead the fingerprints suggest (proxy or framework
-leakage, protected admin routes, version strings, shared cookie scope, odd host routing) as a
-surface candidate with the evidence behind it, so Phase 4 dispatches on it instead of
-rediscovering it.
+**Step 12 — recon to hypothesis.** Record each lead the fingerprints suggest as a surface candidate
+with the evidence behind it, so Phase 4 dispatches on it instead of rediscovering it: proxy or
+framework leakage (route normalisation, cache confusion, trust-boundary mistakes), protected
+admin or internal routes (escalation paths), version strings and error traces, and shared cookie
+scope, API prefixes or odd host routing (cross-app chains, auth-context drift).
 
 ## What to Record
 

@@ -11,7 +11,8 @@
 #     `str_replace`/`insert`/`undo_edit` -> Edit, `view` is a read);
 #   - `delegate`, the specialist dispatch tool -> Agent;
 #   - any other `<extension>__<tool>` (an MCP extension tool) -> mcp__<extension>__<tool>;
-#   - read-only tools (`tree`, `read_image`, a `text_editor` view) are not logged.
+#   - read-only tools (`tree`, `read_image`, a `text_editor` view) are not logged;
+#   - Goose's `session_id` and `tool_call_id` become the call identity the logger keys on.
 # In goose v1.38.0 the builtin tool names are bare (verified by a live run); the
 # `developer__` forms are the doc and older-build spellings.
 #
@@ -30,7 +31,8 @@ reshaped="$(printf '%s' "$payload" | jq -c '
   (.tool_name // "") as $name
   | ($name | sub("^developer__"; "")) as $tool
   | {cwd: (.working_dir // .cwd // ""), hook_event_name: (.event // .hook_event_name // ""),
-     tool_use_id: (.tool_use_id // .call_id // ""),
+     session_id: (.session_id // null),
+     tool_use_id: (.tool_use_id // .tool_call_id // .call_id // ""),
      tool_response: (.tool_response // .tool_output // .output // {})} as $common
   | (.tool_input // {}) as $in
   | ($in.path // $in.file_path // $in.file // "") as $path

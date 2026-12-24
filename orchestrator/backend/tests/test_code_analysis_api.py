@@ -15628,6 +15628,83 @@ def test_initial_queue_retry_updates_pending_row_without_duplication(client, iso
     }
 
 
+def test_code_dispatch_queue_without_priority_queues_at_the_classified_priority(
+    client, isolate_settings, monkeypatch, tmp_path, capsys
+):
+    """An architect who omits both the classification priority and the queue
+    priority gets the computed analysis_priority on the queue row, through the
+    real CLI and backend."""
+    engagement_key = "2026-08-05-queue-contract-omitted-priority"
+    repo = _seed_repo(
+        client, isolate_settings, engagement_key, repo_key="queue-omitted-priority"
+    )
+    base = f"/engagements/{engagement_key}/assessment"
+    file_row = next(
+        row
+        for row in _create_files(client, engagement_key, int(repo["id"]))
+        if row["file_path"] == "src/parser.py"
+    )
+    classified = client.post(
+        f"{base}/code/files/bulk-classify",
+        json={
+            "classifications": [
+                {
+                    "file_id": file_row["id"],
+                    "classification": "high",
+                    "role": "parser",
+                    "slot_types": ["NETWORK-INPUT"],
+                    "context_tags": [],
+                    "entry_point_hops": 0,
+                }
+            ]
+        },
+    )
+    assert classified.status_code == 200, classified.text
+    stored = client.get(f"{base}/code/files/{file_row['id']}").json()
+    expected_priority = int(stored["analysis_priority"])
+
+    class BackendClient:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def get(self, endpoint: str):
+            response = client.get(f"{base}/{endpoint}")
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        def post(self, endpoint: str, payload, *, read_timeout=None):
+            response = client.post(f"{base}/{endpoint}", json=payload)
+            assert response.status_code == 201, response.text
+            return response.json()
+
+    queue_path = tmp_path / "queue-without-priority.json"
+    queue_path.write_text(
+        json.dumps([{"file_id": file_row["id"], "batch_theme": "parsers"}]),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(code_dispatch, "AssessmentClient", BackendClient)
+    cfg = SimpleNamespace(
+        base_url="http://example.test",
+        engagement_key=engagement_key,
+        engagement_dir=str(tmp_path),
+    )
+    code_dispatch._queue(cfg, str(queue_path))
+
+    assert "inserted=1" in capsys.readouterr().out
+    with db_module.get_connection() as connection:
+        (priority,) = connection.execute(
+            "SELECT priority FROM code_analysis_queue WHERE file_id = ?",
+            (file_row["id"],),
+        ).fetchone()
+    assert priority == expected_priority
+
+
 def test_initial_queue_duplicate_file_ids_roll_back_whole_batch(client, isolate_settings):
     engagement_key, _, file_row = _seed_queue_contract_file(
         client, isolate_settings, "duplicate-batch"
@@ -15694,7 +15771,7 @@ def test_queue_priority_mismatch_rejects_whole_batch_before_mutation(
     assert count == 0
 
 
-def test_initial_queue_requires_explicit_priority(client, isolate_settings):
+def test_initial_queue_without_priority_uses_the_stored_analysis_priority(client, isolate_settings):
     engagement_key, _, file_row = _seed_queue_contract_file(
         client, isolate_settings, "missing-priority"
     )
@@ -15702,13 +15779,16 @@ def test_initial_queue_requires_explicit_priority(client, isolate_settings):
         f"/engagements/{engagement_key}/assessment/code/analysis-queue",
         json={"mode": "initial", "items": [{"file_id": file_row["id"]}]},
     )
-    assert response.status_code == 422, response.text
+    assert response.status_code == 201, response.text
+    assert response.json()["inserted"] == 1
     with db_module.get_connection() as connection:
-        count = connection.execute(
-            "SELECT COUNT(*) FROM code_analysis_queue WHERE file_id = ?",
-            (file_row["id"],),
-        ).fetchone()[0]
-    assert count == 0
+        priorities = [
+            row[0] for row in connection.execute(
+                "SELECT priority FROM code_analysis_queue WHERE file_id = ?",
+                (file_row["id"],),
+            ).fetchall()
+        ]
+    assert priorities == [80]
 
 
 def test_queue_batch_rolls_back_when_later_item_normalization_fails(

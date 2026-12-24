@@ -17,8 +17,7 @@ Import contracts from their owner; pin standalone mirrors with regressions.
   A schema without a spec is hand-written. See: `orchestrator/backend/tests/test_schema_generation.py`.
 - `agent/scripts/assess/lib/vuln_taxonomy.py` owns classes, families, bucket/surface mappings,
   and skill mappings. See: `orchestrator/backend/tests/test_vuln_taxonomy.py`. `depth_ledger.py:_GENERIC_FAMILIES`
-  mirrors its `GENERIC_COVERAGE_FAMILIES` (`test_generic_coverage_family_mirror.py`). `CLASS_TO_TECHNIQUE` reverses
-  `TECHNIQUE_TO_CLASS`; `skill_default_techniques` gives the `--technique` tags a packet's skills block prints.
+  mirrors its `GENERIC_COVERAGE_FAMILIES` (`test_generic_coverage_family_mirror.py`).
 - `agent/scripts/assess/lib/classify_buckets.py:INERT_TYPES` owns inert work-item types;
   `agent/scripts/assess/commands/dispatch/work_items.py` mirrors the backend-side predicate.
 - `classify_buckets.py:_BUCKETS` owns URL bucket scoring and skip tags.
@@ -181,6 +180,9 @@ Import contracts from their owner; pin standalone mirrors with regressions.
 - `standard-hooks.js` and `assessment-hooks.js` mirror spool `CLAIM`/`DRAIN`; see `test_opencode2_plugin.py`.
 - `orchestrator/frontend/src/components/record/RecordView.tsx` is the one detail view: Submissions, Proof work
   (`?proof={slug}`) and Activity (`activity/ActivityRecord.tsx`, `?entry={id}`) open in it; `App.tsx` parses the routes.
+- `app/browser_ingress.py` validates HTTP/WebSocket Host and Origin; `orchestrator/frontend/vite.config.ts` keeps both.
+- `artifact_index.py:prepared_artifact_health` owns root-pinned evidence observations; `state_manager/proofs.py` prepares
+  it before finding writes and reconciles file identities and receipt ownership before commit.
 - `src/vigil_cli/engagements.py:CLIENT_PROVIDER_KEY` and `CLIENT_MESSAGE_FLAGS` own client launch
   identity. Generated launchers and preflight consume them.
 - `src/vigil_cli/image_freshness.py` owns the content-digest mechanism every freshness check uses (never mtime).
@@ -216,6 +218,8 @@ Import contracts from their owner; pin standalone mirrors with regressions.
   owns the outcome vocabulary; `command_run_queries.py` reads old `noop` as `already_present`.
 - `lib/config.py:input_path` types every file/directory input: `cli.py` runs `resolve_input_path_arguments`, so a relative
   path absent from the cwd resolves under the engagement directory. See: `test_engagement_relative_input_paths.py`.
+- `src/vigil_cli/runtime.py:NUCLEI_TEMPLATES_DIR` holds the templates a fresh runtime downloads and
+  `kali nuclei --update-templates` refreshes.
 - `agent/.opencode/plugin/assessment-hooks.js:resolveDispatch` binds an OpenCode specialist to its packet-verified dispatch
   (`agent bind-client-handle`); `statusReport` builds `Vigil dispatch status:` (handoff, held leases, next commands).
 - `agent/scripts/assess/lib/vocabulary.py:word_folder` mirrors `api/assessment.py:folded_vocabulary` (case and
@@ -250,7 +254,6 @@ Import contracts from their owner; pin standalone mirrors with regressions.
 - `render-operator-prompts.sh` renders native assessment command/role assets under
   `agent/.opencode/assessment` and `agent/.zcode/assessment`; `assessment_clients.py`
   stages their immutable workspace/plugin consumers separately from other workflow assets.
-- `agent/scripts/assess/lib/contracts.py` renders engagement binding into every contract's `--notes` view.
 - `src/vigil_cli/client_rosters.py` links those wrapper trees into an engagement as per-entry symlinks, so no stale copy exists and an operator-authored command of the same name wins.
 - `api/assessment.py` and `api/code_analysis.py` feed the generated `agent/schemas/*.json` through `scripts/generate_agent_schemas.py` (`--check` for drift).
 - `agent/scripts/assess/lib/treesitter_index.py` owns parsing and dispatch;
@@ -287,8 +290,8 @@ Prompt-defined durable artifacts are executable contracts, not prose-only change
   `agent/phases/code-phase-1-classify-map.md`; code dispatch normalizes, `api/code_analysis.py`
   validates `list[str]`) and the `call-graph.json`, `attack-hypotheses.json`, `cve-bug-shapes.jsonl`
   contracts later code dispatches consume; `code-history check-shapes` checks the last.
-- `code_analysis.py:computed_analysis_priority` owns `analysis_priority` (classify fills an omitted one); a supplied
-  queue `priority` must equal it, and drift rejects the whole batch before mutation.
+- `code_analysis.py:computed_analysis_priority` owns `analysis_priority` (classify fills an omitted one); queue `priority`
+  defaults to it, a supplied one must equal it, and drift rejects the whole batch.
 - `code_analysis.py:current_variant_parent_set` (`GET code/variant-parents`) owns the root set a variant dispatch freezes.
   Readiness blockers list `sample_paths|sample_slugs|sample_item_ids`, `omitted` and `full_list` (`full_lists=true` uncaps).
 - `vigil assess fuzz` (`commands/fuzz.py`) stages `agent/scripts/fuzz/runtime_driver.py` per engagement by content
@@ -304,20 +307,15 @@ Prompt-defined durable artifacts are executable contracts, not prose-only change
 - `agent/scripts/assess/lib/findings.py:_AGENT_PREFIX_MAP` owns finding prefixes with
   `state_manager/findings.py:_FINDING_PREFIX_BY_SOURCE`;
   a new finding-recording agent needs both maps and the applicable operator prompt table.
-- `api/assessment.py:_RUN_CHILD_LISTERS` (13 run-child reads), `_ENGAGEMENT_LIST_ROUTES`
-  (12 whole-engagement reads) and `api/intel.py:_INTEL_LIST_ROUTES` (10 intel reads) own the
-  registration of those list routes; a new one is a table row, not a decorator. Each table's
-  registration POSITION is load-bearing twice over: FastAPI matches in declaration order, so a
-  literal path must register ahead of a parameterised sibling (`/finding-groups/{root_slug}`,
-  `/blocked-techniques/history`), and it builds the OpenAPI `paths` mapping in registration
-  order, so `_RUN_CHILD_LISTERS` registers after its sibling POST handlers to keep each path
-  item listing `post` before `get`.
-- `api/query_params.py:DeclaredQueryParamsRoute` is the `route_class` of every `api/*.py` router,
-  so every mounted GET route, table-registered ones included, refuses an undeclared query key with
-  400 naming the unknown and accepted keys. The accepted set is read off the route signature and
-  its sub-dependencies by alias; a route that reads `request.query_params` directly must declare
-  those keys as parameters, or they are refused. `reject_unknown_query_params` is the same check as
-  a per-route dependency (`main.py`'s `/healthz` and `/readyz`).
+- `api/assessment.py:_RUN_CHILD_LISTERS` (13 run-child reads), `_ENGAGEMENT_LIST_ROUTES` (12 whole-engagement reads)
+  and `api/intel.py:_INTEL_LIST_ROUTES` (10 intel reads) own those list routes; a new one is a table row, not a decorator.
+  Registration order is load-bearing: FastAPI matches in declaration order, so a literal path registers ahead of its
+  parameterised sibling (`/finding-groups/{root_slug}`, `/blocked-techniques/history`), and `_RUN_CHILD_LISTERS`
+  registers after its sibling POST handlers so each OpenAPI path item lists `post` before `get`.
+- `api/query_params.py:DeclaredQueryParamsRoute` is the `route_class` of every `api/*.py` router: every mounted GET
+  (table rows too) refuses an undeclared query key with 400 naming the unknown and accepted keys, read
+  off the route signature and sub-dependencies by alias, so a route reading `request.query_params` directly must declare
+  those keys. `reject_unknown_query_params` is the per-route form (`main.py` `/healthz`, `/readyz`).
 - `CommandContract.variants` (`ContractVariant`) — an action documented on its command's contract (`code-dispatch done`) must be a variant with a usage line that runs it, or `vigil assess contract <verb> <action>` refuses it. See: `agent/scripts/assess/tests/test_contract_compact_view.py`.
 - `code_analysis_support.py:_analysis_repo_sql` / `_analysis_repo_files_sql`
   — every query counting an OBLIGATION over `code_files` must carry one, or a `reference` repository

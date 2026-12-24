@@ -2565,9 +2565,9 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             ("closing finding/suspicious before recording evidence", "record the same-disposition result with evidence or evidence_ref under the active lease first"),
             ("closing clean without notes", "summarize the reviewed paths and guards in non-empty closeout notes"),
             ("closing skipped without a standard --skip-reason", "pass " + ", ".join(CODE_SKIP_REASONS) + "; a medium, high or critical file cannot be skipped, so review it and close it clean, finding or suspicious"),
-            ("bare id array in a queue/reanalyze file", "`[412, 413]` is refused with \"Queue items must be JSON objects\"; every item is an object naming one file — `[{\"file_id\": 412, \"priority\": 95}]`, or on reanalyze `[{\"queue_item_id\": 1187}]`"),
+            ("bare id array in a queue/reanalyze file", "`[412, 413]` is refused with \"Queue items must be JSON objects\"; every item is an object naming one file — `[{\"file_id\": 412}]`, or on reanalyze `[{\"queue_item_id\": 1187}]`"),
             ("releasing a lease instead of closing it", "`release` is not a disposition and earns no coverage credit; only use it when another lane owns the file, and close work you actually did with `done`, `error` or `needs-context`"),
-            ("analysis_priority", "queue payloads require explicit `priority`; copy the file's current `analysis_priority` exactly because the backend rejects any mismatch transactionally."),
+            ("a queue priority that differs from analysis_priority", "omit `priority` and the backend queues the file at its stored `analysis_priority`; a supplied value must equal it exactly, and one mismatch rejects the whole batch before any write"),
             ("missing resolution_note", "accepted trigger gaps need a durable rationale"),
             ("using resolve-triggers for pending source that exists", "use requeue-triggers when the target file is available and needs analysis"),
             (Scoped("scraping queue IDs out of insertion output", "queue", "list", "fetch"), "`code-dispatch list --ids-only` pages every current row; insertion output caps at 200"),
@@ -2581,7 +2581,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             ContractVariant(
                 "queue",
                 fields=(
-                    "priority on every item: copy the file's current analysis_priority exactly",
+                    "optional priority per item: omitted, the backend uses the file's stored analysis_priority; a supplied value must equal it",
                     _CODE_DISPATCH_ITEM_SHAPE,
                 ),
                 examples=(
@@ -2594,8 +2594,8 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
                             "the refund amount is recomputed from the request instead of the stored order",
                         ],
                         "items": [
-                            {"file_id": 412, "priority": 95},
-                            {"file_id": 413, "priority": 82},
+                            {"file_id": 412},
+                            {"file_id": 413},
                         ],
                     },
                 ),

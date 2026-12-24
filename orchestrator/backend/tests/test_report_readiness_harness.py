@@ -250,6 +250,8 @@ def test_s21_web_draft_finding_is_advisory_with_slug(client, eng) -> None:
     assert "finding verify HR-002 --status false_positive" in advisory["detail"]
     assert "--counter-check-file" in advisory["detail"]
     assert "--proof-receipt-id" in advisory["detail"]
+    # A real but deliberately unreported lead is a legitimate draft, not a false positive.
+    assert "leave it parked" in advisory["detail"]
     assert not any(
         row["kind"] == "draft_finding_needs_disposition" and row["slug"] == "HR-002"
         for row in body["blockers"]

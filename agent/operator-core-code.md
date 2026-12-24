@@ -208,8 +208,9 @@ verdict itself (`code-phase-3-verify-variant.md` "Operator-authority terminal ve
 - **Hand-back.** `code-dispatch release <item-id> <agent-id> <lease-token> --reason <why>` is the
   specialist-side hand-back for work a lane cannot review; it supersedes that attempt's receipts, so
   when `code-dispatch progress` shows receipts worth keeping, `adopt-lease` moves them instead.
-- **Ownership.** `code-dispatch fetch` prints the one background keepalive that holds its claims;
-  pass it in that lane's dispatch so the specialist starts it first, from its own shell. Each lease stops on its own when its item closes or the lease
+- **Ownership.** `code-dispatch fetch` prints the one background keepalive that holds its claims, and a
+  lane whose `prompt_context.lane_file` is that fetch JSON gets the same command in its packet, which the
+  specialist starts first, from its own shell. Each lease stops on its own when its item closes or the lease
   moves, and the keepalive also stops when its client exits, its dispatch is no longer in progress,
   or after four hours, so closing a dead lane's dispatch lets its leases go stale for
   `reset-stale`/`adopt-lease`. To hold leases for lanes that cannot renew their own, run one
@@ -290,8 +291,9 @@ short `launch_message` naming the dispatch_id and the packet, which the speciali
 `vigil assess agent packet <agent-id>`: send only that message to a fresh specialist with the
 registered role selected (`fork_turns: none` where exposed), never a second prompt carrying the
 packet contents. `agent start` refuses, before recording anything, a code dispatch whose
-`authorized_phase` it cannot establish and a code role whose repository has no current threat model
-(`code-architect` excepted); each refusal names what is missing. Proof work
+`authorized_phase` it cannot establish and a code role (or exploit-developer/source-analyzer in code
+mode) whose repository has no current threat model (`code-architect` excepted); each refusal names
+what is missing. Proof work
 uses its `proof-work claim` receipt's `launch.launch_message` instead of `agent start`. Bind the
 native handle with `agent bind-client-handle` unless the `Vigil dispatch binding:` line reports `bound`
 or `already_bound` (OpenCode: a separate Vigil note in this session), and wait for the result in the

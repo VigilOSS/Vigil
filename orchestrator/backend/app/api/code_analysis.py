@@ -320,6 +320,8 @@ class QueueItemRecord(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     file_id: StrictPositiveId
+    # Omitted (or null), the row takes the file's stored analysis_priority, the
+    # value classification computed or accepted. A supplied value must equal it.
     priority: int | None = Field(default=None, strict=True, ge=0, le=100)
     batch_theme: str = Field(default="", max_length=256)
     slot_types: list[CodeSlotType] = Field(default_factory=list)
@@ -339,8 +341,6 @@ class QueueItemsBulkCreateRequest(BaseModel):
         self.reason = self.reason.strip()
         if self.mode == "reanalysis" and not self.reason:
             raise ValueError("reason is required when mode=reanalysis")
-        if self.mode == "initial" and any(item.priority is None for item in self.items):
-            raise ValueError("every initial queue item requires priority")
         if self.mode == "initial" and any(
             item.supersedes is not None for item in self.items
         ):

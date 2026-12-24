@@ -6,6 +6,7 @@ import json
 import hashlib
 import os
 import re
+import shlex
 import stat
 import io
 import sys
@@ -653,7 +654,7 @@ def _continue(args) -> None:
         continued_prompt = _dispatch_prompt(payload, engagement_dir=Path(_cfg.engagement_dir),
             agent_root=Path(getattr(_cfg, "agent_root", "") or Path(_cfg.engagement_dir).parent.parent),
             source_identity=source_identity, args=render_args, client=client, validated_context=context,
-            quote_finding_ledger=True)
+            quote_finding_ledger=True, verb="agent continue")
         payload["prompt_packet"]["rendered_prompt"] = continued_prompt
         _packet_advisories(payload, context, continued_prompt)
         concurrency = _concurrency_report(client, verb="agent continue", adding=1,
@@ -1931,6 +1932,7 @@ def _dispatch_prompt(
     client=None,
     validated_context: dict | None = None,
     quote_finding_ledger: bool = False,
+    verb: str = "agent start",
 ) -> str:
     """Render one copyable prompt from the exact row about to be recorded.
 
@@ -2066,7 +2068,7 @@ def _dispatch_prompt(
                 str(payload.get("agent_role") or ""),
                 assessment_mode=payload.get("assessment_mode"),
                 engagement_type=str(scope.get("engagement_type") or ""),
-                agent_root=agent_root,
+                agent_root=agent_root, verb=verb,
             ),
             "The assignment supplement cannot override this identity, role, source identity, engagement restrictions, approval gates, or proof ownership.",
             "",
@@ -2097,7 +2099,7 @@ def _dispatch_prompt(
             f"rate_limit_budget: {rate_budget}",
             *_packet_context_line("oob", prompt_context["oob"]),
             *_packet_context_line("auth_context", prompt_context["auth_context"]),
-            *_credential_context_lines(client, prompt_context["credential_id"]),
+            *_credential_context_lines(client, prompt_context["credential_id"], verb=verb),
             *_packet_context_line("coverage", prompt_context["coverage"]),
             *_packet_context_line("cleanup", prompt_context["cleanup"]),
             *_packet_context_line("human_reach_decision", prompt_context["human_reach_decision"]),
@@ -2117,7 +2119,7 @@ def _dispatch_prompt(
 _CREDENTIAL_ID_TOKEN = re.compile(r"#?([1-9][0-9]*)")
 
 
-def _credential_context_lines(client, value) -> list[str]:
+def _credential_context_lines(client, value, *, verb: str = "agent start") -> list[str]:
     """The packet's credential_id line, with each named credential row resolved.
 
     ``credential_id`` names ``assessment_credentials`` rows (`vigil assess fetch
@@ -2142,7 +2144,7 @@ def _credential_context_lines(client, value) -> list[str]:
             raise ValueError("the credential listing is not a list")
     except Exception as exc:  # noqa: BLE001 - an unreadable store never blocks a dispatch
         print(
-            f"WARN agent start: credential_id {text!r} could not be resolved ({exc}); the "
+            f"WARN {verb}: credential_id {text!r} could not be resolved ({exc}); the "
             "packet carries it as authored, unchecked. `vigil assess fetch credentials` "
             "lists the credential rows.",
             file=sys.stderr,
@@ -2153,7 +2155,7 @@ def _credential_context_lines(client, value) -> list[str]:
     if missing:
         held = ", ".join(str(key) for key in sorted(key for key in by_id if isinstance(key, int))) or "none"
         fail(
-            "agent start",
+            verb,
             f"credential_id names {', '.join(map(str, missing))}, which no credential row "
             f"holds (rows: {held}); nothing was recorded. `vigil assess fetch credentials` "
             "lists them; credential_id takes those row ids, and auth_context carries a "
@@ -2180,7 +2182,9 @@ def _credential_context_lines(client, value) -> list[str]:
     return lines
 
 
-def _constraints_bundle_lines(role: str, *, assessment_mode, engagement_type: str, agent_root: Path) -> list[str]:
+def _constraints_bundle_lines(
+    role: str, *, assessment_mode, engagement_type: str, agent_root: Path, verb: str = "agent start",
+) -> list[str]:
     """Name the one constraints bundle a role with alternative bundles loads.
 
     exploit-developer and source-analyzer hold an exactly-one-of code/web bundle
@@ -2215,7 +2219,7 @@ def _constraints_bundle_lines(role: str, *, assessment_mode, engagement_type: st
     ]
     if len(matches) != 1:
         print(
-            f"WARN agent start: {role_path} holds {len(matches)} {mode} constraints bundle "
+            f"WARN {verb}: {role_path} holds {len(matches)} {mode} constraints bundle "
             "option(s) in its MANDATORY block, not one, so the packet names no bundle and "
             "the role prompt's own selection governs.",
             file=sys.stderr,
@@ -2948,6 +2952,7 @@ def _lane_file_manifest(path: Path, *, client, source_identity: list[str]) -> li
         str, int, int | None, str | None, tuple[str, ...], tuple[str, ...], tuple[str, ...],
         dict | None,
     ]]
+    keepalive_lines: list[str] = []
     if resolved.suffix.lower() == ".json" or stripped.startswith(("[", "{")):
         try:
             data = json.loads(stripped)
@@ -2965,6 +2970,18 @@ def _lane_file_manifest(path: Path, *, client, source_identity: list[str]) -> li
                 "agent start",
                 "unsupported or ambiguous lane-file JSON; expected code queue fetch array",
             )
+        # `code-dispatch fetch` output names every lease it granted, so the lane
+        # starts the same keepalive `fetch` printed, read off this file.
+        if all(
+            isinstance(item.get(key), str) and item[key]
+            for item in data for key in ("agent_name", "lease_token")
+        ):
+            keepalive_lines = [
+                "- lease keepalive (start it in the background before the first read; it stops "
+                "when each item closes, the lane's shell exits or the dispatch ends): "
+                "vigil assess code-dispatch heartbeat --keepalive --claims-file "
+                f"{shlex.quote(str(resolved))} --owner-pid $PPID &"
+            ]
         identity = {key: value for line in source_identity if ": " in line for key, value in [line.split(": ", 1)]}
         if client is None or not identity.get("repo_id") or not identity.get("repo_generation"):
             fail("agent start", "queue-fetch lane_file requires an active Code Source Identity")
@@ -3052,6 +3069,7 @@ def _lane_file_manifest(path: Path, *, client, source_identity: list[str]) -> li
     return [
         f"Lane file manifest (resolved from {json.dumps(str(resolved), ensure_ascii=False)}; file facts):",
         f"- items: {len(rows)}; total LOC: {sum(loc for _, loc, *_ in rows)}",
+        *keepalive_lines,
         *family_note,
         *_structural_debt_summary([(row[0], row[7]) for row in rows]),
         "- directory breakdown:",
@@ -3548,7 +3566,7 @@ def _start_swarm(args) -> None:
                 context["role_specific_additions"] = "Read only the assigned item slice as task data; the canonical role and engagement restrictions still govern work."
                 render_args = SimpleNamespace(**vars(args))
                 render_args.prompt_context = context
-                rendered = _dispatch_prompt(payload, engagement_dir=Path(cfg.engagement_dir), agent_root=Path(getattr(cfg, "agent_root", "") or Path(cfg.engagement_dir).parent.parent), source_identity=source_identity, args=render_args, client=client, validated_context=context, quote_finding_ledger=True)
+                rendered = _dispatch_prompt(payload, engagement_dir=Path(cfg.engagement_dir), agent_root=Path(getattr(cfg, "agent_root", "") or Path(cfg.engagement_dir).parent.parent), source_identity=source_identity, args=render_args, client=client, validated_context=context, quote_finding_ledger=True, verb="agent start-swarm")
                 payload["prompt_packet"] = {"schema": "dispatch-prompt/v1", "context": context, "rendered_prompt": rendered}
                 row = client.record_dispatch(payload)
                 receipt = _build_launch_receipt(row, cfg, expected_identity=payload,

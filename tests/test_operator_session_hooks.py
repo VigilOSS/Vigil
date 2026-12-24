@@ -1986,6 +1986,27 @@ def test_goose_adapter_maps_tools_onto_the_logged_tool_set(tmp_path: Path, goose
     assert reshaped["tool_use_id"] == "call-1"
 
 
+def test_goose_adapter_carries_goose_call_and_session_identity(tmp_path: Path) -> None:
+    """Goose names a call `tool_call_id` in a session; without them every repeat
+    of an identical call would share one payload digest and be recorded once."""
+    capture = tmp_path / "reshaped.json"
+    target = tmp_path / "target.sh"
+    target.write_text(f"#!/bin/bash\ncat > {shlex.quote(str(capture))}\n", encoding="utf-8")
+
+    result = subprocess.run(
+        ["bash", str(GOOSE_ADAPTER), str(target)],
+        input=json.dumps({"tool_name": "shell", "tool_input": {"command": "ls"},
+                          "working_dir": "/work/engagements/acme", "session_id": "goose-session-1",
+                          "tool_call_id": "toolu-7"}),
+        capture_output=True, text=True, timeout=30,
+    )
+
+    assert result.returncode == 0
+    reshaped = json.loads(capture.read_text(encoding="utf-8"))
+    assert reshaped["tool_use_id"] == "toolu-7"
+    assert reshaped["session_id"] == "goose-session-1"
+
+
 # --------------------------------------------------------------------------
 # The unrecorded-activity spool, end to end: the real hook writes the row and
 # spools what it could not confirm, and the real `vigil assess log --replay`

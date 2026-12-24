@@ -2,9 +2,10 @@
 
 Every synchronous kali run records its in-container PID to
 ``/tmp/vigil-pid-<run_uuid>.pid``. This verb reads that file through the runtime
-and signals the process tree rooted at that PID: SIGTERM, then SIGKILL when the
-tree is still alive after a grace. It selects by PID only, never by binary
-name, because parallel lanes share the runtime container.
+and signals the process tree rooted at that PID: SIGTERM, then SIGKILL when any
+process of the tree is still alive after a grace, including a child its root
+left behind. It selects by PID only, never by binary name, because parallel
+lanes share the runtime container.
 
 Before signalling it writes ``<run_uuid>.stop`` beside the run's spill, so the
 run's own recorder finalizes the row ``killed`` rather than reading the
@@ -27,9 +28,11 @@ from assess.lib.config import load_config
 from assess.lib.kali import run_stop_marker
 from assess.lib.kali_runtime_exec import (
     _check_container_running,
-    _container_pid_alive,
     _container_pid_file,
+    _container_pids_alive,
+    _container_tree_pids,
     _read_container_pid,
+    _signal_pids_in_container,
     _signal_tree_in_container,
 )
 
@@ -94,12 +97,12 @@ def _job_owning(client: AssessmentClient, run_id: int) -> dict | None:
     return None
 
 
-def _wait_gone(container: str, pid: int, seconds: float) -> bool | None:
-    """True once the PID is gone, False if still alive at the deadline, None if
-    docker could not tell."""
+def _wait_gone(container: str, pids: list[int], seconds: float) -> bool | None:
+    """True once every PID is gone, False if one is still alive at the deadline,
+    None if docker could not tell."""
     deadline = time.monotonic() + seconds
     while True:
-        alive = _container_pid_alive(container, pid)
+        alive = _container_pids_alive(container, pids)
         if alive is False:
             return True
         if time.monotonic() >= deadline:
@@ -168,13 +171,21 @@ def run(args) -> None:
             "and `vigil assess kali sweep-orphans` finalizes a row left running"
         )
     _write_stop_marker(row, Path(cfg.engagement_dir).resolve())
+    # The tree as it stands before any signal: a child that outlives its root is
+    # reparented, out of reach of a walk from the root, so it is waited on and
+    # killed by the pid recorded here.
+    tree = _container_tree_pids(container, pid) or [pid]
     signals = ["TERM"]
     failure = _signal_tree_in_container(container, pid, "TERM")
-    gone = None if failure else _wait_gone(container, pid, _STOP_GRACE_SECONDS)
+    gone = None if failure else _wait_gone(container, tree, _STOP_GRACE_SECONDS)
     if gone is not True and not failure:
         signals.append("KILL")
-        failure = _signal_tree_in_container(container, pid, "KILL")
-        gone = None if failure else _wait_gone(container, pid, _KILL_GRACE_SECONDS)
+        # The recorded tree plus anything the root started since.
+        current = _container_tree_pids(container, pid) or []
+        failure = _signal_pids_in_container(
+            container, list(dict.fromkeys([*current, *tree])), "KILL"
+        )
+        gone = None if failure else _wait_gone(container, tree, _KILL_GRACE_SECONDS)
     if failure:
         raise AssessError(f"kali stop: command run {run_id} (pid {pid}): {failure}")
     if gone is None:

@@ -318,6 +318,64 @@ def _signal_tree_in_container(container_name: str, pid: int, signal_name: str) -
     return None
 
 
+_TREE_PIDS_SCRIPT = (
+    'desc() { for c in $(pgrep -P "$1" 2>/dev/null); do desc "$c"; echo "$c"; done; }; '
+    'desc "$1"; echo "$1"'
+)
+
+
+def _container_tree_pids(container_name: str, pid: int) -> list[int] | None:
+    """``pid`` and its descendants inside the container, deepest first; ``None``
+    when docker could not answer."""
+    result = _docker_probe(
+        ["docker", "exec", container_name, "sh", "-c", _TREE_PIDS_SCRIPT, "sh", str(int(pid))],
+        text=True,
+    )
+    if result is None or result.returncode != 0:
+        return None
+    return [int(line) for line in (result.stdout or "").split() if line.isdigit()]
+
+
+def _signal_pids_in_container(container_name: str, pids: list[int], signal_name: str) -> str | None:
+    """Send ``signal_name`` to exactly these in-container pids (never by name).
+
+    Returns ``None`` when docker ran the signal, else why it could not."""
+    try:
+        subprocess.run(
+            [
+                "docker", "exec", container_name, "sh", "-c",
+                'sig="$1"; shift; kill -"$sig" "$@" 2>/dev/null; exit 0',
+                "sh", signal_name, *(str(int(pid)) for pid in pids),
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=docker_timeout(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        return docker_timeout_message(exc)
+    except FileNotFoundError as exc:
+        return f"docker is not available: {exc}"
+    return None
+
+
+def _container_pids_alive(container_name: str, pids: list[int]) -> bool | None:
+    """``True`` while any of ``pids`` is alive in the container, ``False`` once
+    none is; ``None`` when docker could not answer, which is never "gone"."""
+    result = _docker_probe([
+        "docker", "exec", container_name, "sh", "-c",
+        'for p; do kill -0 "$p" 2>/dev/null && exit 0; done; exit 1',
+        "sh", *(str(int(pid)) for pid in pids),
+    ])
+    if result is None:
+        return None
+    if result.returncode == 0:
+        return True
+    if result.returncode == 1:
+        return False
+    return None
+
+
 def _container_pid_alive(container_name: str, pid: int) -> bool | None:
     """``True``/``False`` from an in-container ``kill -0``; ``None`` when docker
     could not answer, which a caller must not read as "gone"."""

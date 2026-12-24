@@ -89,3 +89,15 @@ def test_an_unreadable_credential_store_is_reported_not_refused(monkeypatch, tmp
     assert len(client.writes) == 1
     assert "store offline" in err
     assert "credential_id: 12" in _context_block(client)
+
+
+def test_a_missed_credential_id_is_refused_under_the_verb_that_rendered_it(capsys):
+    """`agent continue` and `agent start-swarm` render the same packet lines."""
+    class Client:
+        def get(self, endpoint):
+            assert endpoint == "credentials"
+            return list(_ROWS)
+
+    with pytest.raises(SystemExit):
+        agent._credential_context_lines(Client(), "99", verb="agent continue")
+    assert "agent continue" in capsys.readouterr().err

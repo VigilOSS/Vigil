@@ -1275,11 +1275,8 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
             continue
         slug = str(row.get("slug", ""))
         snapshot_status = snapshot_statuses.get(slug, "not_applicable")
-        destination = (
-            blockers
-            if is_file_finding(str(row.get("canonical_location", "") or ""))
-            else advisories
-        )
+        file_finding = is_file_finding(str(row.get("canonical_location", "") or ""))
+        destination = blockers if file_finding else advisories
         destination.append(
             {
                 "kind": "draft_finding_needs_disposition",
@@ -1294,6 +1291,11 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
                     f"--status false_positive --reason \"...\" --proof-receipt-id <id> "
                     f"--counter-check-file <path>` after completing the structured "
                     f"independent counter-check."
+                    + (
+                        "" if file_finding else
+                        " A lead whose behaviour is real but not worth reporting is a "
+                        "deliberate draft: leave it parked."
+                    )
                     + (
                         " The code finding is not bound to the current verified source; "
                         "re-review and rebind it before promotion."

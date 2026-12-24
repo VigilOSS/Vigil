@@ -48,6 +48,9 @@ reviewer on churn and teaches operators to treat the blocker as noise.
 
 - Wording, routing and example edits to the blind-triage skill no longer force re-review of
   submissions whose content did not change.
+- Packets built before the version existed still compare the skill's bytes, so any byte edit to
+  the skill, including the release that introduced `rubric_version`, makes their Accepts stale.
+  Those findings need one new packet and review; the packets built after it carry the version.
 - Currency now depends on the maintainer bumping the version for substantive edits. A
   substantive edit shipped without a bump leaves earlier Accepts current under a changed bar.
   Reviewers of a change to the skill check the bump the same way they check the content.

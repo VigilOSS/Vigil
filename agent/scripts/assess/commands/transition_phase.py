@@ -1022,19 +1022,31 @@ def web_edge_preconditions(
     *,
     engagement_dir: str,
     engagement_key: str,
+    current_phase: str = "",
     include_report_readiness: bool = True,
 ) -> list[dict[str, str]]:
-    """Every item `transition-phase <target_phase>` raises on the web edge into
-    it, for a caller that previews the edge (`check-phase-readiness`).
+    """Every item `transition-phase <target_phase>` raises from *current_phase*
+    on the web track, for a caller that previews it (`check-phase-readiness`).
 
-    Items without ``severity: advisory`` are the ones the transition refuses on.
-    ``include_report_readiness=False`` leaves out the report-readiness items for
-    a caller that renders that gate itself.
+    The walk is the transition's own: a forward move past skipped phases checks
+    each of their gates. Items without ``severity: advisory`` are the ones the
+    transition refuses on. ``include_report_readiness=False`` leaves out the
+    report-readiness items for a caller that renders that gate itself.
     """
-    return _distinct_items(_check_web_preconditions(
-        target_phase, _SharedFindingList(client), engagement_dir=engagement_dir,
-        engagement_key=engagement_key, include_report_readiness=include_report_readiness,
-    ))
+    shared = _SharedFindingList(client)
+    items: list[dict[str, str]] = []
+    for phase in _walk_without_subsumed_gates(
+        _precondition_targets_for_transition(
+            current_phase=current_phase, target_phase=target_phase,
+            track="web", order=WEB_TRANSITION_ORDER,
+        ),
+        "web",
+    ):
+        items.extend(_check_web_preconditions(
+            phase, shared, engagement_dir=engagement_dir,
+            engagement_key=engagement_key, include_report_readiness=include_report_readiness,
+        ))
+    return _distinct_items(items)
 
 
 # Report-readiness item keys that name what an item is about, in the order a

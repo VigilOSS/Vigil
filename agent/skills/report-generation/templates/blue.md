@@ -226,7 +226,7 @@ Cite the `command-run-id` if the original investigator pull is in `assessment_co
 <!--
 `confirmed`: every check has cited PASS evidence + a non-empty rebuttal.
 `downgraded`: at least one check is DOWNGRADE; name which and what narrowed it.
-`disputed`: render the FOR / AGAINST voting summary from the verifier handoff.
+`disputed`: render the contested check, the evidence on each side and the settling proof from `details.checks[]`, `details.devils_advocate[]` and `details.required_followup`.
 -->
 
 #### Cross-platform correlation (when applicable)

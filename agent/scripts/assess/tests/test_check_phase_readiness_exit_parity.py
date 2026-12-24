@@ -136,3 +136,25 @@ def test_exploit_exits_zero_when_the_edge_would_pass(monkeypatch, tmp_path, caps
     cpr.run(_args(tmp_path, "exploit"))
 
     assert json.loads(capsys.readouterr().out)["ready"] is True
+
+
+
+def test_a_preview_past_a_skipped_phase_carries_its_gate():
+    """`transition-phase report` from verify also walks the exploit gate, so the
+    preview does too: an unverified high finding refuses the walk either way."""
+    from assess.commands import transition_phase
+
+    findings = [{"slug": "VA-091", "severity": "high", "verification_status": "unreviewed",
+                 "workflow_status": "active"}]
+    client = _Client({"findings?view=list": findings})
+
+    def kinds(current_phase):
+        return {
+            item["kind"] for item in transition_phase.web_edge_preconditions(
+                "report", client, engagement_dir="", engagement_key="eng",
+                current_phase=current_phase, include_report_readiness=False,
+            )
+        }
+
+    assert "unverified_high_findings" in kinds("verify")
+    assert "unverified_high_findings" not in kinds("exploit")

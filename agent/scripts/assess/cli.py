@@ -236,7 +236,10 @@ def _unknown_action_message(prog: str, value: str, actions: tuple[str, ...]) -> 
         synonym if synonym in actions else suggest_close_match(value, list(actions))
     )
     if suggestion:
-        head += f" Did you mean: {suggestion}? Run `{prog} {suggestion} --help`."
+        runs = " or ".join(
+            f"`{prog} {action} --help`" for action in suggestion.split(", ")
+        )
+        head += f" Did you mean: {suggestion}? Run {runs}."
     return head + f" (actions: {', '.join(actions)})"
 
 

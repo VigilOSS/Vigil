@@ -104,7 +104,9 @@ guessing paths from minified code.
 
 ### 3. API Schema Discovery
 
-When an OpenAPI / Swagger spec is reachable (the bundle often names its path), ingest it into the
+Probe the usual spec paths (`/swagger.json`, `/openapi.json`, `/api-docs`, `/application.wadl`,
+GraphQL introspection) as well as any path the bundle names. When an OpenAPI / Swagger spec is
+reachable, ingest it into the
 canonical backend assessment state; the backend derives the work-buffer row from the same POST, in
 one transaction (ADR 0013), so there is no separate local queue to populate:
 

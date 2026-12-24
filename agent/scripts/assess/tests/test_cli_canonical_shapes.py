@@ -2190,16 +2190,27 @@ def _agent_module():
 
 
 def test_the_marker_has_exactly_one_spelling_across_its_readers() -> None:
-    """The CLI stamps it, the shared code constraints and the variant-hunter role
-    prompt stop on it. A fourth file inventing a variant is the drift."""
+    """The CLI stamps it and the shared code constraints, which every code role
+    loads, say how to stop on it. No prompt source spells a variant of it."""
+    import re
+
     marker = _agent_module()._UNSET_AUTHORIZED_PHASE
     root = _repo_root()
+    owner = root / "agent" / "shared-constraints-code.md"
+    assert marker in owner.read_text(encoding="utf-8")
 
-    for source in (
-        root / "agent" / "shared-constraints-code.md",
-        root / "agent" / "agents" / "code-variant-hunter.md",
-    ):
-        assert marker in source.read_text(encoding="utf-8"), source
+    variant_hunter = (root / "agent" / "agents" / "code-variant-hunter.md").read_text(encoding="utf-8")
+    mandatory = variant_hunter.split("**MANDATORY", 1)[1].lstrip().split("\n", 1)[1]
+    mandatory_list = mandatory.strip().split("\n\n", 1)[0]
+    assert "agent/shared-constraints-code.md" in mandatory_list
+
+    head = marker.split("(", 1)[0]
+    spelled = re.compile(re.escape(head) + r"\(([^)]*)\)")
+    for source in sorted((root / "agent").rglob("*.md")):
+        if any(part.startswith(".") for part in source.relative_to(root / "agent").parts):
+            continue
+        for found in spelled.finditer(source.read_text(encoding="utf-8")):
+            assert found.group(0) == marker, (source, found.group(0))
 
 
 # --------------------------------------------------------------------------- #

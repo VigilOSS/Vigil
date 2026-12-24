@@ -1,9 +1,10 @@
 """argparse scaffolding shared by every ``vigil assess kali <verb>`` command.
 
 These helpers are pure CLI-glue: register the audit/lifecycle flags
-(``--technique``, ``--intent``, ``--probe-kind``, ``--phase``, ``--timeout``,
-``--destructive``, ``--force``, ``--agent-id``, ``--container-name``) +
-the optional ``--extra-args`` passthrough, parse them off an argparse
+(the required ``--technique``, ``--intent``, ``--probe-kind`` and ``--phase``;
+``--timeout``, which defaults to ``DEFAULT_KALI_TIMEOUT_S``; ``--destructive``,
+``--force``, ``--agent-id``, ``--container-name``) + the optional
+``--extra-args`` passthrough, parse them off an argparse
 Namespace into a kwargs dict suitable for ``kali_exec(**kwargs)``, and
 emit the final ``KaliResult`` as a single JSON object on stdout. Lives
 here (not in ``kali.py``) so the verb-registration files only depend on

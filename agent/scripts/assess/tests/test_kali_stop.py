@@ -59,22 +59,45 @@ def _row(tmp_path: Path, **over) -> dict:
 
 @pytest.fixture()
 def runtime(monkeypatch, tmp_path):
-    """Stub the container: a recorded pid, and a liveness that follows signals."""
-    state = {"pid": 4242, "alive": True, "signals": [], "dies_on": {"TERM"}}
+    """Stub the container: a recorded pid and its process tree, each process
+    dying on the signals it does not ignore."""
+    state = {"pid": 4242, "signals": [], "dies_on": {"TERM"}, "child_dies_on": None,
+             "alive": {4242, 4243}}
 
     def read_pid(container, run_uuid):
         assert container == "vigil"
         return state["pid"] if run_uuid == "abc123" else None
 
+    def deliver(pid, name):
+        dies_on = state["dies_on"] if pid == 4242 else (state["child_dies_on"] or state["dies_on"])
+        if name in dies_on:
+            state["alive"].discard(pid)
+
     def signal_tree(container, pid, name):
         state["signals"].append((pid, name))
-        if name in state["dies_on"]:
-            state["alive"] = False
+        # A dead root has no children left to find: they were reparented.
+        tree = [pid, 4243] if pid in state["alive"] else []
+        for member in tree:
+            deliver(member, name)
+        return None
+
+    def signal_pids(container, pids, name):
+        state["signals"].append((tuple(pids), name))
+        for member in pids:
+            if member in state["alive"]:
+                deliver(member, name)
         return None
 
     monkeypatch.setattr(kali_stop, "_read_container_pid", read_pid)
     monkeypatch.setattr(kali_stop, "_signal_tree_in_container", signal_tree)
-    monkeypatch.setattr(kali_stop, "_container_pid_alive", lambda c, p: state["alive"])
+    monkeypatch.setattr(kali_stop, "_signal_pids_in_container", signal_pids)
+    monkeypatch.setattr(
+        kali_stop, "_container_tree_pids",
+        lambda c, p: [member for member in (4243, p) if p in state["alive"]] or None,
+    )
+    monkeypatch.setattr(
+        kali_stop, "_container_pids_alive", lambda c, pids: bool(state["alive"] & set(pids))
+    )
     monkeypatch.setattr(kali_stop, "_check_container_running", lambda c: None)
     monkeypatch.setattr(kali_stop, "_STOP_GRACE_SECONDS", 0.01)
     monkeypatch.setattr(kali_stop, "_KILL_GRACE_SECONDS", 0.01)
@@ -106,6 +129,17 @@ def test_stop_escalates_to_kill_when_term_is_ignored(monkeypatch, tmp_path, runt
     _run(monkeypatch, _Client({41: _row(tmp_path)}), "41")
 
     assert [name for _pid, name in runtime["signals"]] == ["TERM", "KILL"]
+    assert json.loads(capsys.readouterr().out)["signals"] == ["TERM", "KILL"]
+
+
+def test_stop_kills_a_child_that_outlives_its_terminated_root(monkeypatch, tmp_path, runtime, capsys):
+    # The root exits on TERM; its child ignores TERM and is reparented, so it is
+    # out of reach of a walk from the root and is killed by its recorded pid.
+    runtime["child_dies_on"] = {"KILL"}
+    _run(monkeypatch, _Client({41: _row(tmp_path)}), "41")
+
+    assert runtime["alive"] == set()
+    assert runtime["signals"][-1] == ((4243, 4242), "KILL")
     assert json.loads(capsys.readouterr().out)["signals"] == ["TERM", "KILL"]
 
 

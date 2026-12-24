@@ -69,8 +69,10 @@ yourself with ctags and `rg` inside `snapshot_path` rather than asking the opera
 
 Read a file's structural artifact with `vigil assess code-index show <path>` (`--field <array>`
 prints one record array whole; `--json` prints the artifact). It verifies the published manifest
-against Code Source Identity and the file's binding before printing, then shows the file's status
-first, so you never resolve hashed paths by hand. A refusal names the repair; return it as a
+against the backend's current repository record and the file's binding before printing, prints the
+generation and digest it read, then shows the file's status first, so you never resolve hashed paths
+by hand. If that generation or digest differs from your Code Source Identity, return a blocked handoff
+naming the repair. A refusal names the repair; return it as a
 blocked handoff instead of reading another generation's artifact.
 
 A `call_sites` record names `caller`, `callee`, and `line`. A PHP call site adds `receiver` when it
@@ -112,11 +114,14 @@ Fuzz builds, seed checks, campaigns, minimization and crash reproduction run thr
 `vigil assess fuzz` (`vigil assess contract fuzz`): it stages Vigil's runtime driver, checks the
 config's source identity and the sealed snapshot, and runs as an audited kali command, so
 containment and identity are enforced in code. `agent/skills/code-fuzz-campaign/SKILL.md` holds
-the campaign procedure and the path mapping for any other repository-built binary you run through
-`vigil assess kali exec`; an input that cannot be mapped beneath the engagement mount ends in a
+the campaign procedure. Any other repository-built binary you run through `vigil assess kali exec`
+takes each input as `/engagements/$ENGAGEMENT_KEY/<engagement-relative path>` (no absolute path,
+empty or `.` component, or `..`); an input that cannot be mapped beneath that mount ends in a
 blocked handoff, never a host-side fallback.
 
-Runtime commands follow the coverage-map rule in `agent/shared-constraints.md` §2b. Pass your
+Before a runtime command, search `vigil assess command-run list --q <keyword> --show-matches`; cite
+a prior run in place of a fresh one only after `vigil assess command-run get <id>` shows its output
+answers your question, because `success=true` means only `return_code=0`. Pass your
 dispatch's `authorized_phase` as `--phase`; kali records the matching code audit tag. For a
 campaign, only the identical binary + corpus + flags combination already run to completion adds
 no coverage; a new sanitizer, dictionary, seed corpus, or harness change is new coverage against

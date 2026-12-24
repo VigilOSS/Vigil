@@ -1871,7 +1871,7 @@ def test_the_brief_warns_with_the_count_and_path_of_unrecorded_activity(hydratio
     assert "3 activity row(s)" in warn
     assert "2026-11-16T10:00:00Z" in warn
     assert path in warn
-    assert "`vigil assess log --replay`" in warn
+    assert f"`vigil assess --engagement-dir {tmp_path} log --replay`" in warn
     assert "acme.example/secret" not in out
 
 
@@ -1884,6 +1884,7 @@ def test_the_json_brief_reports_unrecorded_activity_on_stderr(hydration, tmp_pat
     captured = capsys.readouterr()
     assert json.loads(captured.out) == {"engagement": {"key": "eng"}}
     assert "1 activity row(s)" in captured.err and path in captured.err
+    assert f"vigil assess --engagement-dir {tmp_path} log --replay" in captured.err
 
 
 def test_no_spool_no_unrecorded_activity_line(hydration, capsys):

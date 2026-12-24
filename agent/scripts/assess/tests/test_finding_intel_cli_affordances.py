@@ -366,6 +366,15 @@ def test_group_action_typos_and_synonyms_point_at_the_registered_action(
     assert f"Did you mean: {expected}?" in err
 
 
+def test_several_near_actions_each_get_a_runnable_help_command() -> None:
+    code, _out, err = _run_cli(["finding", "retract"])
+
+    assert code == 2
+    assert "Did you mean: retract-claim, report?" in err
+    assert "`vigil assess finding retract-claim --help`" in err
+    assert "retract-claim, report --help" not in err
+
+
 def test_unrelated_group_action_lists_the_roster_without_inventing_a_match() -> None:
     code, _out, err = _run_cli(["finding", "fizzbuzz"])
 

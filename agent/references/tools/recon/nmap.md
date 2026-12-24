@@ -11,8 +11,9 @@ of `agent/references/recon/rate-calibration.md` the wafw00f result picks; only t
 runs `-T4`.
 
 **Docker runtime.** The verb defaults to `-sT` (connect). Raw SYN probes do not pass Docker's
-userland NAT (Docker Desktop/macOS especially), so `-sS` silently returns 0-open on live hosts;
-`--scan-type sS` belongs only on a bridged-network Linux runtime. Everything else that needs raw
+userland NAT (Docker Desktop/macOS especially), so `-sS` would return 0-open on live hosts; the
+verb refuses `--scan-type sS` on Docker Desktop and rootless Docker, and it belongs only on a
+bridged-network Linux runtime. Everything else that needs raw
 packets has the same limit: `-O`, `-f`, `--source-port`, decoys (`-D`, which also spoofs
 third-party sources and sits outside most ROEs).
 

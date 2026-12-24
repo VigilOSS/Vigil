@@ -6,7 +6,7 @@ duplicate dispatches, repeated probes, lost kill rationale and stale phase decis
 
 Apply this rule when the engagement is in progress or past initialization, when backend rows may
 already exist, when you are unsure it is fresh, and after any compaction, truncation or restart.
-Compaction is a context boundary. Your client's post-compaction hook confirms the engagement mode,
+Compaction is a context boundary. Where your client has a post-compaction hook, it confirms the engagement mode,
 states the engagement files (inlining COMPACT.md) and names the reads to run; follow it. If no
 recovery block arrived, run this hydration yourself before dependent work.
 

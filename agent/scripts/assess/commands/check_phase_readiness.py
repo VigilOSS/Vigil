@@ -22,8 +22,9 @@ Per-phase composition (depth-gate §6):
     (``{exploit_policy, approved_targets}``)
   * ``report``  → report-readiness blockers + intel advisory
 
-Every phase then previews ``transition-phase <phase>``: the items the edge
-into that phase raises (unverified-high and variant-pass blockers into
+Every phase then previews ``transition-phase <phase>`` from the web track's
+current phase: the items the transition raises, each skipped phase's gate
+included (unverified-high and variant-pass blockers into
 ``exploit``, the depth backstop and chain pass into ``report``, blind triage and
 deliverable QC into ``complete``, and each edge's advisories), under
 ``transition_preview`` in ``--json``.
@@ -301,7 +302,9 @@ def run(args: argparse.Namespace) -> None:
             exit_nonzero |= _run_report_phase(
                 client, args, backend, projection, text_lines
             )
-            exit_nonzero |= _transition_preview(cfg, client, phase, projection, text_lines)
+            exit_nonzero |= _transition_preview(
+            cfg, client, phase, projection, text_lines, current_phase=tracks.get("web", "")
+        )
             projection["ready"] = not exit_nonzero
             _emit(args, projection, text_lines)
             if exit_nonzero:
@@ -405,7 +408,9 @@ def run(args: argparse.Namespace) -> None:
             if args.strict and has_open:
                 exit_nonzero = True
 
-        exit_nonzero |= _transition_preview(cfg, client, phase, projection, text_lines)
+        exit_nonzero |= _transition_preview(
+            cfg, client, phase, projection, text_lines, current_phase=tracks.get("web", "")
+        )
 
     projection["ready"] = not exit_nonzero
     _emit(args, projection, text_lines)
@@ -419,15 +424,18 @@ def _transition_preview(
     phase: str,
     projection: dict[str, Any],
     text_lines: list[str],
+    *,
+    current_phase: str = "",
 ) -> bool:
-    """Preview `transition-phase <phase>`: every item the edge into *phase*
-    raises. Returns whether it would refuse, which is this command's exit code
-    without ``--strict``. The report gate rendered above is left out here, since
-    the caller renders and gates on it already.
+    """Preview `transition-phase <phase>` from the web track's *current_phase*:
+    every item the transition raises, including the gates of phases it skips.
+    Returns whether it would refuse, which is this command's exit code without
+    ``--strict``. The report gate rendered above is left out here, since the
+    caller renders and gates on it already.
     """
     items = transition_phase.web_edge_preconditions(
         phase, client, engagement_dir=str(cfg.engagement_dir),
-        engagement_key=cfg.engagement_key,
+        engagement_key=cfg.engagement_key, current_phase=current_phase,
         include_report_readiness=phase not in ("report", TERMINAL_PHASE),
     )
     blockers = [item for item in items if item.get("severity", "block") != "advisory"]

@@ -252,8 +252,8 @@ instead of copying templates. The architecture map holds:
 4. File classification keyed by backend `file_id` (never path-only): tier, slot types, context
    tags, role, and the `entry_point_hops` / `security_history` facts.
 5. File analysis queue, `tools/analysis-state/file-analysis-queue.json`: one flat object per
-   admitted file (`file_id`, `file_path`), grouped by `batch_theme`, `priority` copied from the
-   file's stored `analysis_priority` (the backend refuses a value that differs),
+   admitted file (`file_id`, `file_path`), grouped by `batch_theme`, `priority` omitted (the
+   backend queues each file at its stored `analysis_priority` and refuses a supplied value that differs),
    skip-classified files included so closeout records a reason; no batch wrappers, globs, or
    `context_id`.
 6. Call graph, `tools/analysis-state/call-graph.json` — advisory and unchecked, so downstream roles

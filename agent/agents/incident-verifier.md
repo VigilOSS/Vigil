@@ -35,7 +35,7 @@ and severity discipline it carries applies to every dispatch, not a trigger-gate
 - `agent/rules/resume.md` — universal resume hydration
 - `agent/rules/reporting.md` — banned hedge phrases; the verifier's decision rationale lands in the report verbatim
 - `agent/shared-constraints-blue.md` — tenant scope, artifact-index chain of custody, host-exec audit pipeline, confidence labels, dispatch-handoff conventions
-- `agent/skills/alert-fp-verification/SKILL.md` — the five-check protocol, how a `disputed` status is escalated, and the structured counter-check format
+- `agent/skills/alert-fp-verification/SKILL.md` — the five-check protocol, its Evidence Adjudication (how a check ends `disputed`), and the structured counter-check format
 - `agent/references/specialist-proof-and-scan-lifecycle.md` — proof-assignment authority, terminal-verdict receipts, and the proof/scan run lifecycle
 - **Every tenant ref injected in the dispatch's `tenant_reference_paths[]`.** The verifier consults the known-benign register at Check 5; missing tenant ref → halt with a `blocked` handoff.
 
@@ -301,7 +301,7 @@ checked.
 - To `report-writer`: every disposition lands on the finding via the backend write; report-writer dispatches read the finding state directly. The verifier handoff to report-writer is implicit (no special handoff verb) — the operator dispatches report-writer after Phase verify exits cleanly.
 - For a `disputed` status (to operator): the handoff names each open question, the evidence on
   each side, and the pull, reviewer or external party that would settle it, so the operator can
-  route it (`agent/skills/alert-fp-verification/SKILL.md` covers escalation).
+  route it (`agent/skills/alert-fp-verification/SKILL.md` "Evidence Adjudication").
 - Back to L2 via operator (`finding update --status draft` path): when re-investigation is
   needed to close a specific gap; the handoff names the gap, the rung L2
   must add, and the artifact IDs that frame the existing context.

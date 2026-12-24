@@ -389,6 +389,46 @@ def test_replay_keeps_rows_it_could_not_record_and_fails_loudly(
     assert list(engagement.glob(_SPOOL + ".replay-*")) == []
 
 
+def test_replay_leaves_a_running_replays_work_file_and_adopts_a_dead_ones(
+    monkeypatch, tmp_path: Path, backend, hook_runs, capsys
+) -> None:
+    """Two replays at once: each takes only its own claim and the work files of
+    replays that died, so neither reads a file the other is about to remove."""
+    import os
+
+    engagement = _engagement(tmp_path, "2026-11-16-acme-web")
+    monkeypatch.chdir(engagement)
+    live = engagement / f"{_SPOOL}.replay-{os.getppid()}"
+    live.write_text(_spool_row(_hook_input("id"), "a" * 64) + "\n", encoding="utf-8")
+    dead_pid = 2 ** 22 + 7
+    with pytest.raises(ProcessLookupError):
+        os.kill(dead_pid, 0)
+    dead = engagement / f"{_SPOOL}.replay-{dead_pid}"
+    dead.write_text(_spool_row(_hook_input("whoami"), "d" * 64) + "\n", encoding="utf-8")
+
+    _replay(engagement)
+
+    assert [row["action"] for row in backend.rows] == ["bash: whoami"]
+    assert live.exists() and not dead.exists()
+
+
+def test_replay_names_an_engagement_that_is_no_longer_in_progress(
+    monkeypatch, tmp_path: Path, backend, hook_runs, capsys
+) -> None:
+    """The logging hook records only while the engagement is in_progress, so a
+    replay afterwards keeps the row and says why rather than blaming the hook."""
+    engagement = _engagement(tmp_path, "2026-11-16-acme-web")
+    (engagement / "scope.json").write_text('{"status": "completed"}', encoding="utf-8")
+    monkeypatch.chdir(engagement)
+    (engagement / _SPOOL).write_text(_spool_row(_hook_input("id"), "f" * 64) + "\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit):
+        _replay(engagement)
+
+    assert hook_runs == []
+    assert "scope.json status is completed" in capsys.readouterr().err
+
+
 def test_replay_reruns_the_logging_hook_with_its_stale_claim_cleared(
     monkeypatch, tmp_path: Path, backend, capsys
 ) -> None:

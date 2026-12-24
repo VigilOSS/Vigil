@@ -71,8 +71,9 @@ stage that is still worth running (raise `--timeout` or scope the list down). Fo
 purpose, record the `coverage_deferral` the output prints: `engagement_wide: true` with
 `deferred_stages` for a pipeline stage, or `host` with `deferred_objectives` for one host's
 objective. The audit then reports the stage as deferred. Done when every flagged stage has a clean
-run or a deferral on record. The transition out of collect, consume-test and verify prints the same
-gaps per scope entry as its `scope_stage_gaps` advisory.
+run or a deferral on record. The transitions out of recon and collect print these gaps as their
+`open_stage_gaps` advisory, and the transitions out of recon, collect and consume-test print the
+per-scope-entry gaps as `scope_stage_gaps`.
 
 In `recon` and `collect`, a stage silently absent from the ledger is a gap the
 five judgment questions cannot see. The stage audit catches that pipeline gap;

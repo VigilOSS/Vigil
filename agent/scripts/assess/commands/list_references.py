@@ -56,6 +56,7 @@ _DIR_CATEGORY: dict[str, str] = {
     "recon": "Shared Runtime References",
     "probe-scripts": "Reusable Probe Examples",
     "tenants": "Client Tenant Context (IR)",
+    "blue": "Incident Response Procedures (IR)",
     "examples": "Disclosure & Reporting Formats",
 }
 
@@ -94,6 +95,10 @@ _CATEGORY_INTRO: dict[str, str] = {
         "the start of any alert investigation for that tenant."
     ),
     "Disclosure & Reporting Formats": "Disclosure-email / bug-bounty submission formats and worked examples.",
+    "Incident Response Procedures (IR)": (
+        "On-demand incident-response procedures a blue skill points at: operator setup and "
+        "forensics beyond the skill's own investigation steps."
+    ),
 }
 
 _DEFAULT_CATEGORY = "Other References"
@@ -114,6 +119,7 @@ _CATEGORY_ORDER = [
     "Reusable Probe Examples",
     "Disclosure & Reporting Formats",
     "Client Tenant Context (IR)",
+    "Incident Response Procedures (IR)",
 ]
 
 

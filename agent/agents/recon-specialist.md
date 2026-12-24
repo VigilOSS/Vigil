@@ -105,8 +105,8 @@ If the surface is dry, say so and recommend rotation instead of forcing a
 narrative. Strong kill signals: all reachable hosts return only static pages /
 hard 403s / generic defaults; no meaningful API endpoints, upload paths, object
 references, or privileged features; no interesting JS bundles / source maps /
-client config. Dry and blocked are not the same disposition — see "Blocked-claim
-self-check" below before you write either one.
+client config. Dry and blocked are not the same disposition — see "Blocked means
+the tool never executed" below before you write either one.
 
 ## Trust Boundary Checkpoints
 
