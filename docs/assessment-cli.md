@@ -306,7 +306,7 @@ The optional prompt-context JSON shape is documented in
 |---|---|
 | Discovery | `recon`, `recon-status`, `dns-discovery`, `web-discovery`, `js-mining`, `gau`, `arjun-select`, `arjun-sweep` |
 | HTTP | `http`, `post`, `fetch`, `resolve`, `scaffold-probe`, `classify-payload`, `anomaly-score` |
-| Recording | `record-probe`, `record-surface`, `record-chain`, `record-reply`, `emit-event`, `log`, `block-technique`, `list-blocked-techniques` |
+| Recording | `record-probe`, `record-surface`, `record-chain`, `record-reply`, `host-verdict`, `emit-event`, `log`, `block-technique`, `list-blocked-techniques` |
 | State | `coverage`, `work-buffer`, `command-run`, `scope`, `app-unit`, `contract`, `fixture`, `finding`, `chain`, `intel`, `exploit` |
 | Phases | `transition-phase`, `check-phase-readiness` |
 | Discovery of docs | `list-skills`, `list-references`, `list-commands`, `list-mindsets`, `prompt-census` |
@@ -329,6 +329,14 @@ recorded dispatch, other than the finding's author or an editor, independently r
 existing finding. It is a retirable, audited `corroborated_by` link and never changes the
 verification status. `vigil assess chain list [--json]` lists recorded attack chains with their
 finding steps and how many steps are verified.
+
+`vigil assess host-verdict record --host <host> --probe-run-id <id> [--probe-run-id <id> ...]
+--reason <text> --agent-id <id>` records that a web host was tested and yielded nothing. The
+backend refuses it, naming each probe run, unless every cited probe run is in the engagement,
+targets exactly that host, and reached the application (not `blocked` or `error`, not a failed
+or WAF-challenged command run). The verdict clears the host's report-readiness blocker while
+its probe runs still back it; `vigil assess host-verdict list [--host <host>] [--json]` shows
+each verdict and whether it still clears.
 
 `vigil assess check-phase-readiness --phase consume-test` also accepts `consume`
 or `consume_test` as input aliases. Its JSON response always returns the canonical

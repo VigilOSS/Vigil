@@ -1272,13 +1272,20 @@ _AUTH_PATH_TOKENS: tuple[str, ...] = (
 _GRAPHQL_PATH_TOKENS: tuple[str, ...] = ("/graphql", "/gql", "/graphiql")
 
 
-def _path_matches(path: str, tokens: tuple[str, ...], suffixes: tuple[str, ...] = ()) -> bool:
+def _path_match(path: str, tokens: tuple[str, ...], suffixes: tuple[str, ...] = ()) -> str | None:
+    """The token or suffix ``path`` matches (a deliberate superset: ``/auth``
+    also matches ``/authors``), or None. Mirrors the backend report gate's
+    ``coverage.py:_web_path_high_value_match`` over the same lists."""
     low = (path or "").lower()
     if not low:
-        return False
-    if any(tok in low for tok in tokens):
-        return True
-    return any(low.endswith(suf) for suf in suffixes)
+        return None
+    for tok in tokens:
+        if tok in low:
+            return tok
+    for suf in suffixes:
+        if low.endswith(suf):
+            return suf
+    return None
 
 
 def _response_is_live(response_status: Any) -> bool:
@@ -1291,12 +1298,13 @@ def _response_is_live(response_status: Any) -> bool:
 
 def load_route_stats_by_host(client: AssessmentClient) -> dict[str, dict[str, Any]]:
     """Return ``{host: {live_routes, total_routes, api_like, auth_like,
-    graphql_like}}`` from the backend work buffer.
+    graphql_like, high_value_match}}`` from the backend work buffer.
 
     Mirrors :func:`_load_work_items_by_host` (same stored-``host`` grouping) but
     counts DISTINCT ``url_path`` per host instead of status rows, and flags
-    API/auth/GraphQL surfaces for the ledger's real_app OR-inclusion. An empty
-    buffer yields an empty map.
+    API/auth/GraphQL surfaces for the ledger's real_app OR-inclusion.
+    ``high_value_match`` names the token and the first (sorted) path it matched,
+    or None. An empty buffer yields an empty map.
     """
     acc: dict[str, dict[str, Any]] = {}
     for row in client.get_all_pages("work-items"):
@@ -1321,17 +1329,21 @@ def load_route_stats_by_host(client: AssessmentClient) -> dict[str, dict[str, An
                 "api_like": False,
                 "auth_like": False,
                 "graphql_like": False,
+                "_matches": {},
             },
         )
         bucket["_all_paths"].add(path)
         if live_status.strip().lower().startswith("live") or _response_is_live(response_status):
             bucket["_live_paths"].add(path)
-        if _path_matches(path, _API_PATH_TOKENS, _API_PATH_SUFFIXES):
-            bucket["api_like"] = True
-        if _path_matches(path, _AUTH_PATH_TOKENS):
-            bucket["auth_like"] = True
-        if _path_matches(path, _GRAPHQL_PATH_TOKENS):
-            bucket["graphql_like"] = True
+        for flag, tokens, suffixes in (
+            ("api_like", _API_PATH_TOKENS, _API_PATH_SUFFIXES),
+            ("auth_like", _AUTH_PATH_TOKENS, ()),
+            ("graphql_like", _GRAPHQL_PATH_TOKENS, ()),
+        ):
+            token = _path_match(path, tokens, suffixes)
+            if token is not None:
+                bucket[flag] = True
+                bucket["_matches"].setdefault(path, token)
 
     return {
         host: {
@@ -1340,9 +1352,17 @@ def load_route_stats_by_host(client: AssessmentClient) -> dict[str, dict[str, An
             "api_like": bucket["api_like"],
             "auth_like": bucket["auth_like"],
             "graphql_like": bucket["graphql_like"],
+            "high_value_match": _first_match(bucket["_matches"]),
         }
         for host, bucket in acc.items()
     }
+
+
+def _first_match(matches: dict[str, str]) -> dict[str, str] | None:
+    if not matches:
+        return None
+    path = min(matches)
+    return {"token": matches[path], "path": path}
 
 
 # ---------------------------------------------------------------------------
@@ -1779,8 +1799,9 @@ def render_redispatch_section(block: dict[str, Any]) -> list[str]:
 # The ledger answers, per in-scope host: how many live routes, is it a real app,
 # was a dedicated lane run, is there a RECORDED VERDICT, and therefore — at a
 # glance — is it COVERED or an UNCOVERED gap. A host is "covered" ONLY with a
-# recorded verdict (a finding); a mere completed dispatch (a shallow lane) does
-# NOT clear it. A real-app host the backend's ``completeness_deferrals`` names
+# recorded outcome, by the report gate's rule: a finding with a final or blocked
+# verification, or a tested-clean host verdict that still clears; an unverified
+# finding or a completed dispatch (a shallow lane) does NOT clear it. A real-app host the backend's ``completeness_deferrals`` names
 # (the report gate's coverage_completeness_deferral escape) is DEFERRED. Parking / pure-redirect / all-dead hosts are excluded; a
 # WAF-fronted host with a low curl route count is surfaced for browser reprobe
 # rather than silently dropped.
@@ -1809,19 +1830,30 @@ def compute_real_app(
     api_auth_graphql: bool,
     has_finding: bool,
     threshold: int,
+    has_host_verdict: bool = False,
+    high_value_match: dict[str, str] | None = None,
 ) -> tuple[bool, str]:
     """Decide whether a host is a real_app worth covering, with a reason.
 
     real_app = (>= threshold live routes) OR (exposes an API/auth/GraphQL
-    surface) OR (already carries a finding). The OR-inclusion catches small
-    high-value APIs under the blunt route threshold; the finding clause keeps a
-    crown-jewel host that recon under-enumerated from being mislabeled parking.
+    surface) OR (already carries a finding or a host verdict). The OR-inclusion
+    catches small high-value APIs under the blunt route threshold; the finding
+    and verdict clauses keep a host an agent tested that recon under-enumerated
+    from being mislabeled parking. ``high_value_match`` (token and path) is named
+    in the reason, as the report blocker names it.
     """
     if has_finding:
         return True, "finding recorded on host"
+    if has_host_verdict:
+        return True, "host verdict recorded on host"
     if route_count >= threshold:
         return True, f">={threshold} live routes ({route_count})"
     if api_auth_graphql:
+        if high_value_match:
+            return True, (
+                f"path {high_value_match.get('path')} matched the API/auth/GraphQL "
+                f"token '{high_value_match.get('token')}' (under route threshold)"
+            )
         return True, "exposes API/auth/GraphQL surface (under route threshold)"
     return False, f"<{threshold} live routes and no API/auth/GraphQL surface"
 
@@ -1917,6 +1949,9 @@ def build_coverage_ledger(
     finding_verdicts = per_host_payload.get("finding_verdicts")
     if not isinstance(finding_verdicts, dict):
         finding_verdicts = {}
+    host_verdicts = per_host_payload.get("host_verdicts")
+    if not isinstance(host_verdicts, dict):
+        host_verdicts = {}
     deferrals = per_host_payload.get("completeness_deferrals")
     if not isinstance(deferrals, dict):
         deferrals = {}
@@ -1929,6 +1964,7 @@ def build_coverage_ledger(
         set(route_stats_by_host)
         | set(per_host_rows)
         | set(finding_verdicts)
+        | set(host_verdicts)
         | set(dispatched_hosts)
     )
 
@@ -1954,7 +1990,14 @@ def build_coverage_ledger(
             stats.get("api_like") or stats.get("auth_like") or stats.get("graphql_like")
         )
         verdict = finding_verdicts.get(host) if isinstance(finding_verdicts.get(host), dict) else None
-        has_recorded_verdict = bool(verdict and verdict.get("has_finding"))
+        records = [
+            record for record in host_verdicts.get(host) or [] if isinstance(record, dict)
+        ]
+        clearing_records = [record for record in records if record.get("clears")]
+        # The report gate's rule (ADR 0049): a finding with a final or blocked
+        # verification, or a tested-clean host verdict whose probe runs still
+        # back it. An unverified finding is named, never counted.
+        has_recorded_verdict = bool(verdict and verdict.get("cleared")) or bool(clearing_records)
         per_host_row = per_host_rows.get(host)
         waf = _host_waf_flag(per_host_row)
         lane_roles = sorted(dispatched_hosts.get(host, []))
@@ -1966,8 +2009,10 @@ def build_coverage_ledger(
         real_app, real_app_reason = compute_real_app(
             route_count=route_count,
             api_auth_graphql=api_auth_graphql,
-            has_finding=has_recorded_verdict,
+            has_finding=bool(verdict and verdict.get("has_finding")),
             threshold=route_threshold,
+            has_host_verdict=bool(records),
+            high_value_match=stats.get("high_value_match"),
         )
         state = compute_coverage_state(
             waf=waf,
@@ -1992,7 +2037,14 @@ def build_coverage_ledger(
                 "dedicated_lane": dedicated_lane,
                 "lane_roles": lane_roles,
                 "has_recorded_verdict": has_recorded_verdict,
-                "finding_verdict": verdict if has_recorded_verdict else None,
+                "finding_verdict": verdict,
+                "unverified_finding_slugs": list((verdict or {}).get("unverified_slugs") or []),
+                "host_verdict_ids": [record.get("id") for record in clearing_records],
+                "host_verdicts_not_clearing": [
+                    {"id": record.get("id"), "problems": list(record.get("problems") or [])}
+                    for record in records
+                    if not record.get("clears")
+                ],
                 "completeness_deferral_ids": deferral_ids,
                 "coverage_objectives": (per_host_row.get("outcomes") if per_host_row else None),
                 "unmet_objectives": (per_host_row.get("unmet_objectives") if per_host_row else []),
@@ -2039,7 +2091,7 @@ def render_coverage_ledger_text(ledger: dict[str, Any]) -> list[str]:
 
     lines.append(
         f"coverage ledger (route-threshold={threshold} — BLUNT heuristic; "
-        f"real_app = >={threshold} live routes OR API/auth/GraphQL surface OR a finding)"
+        f"real_app = >={threshold} live routes OR API/auth/GraphQL surface OR a finding or host verdict)"
     )
     lines.append(
         "  summary: "
@@ -2058,17 +2110,19 @@ def render_coverage_ledger_text(ledger: dict[str, Any]) -> list[str]:
     for row in rows:
         label = _LEDGER_STATE_LABEL.get(row["coverage_state"], row["coverage_state"])
         verdict = row.get("finding_verdict") or {}
-        finding_count = int(verdict.get("finding_count") or 0)
+        clearing_count = int(verdict.get("clearing_count") or 0) if verdict.get("cleared") else 0
         negative_count = int(verdict.get("negative_count") or 0)
-        if not row.get("has_recorded_verdict"):
-            vshort = "-"
-        elif negative_count and negative_count == finding_count:
-            # Every finding on the host is a false_positive: tested, not a bug.
-            vshort = f"negative({negative_count})"
-        elif negative_count:
-            vshort = f"finding({finding_count - negative_count})+negative({negative_count})"
-        else:
-            vshort = f"finding({finding_count})"
+        parts = []
+        if clearing_count and negative_count and negative_count == clearing_count:
+            # Every clearing finding on the host is a false_positive: tested, not a bug.
+            parts.append(f"negative({negative_count})")
+        elif clearing_count and negative_count:
+            parts.append(f"finding({clearing_count - negative_count})+negative({negative_count})")
+        elif clearing_count:
+            parts.append(f"finding({clearing_count})")
+        if row.get("host_verdict_ids"):
+            parts.append(f"tested-clean({len(row['host_verdict_ids'])})")
+        vshort = "+".join(parts) if row.get("has_recorded_verdict") and parts else "-"
         flags = []
         if row.get("waf"):
             flags.append("waf")
@@ -2091,10 +2145,13 @@ def render_coverage_ledger_text(ledger: dict[str, Any]) -> list[str]:
     if uncovered:
         lines.append("")
         lines.append(
-            "UNCOVERED real_app host(s) — a recorded verdict is missing "
-            "(a finding, or a false_positive finding as the evidence-backed "
-            "negative; a completed dispatch does NOT count). Accept a gap "
-            "instead with `vigil assess agent decision --kind "
+            "UNCOVERED real_app host(s) — no recorded outcome. A host is covered by "
+            "a finding whose verification is confirmed, downgraded, false_positive "
+            "or blocked, or by a tested-clean host verdict citing the probe runs "
+            "that tested it (`vigil assess host-verdict record --host <host> "
+            "--probe-run-id <id> --reason \"...\" --agent-id <id>`); an unverified "
+            "finding or a completed dispatch does NOT count. Accept the gap for a "
+            "host that was not tested with `vigil assess agent decision --kind "
             "coverage_completeness_deferral --payload-json "
             "'{\"host\": \"<host>\", \"reason\": \"...\"}' --surfaced-to-user`:"
         )
@@ -2105,6 +2162,23 @@ def render_coverage_ledger_text(ledger: dict[str, Any]) -> list[str]:
             lines.append(
                 f"  ! {row['host']} ({row['route_count']} live routes, {lane}) "
                 f"— {row['real_app_reason']}"
+            )
+            slugs = row.get("unverified_finding_slugs") or []
+            if slugs:
+                verdict = row.get("finding_verdict") or {}
+                total = int(verdict.get("unverified_count") or len(slugs))
+                more = f" and {total - len(slugs)} more" if total > len(slugs) else ""
+                lines.append(
+                    f"      unverified findings (do not cover it): {', '.join(slugs)}{more}"
+                )
+            for stale in row.get("host_verdicts_not_clearing") or []:
+                lines.append(
+                    f"      host verdict {stale.get('id')} no longer clears it: "
+                    + "; ".join(str(problem) for problem in stale.get("problems") or [])
+                )
+            lines.append(
+                f"      tested clean? `vigil assess host-verdict record --host {row['host']} "
+                "--probe-run-id <id> --reason \"...\" --agent-id <id>`"
             )
 
     reprobe = [r for r in rows if r["coverage_state"] == COVERAGE_STATE_NEEDS_BROWSER_REPROBE]

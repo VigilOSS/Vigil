@@ -136,3 +136,24 @@ def test_depth_blockers_count_the_units_left_out_and_name_the_full_listing(
     assert "+2 more" in detail
     assert follow_up in detail
     assert "/area-5" in detail and "/area-6" not in detail
+
+
+def test_class_depth_blocker_names_open_coverage_items_and_the_resolve_verb():
+    result = {
+        "skipped": False,
+        "warned_under_observed": [],
+        "deferral_count": 0,
+        "blocking": [{
+            "unit": _unit(1),
+            "block_grain": "class",
+            "uncovered_classes": ["idor", "sqli"],
+            "uncovered_class_coverage_items": {"sqli": [77, 78], "idor": [91]},
+        }],
+    }
+    detail = _blocker(
+        transition_phase._depth_backstop_blockers(_Client(terminal_block=result)),
+        "depth_uncovered_classes",
+    )
+    assert "sqli: coverage items 77, 78" in detail
+    assert "idor: coverage item 91" in detail
+    assert "vigil assess resolve coverage-item <id>" in detail

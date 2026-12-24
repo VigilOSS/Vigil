@@ -3152,21 +3152,28 @@ _WEB_AUTH_PATH_TOKENS: tuple[str, ...] = (
 _WEB_GRAPHQL_PATH_TOKENS: tuple[str, ...] = ("/graphql", "/gql", "/graphiql")
 
 
-def _web_path_is_high_value(path: str) -> bool:
-    """True when a request-variant ``normalized_path`` is an API/auth/GraphQL
-    surface (mirrors the CLI ``_path_matches`` over the same token lists)."""
+def _web_path_high_value_match(path: str) -> tuple[str, str] | None:
+    """``(rule, token)`` when a request-variant ``normalized_path`` is an
+    API/auth/GraphQL surface, else None (mirrors the CLI ``_path_match`` over
+    the same token lists). ``rule`` is ``path_token`` for a substring token and
+    ``path_suffix`` for a suffix; the report blocker prints both with the path.
+
+    The match is a deliberate superset (``/auth`` also matches ``/authors``):
+    a host it over-classifies is cleared by a tested-clean host verdict.
+    """
     low = (path or "").lower()
     if not low:
-        return False
-    if any(tok in low for tok in _WEB_API_PATH_TOKENS):
-        return True
-    if any(low.endswith(suf) for suf in _WEB_API_PATH_SUFFIXES):
-        return True
-    if any(tok in low for tok in _WEB_AUTH_PATH_TOKENS):
-        return True
-    if any(tok in low for tok in _WEB_GRAPHQL_PATH_TOKENS):
-        return True
-    return False
+        return None
+    for tok in _WEB_API_PATH_TOKENS:
+        if tok in low:
+            return "path_token", tok
+    for suf in _WEB_API_PATH_SUFFIXES:
+        if low.endswith(suf):
+            return "path_suffix", suf
+    for tok in _WEB_AUTH_PATH_TOKENS + _WEB_GRAPHQL_PATH_TOKENS:
+        if tok in low:
+            return "path_token", tok
+    return None
 
 
 def _host_admitted_by_scope(
@@ -3217,29 +3224,33 @@ def web_uncovered_high_route_hosts(
     *,
     threshold: int = WEB_ROUTE_REAL_APP_THRESHOLD,
 ) -> list[dict[str, Any]]:
-    """In-scope REAL-APP hosts with recorded routes but NO recorded verdict and
-    no active ``coverage_completeness_deferral`` override.
+    """In-scope REAL-APP hosts with recorded routes and no recorded outcome.
 
     W3 backend gate input (consumed by ``report_readiness`` for web/both
-    engagements). For every host that has recorded request-variant routes:
+    engagements; ADR 0011 as amended by ADR 0049). For every host that has
+    recorded request-variant routes:
 
       * ``route_count`` = distinct ``normalized_path`` for the host.
       * ``real_app`` = ``route_count >= threshold`` OR an API/auth/GraphQL path
-        — mirrors the CLI ledger's ``compute_real_app`` (a host with a finding
-        is real_app there too, but a finding IS a recorded verdict, so such a
-        host is COVERED and never appears here).
-      * a recorded VERDICT is any non-merged finding on the host (a
-        ``false_positive`` finding is the canonical evidence-backed negative) —
-        read off the shared :func:`_build_finding_verdicts_by_host` projection.
+        (``_web_path_high_value_match``) — mirrors the CLI ledger's
+        ``compute_real_app``. ``classified_by`` records which rule fired: the
+        route count, or the token and the first path (sorted) it matched.
+      * the host is cleared by any of: a finding whose verification is in
+        ``HOST_CLEARING_VERIFICATION_STATUSES`` (read off the shared
+        :func:`_build_finding_verdicts_by_host` projection); a ``tested_clean``
+        host verdict whose cited probe runs still back it
+        (``host_verdicts.host_verdicts_by_host``); or an active
+        ``coverage_completeness_deferral`` naming it, or an engagement-wide one.
 
     A host is dropped (out-of-scope) when it is not admitted by the
     engagement's scope (not in the scope.json allowlist, or carved out by
     ``out_of_scope``) — an SSO/CDN/third-party host recorded via archive/proxy/
-    manual ingestion must never be forced through the completeness gate. A host
-    is dropped (covered) when it carries a verdict, and dropped (deferred) when
-    a matching active completeness deferral names it — or an engagement-wide one
-    is present. The remaining hosts are the uncovered gaps.
+    manual ingestion must never be forced through the completeness gate. Each
+    remaining row names the host's unverified finding slugs and any host
+    verdict that no longer clears it, so the blocker says what is missing.
     """
+    from .host_verdicts import host_verdicts_by_host
+
     engagement = _engagement_or_404(engagement_id)
     scope_admission = _engagement_scope_admission(engagement)
     with _common.get_connection() as connection:
@@ -3258,17 +3269,15 @@ def web_uncovered_high_route_hosts(
         )
 
     route_paths: dict[str, set[str]] = {}
-    high_value_hosts: set[str] = set()
     for row in variant_rows:
         host = _coverage_endpoint_host(str(row.get("host") or ""))
         path = str(row.get("normalized_path") or "").strip()
         if not host or not path:
             continue
         route_paths.setdefault(host, set()).add(path)
-        if _web_path_is_high_value(path):
-            high_value_hosts.add(host)
 
     finding_verdicts = _build_finding_verdicts_by_host(finding_rows)
+    host_verdicts = host_verdicts_by_host(engagement.id)
     deferred_hosts, engagement_wide = _completeness_deferral_index(
         _active_coverage_completeness_deferrals(engagement.id)
     )
@@ -3279,25 +3288,51 @@ def web_uncovered_high_route_hosts(
             host, scope_admission[0], scope_admission[1]
         ):
             continue  # out-of-scope host — never a completeness blocker
-        route_count = len(route_paths[host])
-        has_high_value = host in high_value_hosts
-        if route_count < threshold and not has_high_value:
+        paths = sorted(route_paths[host])
+        route_count = len(paths)
+        high_value: dict[str, str] | None = None
+        for path in paths:
+            match = _web_path_high_value_match(path)
+            if match is not None:
+                high_value = {"rule": match[0], "token": match[1], "path": path}
+                break
+        if route_count < threshold and high_value is None:
             continue  # not a real_app — excluded from the gate
-        verdict = finding_verdicts.get(host)
-        if verdict and verdict.get("has_finding"):
-            continue  # a recorded verdict closes the host
+        verdict = finding_verdicts.get(host) or {}
+        if verdict.get("cleared"):
+            continue  # a finding with a final (or blocked) verification
+        records = host_verdicts.get(host, [])
+        if any(record["clears"] for record in records):
+            continue  # a tested-clean host verdict whose evidence still holds
         if engagement_wide or host in deferred_hosts:
             continue  # operator override
-        if route_count >= threshold:
+        if route_count >= threshold or high_value is None:
+            classified_by: dict[str, Any] = {
+                "rule": "route_count",
+                "route_count": route_count,
+                "threshold": threshold,
+            }
             reason = f">={threshold} recorded routes ({route_count})"
         else:
-            reason = "exposes API/auth/GraphQL surface (under route threshold)"
+            classified_by = high_value
+            kind = "token" if high_value["rule"] == "path_token" else "suffix"
+            reason = (
+                f"path {high_value['path']} matched the API/auth/GraphQL {kind} "
+                f"'{high_value['token']}', under the {threshold}-route threshold"
+            )
         out.append(
             {
                 "host": host,
                 "route_count": route_count,
-                "api_auth_graphql": has_high_value,
+                "api_auth_graphql": high_value is not None,
                 "real_app_reason": reason,
+                "classified_by": classified_by,
+                "unverified_finding_slugs": list(verdict.get("unverified_slugs") or []),
+                "unverified_finding_count": int(verdict.get("unverified_count") or 0),
+                "host_verdicts_not_clearing": [
+                    {"id": record["id"], "problems": record["problems"]}
+                    for record in records
+                ],
             }
         )
     return out

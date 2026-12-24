@@ -5,9 +5,9 @@ Two BLOCK-WITH-OVERRIDE blocker kinds, scoped to WEB engagements
 
   * ``uncovered_high_route_hosts`` — an in-scope REAL-APP host (>= the route
     threshold of distinct recorded request-variant routes, OR an API/auth/
-    GraphQL surface under the threshold) that has NO recorded VERDICT (a
-    finding — including an evidence-backed-negative false_positive — on the
-    host). Cleared by recording a verdict OR an active
+    GraphQL surface under the threshold) with no recorded outcome. Cleared by a
+    finding on the host with a final (or blocked) verification, a tested-clean
+    host verdict (``tests/test_host_verdicts.py``), OR an active
     ``coverage_completeness_deferral`` naming the host (or engagement-wide).
   * ``unreviewed_findings`` — any finding severity in (critical, high, medium)
     AND verification_status='unreviewed' AND status not in (merged,
@@ -205,8 +205,9 @@ def test_recording_a_verdict_clears_uncovered_host(client, isolate_settings):
     base = _register(client, eng_key)
     _ingest_routes(client, base, host="app.example.com", paths=SIX_PATHS)
 
-    # Record a verdict on the host: a low-severity finding (not med+, so it does
-    # NOT itself trip unreviewed_findings) gives the host a recorded verdict.
+    # A finding on the host clears it once its verification is final: recorded
+    # unreviewed it is named in the blocker, and confirmed it clears the host.
+    # Low severity, so it does NOT itself trip unreviewed_findings.
     resp = client.post(
         f"{base}/findings",
         json={
@@ -222,6 +223,15 @@ def test_recording_a_verdict_clears_uncovered_host(client, isolate_settings):
         },
     )
     assert resp.status_code == 201, resp.text
+    blk = [b for b in _readiness(client, base)["blockers"] if b["kind"] == "uncovered_high_route_hosts"]
+    assert blk and blk[0]["unverified_finding_slugs"] == ["VA-100"], blk
+
+    from app import db as db_module
+
+    with db_module.get_connection() as connection:
+        connection.execute(
+            "UPDATE assessment_findings SET verification_status = 'confirmed' WHERE slug = 'VA-100'"
+        )
 
     body = _readiness(client, base)
     assert "uncovered_high_route_hosts" not in _kinds(body), body

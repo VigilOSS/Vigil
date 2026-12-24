@@ -1265,7 +1265,7 @@ def _depth_backstop_blockers(client: AssessmentClient) -> list[dict[str, str]]:
     if class_blocking:
         parts = [
             f"{_unit_label(b.get('unit', {}))} "
-            f"[{', '.join(str(c) for c in (b.get('uncovered_classes') or [])) or '?'}]"
+            f"[{_class_items_label(b)}]"
             for b in class_blocking
         ]
         sample = _unit_sample(parts, _DEPTH_FULL_LIST, separator="; ")
@@ -1280,10 +1280,13 @@ def _depth_backstop_blockers(client: AssessmentClient) -> list[dict[str, str]]:
                 f"BLOCK_HIGH vuln CLASS that was flagged but never class-specifically "
                 f"tested — a sibling class covered the family, but the specific "
                 f"class(es) are still uncovered: {sample}. Uncovered class(es): "
-                f"{', '.join(all_classes)}. Either drain each class with a "
-                "class-specific covering probe / evidence-bearing coverage-item "
-                "(result_status tested/signal — `status=completed` alone never "
-                "counts), OR defer the class(es) with `vigil assess agent decision "
+                f"{', '.join(all_classes)}. Either cover each class with a "
+                "class-specific covering probe (`vigil assess record-probe "
+                "--result-status tested|signal`), OR resolve each open coverage item "
+                "named above with `vigil assess resolve coverage-item <id> --status "
+                "covered|not_applicable --rationale \"<why>\"` (an item counts once "
+                "its status is covered or not_applicable with a rationale), OR defer "
+                "the class(es) with `vigil assess agent decision "
                 "--kind depth_deferral --surfaced-to-user --payload-json "
                 "'{\"host\":\"<host>\",\"path_prefix\":\"<prefix>\","
                 "\"vuln_classes\":[<classes>],\"reason\":\"<why>\"}'` (bounded, "
@@ -1307,6 +1310,23 @@ def _depth_backstop_blockers(client: AssessmentClient) -> list[dict[str, str]]:
             ),
         })
     return out
+
+
+def _class_items_label(block: dict) -> str:
+    """``sqli: coverage items 77, 78 / idor: coverage item 91`` for one class block."""
+    classes = [str(c) for c in (block.get("uncovered_classes") or [])]
+    items = block.get("uncovered_class_coverage_items") or {}
+    if not classes:
+        return "?"
+    labels = []
+    for cls in classes:
+        ids = [str(value) for value in (items.get(cls) or [])]
+        if ids:
+            noun = "coverage item" if len(ids) == 1 else "coverage items"
+            labels.append(f"{cls}: {noun} {', '.join(ids)}")
+        else:
+            labels.append(cls)
+    return " / ".join(labels)
 
 
 _DEPTH_UNIT_SAMPLES = 6

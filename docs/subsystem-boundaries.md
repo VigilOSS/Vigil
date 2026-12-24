@@ -115,6 +115,8 @@ with two owners, a mirror that must be pinned, a registration that is easy to mi
 - `orchestrator/backend/app/services/state_manager/` — the live-state package; `__init__.py` re-exports it so
   public `state_manager.<fn>` paths stay stable.
 - `state_manager/coverage_readiness.py` owns readiness and per-host verdicts; `finding_snapshots.py` owns finding snapshot/author provenance.
+  `host_verdicts.py` owns tested-clean host verdicts and the probe-run checks applied on write and read (ADR 0049);
+  `coverage.py:web_uncovered_high_route_hosts` reads both for the report-edge host closeout.
 - `state_manager/command_runs.py` owns run writes and output integrity; `command_run_queries.py`, `assessment_jobs.py`, and `host_liveness.py` own their reads and ledgers.
 - `orchestrator/backend/app/services/submission_versions.py` — CLI/UI submission snapshots; neither changes submission status nor submits externally. See ADR 0025.
   `_ELIGIBLE_ATTACHMENT_SQL` owns what the attachment picker offers (never internal submission-workspace files);

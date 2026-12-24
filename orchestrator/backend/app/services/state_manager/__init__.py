@@ -152,6 +152,11 @@ from .coverage import (
     egress_block_status,
     coverage_rollup,
 )
+from .host_verdicts import (
+    HOST_VERDICTS,
+    list_host_verdicts,
+    record_host_verdict,
+)
 from .work_buffer import (
     WorkItemStatus,
     WORK_ITEM_STATUSES,
@@ -388,6 +393,9 @@ __all__ = [
     "PER_HOST_OBJECTIVES",
     "per_host_coverage",
     "web_uncovered_high_route_hosts",
+    "HOST_VERDICTS",
+    "list_host_verdicts",
+    "record_host_verdict",
     "update_coverage_item_status",
     "vendor_saas_hosts_pending_decision",
     "egress_block_status",

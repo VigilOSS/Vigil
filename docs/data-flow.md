@@ -78,6 +78,7 @@ CLI contract and the named request model/service for payload and persistence tru
 | `record-probe` (folds the former `record-attempt`) | `/probe-runs` | `ProbeRunRecordRequest` | `assessment_probe_runs` | only the free-text `input_slot="header:Name"` convention |
 | `resolve coverage-item` | `PATCH /coverage-items/{id}` | `CoverageItemUpdateRequest` | `assessment_coverage_items` | n/a |
 | `finding record` / `intel record` / `record-chain` / `block-technique` / kali `command-runs` | resp. endpoints | resp. models | outcome tables | n/a (outcome writes) |
+| `host-verdict record` | `/host-verdicts` | `HostVerdictRecordRequest` | `assessment_host_verdicts` | n/a (cited probe runs validated on write and read) |
 
 **Header takeaway:** capture spans OpenAPI-spec import, hand-authored candidate JSONL, the bulk
 endpoint-ingest path, and the live proxy — the two highest-volume paths populate `header_schema`
@@ -181,6 +182,13 @@ override decision):
     family-satisfied or merely touched (the single-class blind spot). Every non-decisive/non-high-confidence
     unit is unaffected and keeps the unconditional touched→WARN downgrade.
 - **Report readiness** (separate) blocks report export finalize (409) and the `report` transition.
+  On web engagements it includes the host closeout (ADR 0011, amended by ADR 0049): each
+  in-scope real-application host (at least six recorded routes, or a path matching an
+  API/auth/GraphQL token) is an `uncovered_high_route_hosts` blocker until a finding on it has
+  a final or `blocked` verification, a `tested_clean` host verdict
+  (`vigil assess host-verdict record`) cites probe runs that still back it, or a
+  `coverage_completeness_deferral` records that it was not tested. The blocker names the rule
+  or token that classified the host, its unverified finding slugs, and the clearing commands.
 
 The transition also prints advisories that never block, each with its count and the command that
 inspects it: `no_services` (entering `collect` with no live services), `empty_work_buffer` (entering

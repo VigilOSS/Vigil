@@ -595,3 +595,35 @@ def test_dedicated_dispatch_obligation_still_needs_work_evidence(
 
     result = _block(eng_id)
     assert ("auth.example.com", "/login") in _labels(result["blocking"]), result
+
+
+def test_class_block_names_the_uncovered_coverage_items_and_resolving_one_clears(
+    client, isolate_settings
+):
+    """The class block names, per class, the coverage-item ids still open, and a
+    coverage item resolved not_applicable with a rationale (notes) covers the
+    class: the cheap path the refusal text names."""
+    key = "2026-12-01-220006-classitems"
+    eng_id = _seed_decisive_small_unit(client, isolate_settings, key)
+    vid = _variant_id_for(eng_id, "/login")
+    state_manager.record_coverage_item(
+        eng_id, request_variant_id=vid, service_id=None, auth_context="anonymous",
+        input_slot="endpoint", attack_family="sqli", status_value="pending",
+        notes="gf bucket matched at ingest",
+    )
+    item_id = next(
+        int(row["id"]) for row in state_manager.list_coverage_items(eng_id)
+        if row.get("attack_family") == "sqli"
+    )
+
+    entry = next(b for b in _block(eng_id)["blocking"]
+                 if b["unit"]["path_prefix"] == "/login" and b["block_grain"] == "class")
+    assert entry["uncovered_class_coverage_items"] == {"sqli": [item_id]}
+
+    state_manager.update_coverage_item_status(
+        eng_id, coverage_item_id=item_id, status_value="not_applicable",
+        notes="login takes no SQL-backed parameter",
+    )
+    class_blocks = [b for b in _block(eng_id)["blocking"]
+                    if b["unit"]["path_prefix"] == "/login" and b.get("block_grain") == "class"]
+    assert not class_blocks

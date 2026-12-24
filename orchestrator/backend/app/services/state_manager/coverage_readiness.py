@@ -942,20 +942,41 @@ def _coverage_engagement_wide_deferrals(
             out.append(row)
     return out
 
+# Verification statuses with which a finding clears its host at the web report
+# edge (ADR 0011 as amended by ADR 0049): a final verdict (``proofs.py:
+# TERMINAL_VERIFICATION_STATUSES``) or ``blocked`` (ADR 0035: the attempt cannot
+# start without missing access, a recorded outcome in its own right). Every other
+# status (unreviewed, disputed, pending_runtime_proof) is named, never counted.
+HOST_CLEARING_VERIFICATION_STATUSES: frozenset[str] = frozenset(
+    {"confirmed", "downgraded", "false_positive", "blocked"}
+)
+# Slugs listed per host and per list; the counts always carry the full number.
+_VERDICT_SLUG_CAP = 25
+
+
 def _empty_finding_verdict() -> dict[str, Any]:
     """The "no verdict on this host" cell. Stable shape so the CLI ledger never
     has to special-case a missing key."""
     return {
+        # Any non-merged finding on the host (the ledger's real_app signal).
         "has_finding": False,
+        # A finding whose verification clears the host (see
+        # HOST_CLEARING_VERIFICATION_STATUSES); ``clearing_slugs`` names them and
+        # ``unverified_slugs`` names the findings that do not.
+        "cleared": False,
         "finding_count": 0,
         # Findings verified false_positive: the evidence-backed negative.
         "negative_count": 0,
         "verified_count": 0,
+        "clearing_count": 0,
+        "unverified_count": 0,
         "strongest_status": None,
         "max_severity": None,
         "auth_contexts": [],
         "verification_statuses": [],
         "slugs": [],
+        "clearing_slugs": [],
+        "unverified_slugs": [],
     }
 
 
@@ -965,12 +986,14 @@ def _build_finding_verdicts_by_host(
     """Project finding rows into ``{host: verdict}``.
 
     A ``merged`` finding (or one with a ``merged_into_finding_id``) is excluded —
-    it is no longer the canonical record. Every other finding counts as a
-    RECORDED VERDICT for its host (a ``false_positive`` finding is the canonical
-    evidence-backed negative: "we tested it, here is why it is not a bug").
+    it is no longer the canonical record. Every other finding sets
+    ``has_finding``; only one whose verification is in
+    ``HOST_CLEARING_VERIFICATION_STATUSES`` sets ``cleared`` (a ``false_positive``
+    finding is an evidence-backed negative for the suspected bug it names). The
+    rest are listed as ``unverified_slugs`` so the report blocker can name them.
     Host is taken from ``canonical_location`` via the same normalizer used for
-    services/surfaces so the ledger join lands on one key. The ``slugs`` list is
-    capped to keep the payload bounded on noisy hosts.
+    services/surfaces so the ledger join lands on one key. Slug lists are capped
+    at ``_VERDICT_SLUG_CAP``; the matching ``*_count`` carries the full number.
     """
     by_host: dict[str, dict[str, Any]] = {}
     for row in finding_rows:
@@ -1003,6 +1026,16 @@ def _build_finding_verdicts_by_host(
             verdict["negative_count"] += 1
         if verification_status not in verdict["verification_statuses"]:
             verdict["verification_statuses"].append(verification_status)
+        slug = str(row.get("slug") or "").strip()
+        if verification_status in HOST_CLEARING_VERIFICATION_STATUSES:
+            verdict["cleared"] = True
+            verdict["clearing_count"] += 1
+            bucket = verdict["clearing_slugs"]
+        else:
+            verdict["unverified_count"] += 1
+            bucket = verdict["unverified_slugs"]
+        if slug and len(bucket) < _VERDICT_SLUG_CAP and slug not in bucket:
+            bucket.append(slug)
 
         severity = _normalize_severity(str(row.get("severity") or "info"))
         if verdict["max_severity"] is None or (
@@ -1020,14 +1053,15 @@ def _build_finding_verdicts_by_host(
         if auth_context and auth_context not in verdict["auth_contexts"]:
             verdict["auth_contexts"].append(auth_context)
 
-        slug = str(row.get("slug") or "").strip()
-        if slug and len(verdict["slugs"]) < 25 and slug not in verdict["slugs"]:
+        if slug and len(verdict["slugs"]) < _VERDICT_SLUG_CAP and slug not in verdict["slugs"]:
             verdict["slugs"].append(slug)
 
     for verdict in by_host.values():
         verdict["auth_contexts"].sort()
         verdict["verification_statuses"].sort()
         verdict["slugs"].sort()
+        verdict["clearing_slugs"].sort()
+        verdict["unverified_slugs"].sort()
     return by_host
 
 
@@ -1074,6 +1108,8 @@ def per_host_coverage(engagement_id: int) -> dict[str, Any]:
     here is the regression we're trying to prevent — `test_check_scope_coverage`
     asserts the CLI does not query it.
     """
+    from .host_verdicts import host_verdicts_by_host  # imports this module
+
     engagement = _engagement_or_404(engagement_id)
     eng_id = engagement.id
 
@@ -1378,6 +1414,9 @@ def per_host_coverage(engagement_id: int) -> dict[str, Any]:
         # Superset of the per-host inline verdict: also carries finding-only
         # hosts (no recon service/surface) so the ledger never loses a verdict.
         "finding_verdicts": finding_verdicts_by_host,
+        # Tested-clean host verdicts (ADR 0049), each re-checked: a record
+        # clears its host only while ``clears`` is true.
+        "host_verdicts": host_verdicts_by_host(eng_id),
         # The report gate's completeness escape (``uncovered_high_route_hosts``):
         # a real-app host with no verdict that one of these names is deferred.
         "completeness_deferrals": completeness_deferral_state(

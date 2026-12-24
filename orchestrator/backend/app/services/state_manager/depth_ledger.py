@@ -882,6 +882,18 @@ def _unit_ledger(
             for c in (rec.get("vuln_classes") or [])
         }
     )
+    # The open coverage items behind each uncovered class, so the class block
+    # can name the ids `vigil assess resolve coverage-item` takes.
+    signal_class_coverage_items: dict[str, list[int]] = {}
+    for ci in unit_coverage:
+        cls = vuln_taxonomy.normalize_class(str(ci.get("attack_family") or ""))
+        if cls in signal_classes_uncovered and ci.get("id") is not None:
+            ids = signal_class_coverage_items.setdefault(cls, [])
+            if int(ci["id"]) not in ids:
+                ids.append(int(ci["id"]))
+    signal_class_coverage_items = {
+        cls: sorted(ids) for cls, ids in sorted(signal_class_coverage_items.items())
+    }
 
     return {
         "unit": {
@@ -920,6 +932,10 @@ def _unit_ledger(
         # high-confidence units only (ADR 0012). Non-decisive units keep it
         # advisory-only.
         "signal_classes_uncovered": signal_classes_uncovered,
+        # ``{class: [coverage_item id, ...]}`` for each uncovered class: the open
+        # coverage items that flagged it. One counts once its status is covered
+        # or not_applicable with notes (a rationale).
+        "signal_class_coverage_items": signal_class_coverage_items,
         # Audit-only observation projection. It is intentionally excluded from
         # `covered`, `missing_*`, `depth_satisfied`, and EV calculations: a
         # status difference between identities is a review signal, not proof of
@@ -1276,6 +1292,9 @@ def terminal_depth_block(engagement_id: int) -> dict[str, Any]:
                 "decisive_surface": decisive,
                 "block_grain": "class",
                 "uncovered_classes": uncovered_classes,
+                "uncovered_class_coverage_items": dict(
+                    u.get("signal_class_coverage_items") or {}
+                ),
                 "missing_block_families": [e["family"] for e in u.get("missing_block", [])],
             })
             continue

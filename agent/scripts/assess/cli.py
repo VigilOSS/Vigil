@@ -414,6 +414,7 @@ _COMMAND_MODULES = (
     "record_surface",
     "record_chain",
     "record_probe",
+    "host_verdict",
     "block_technique",
     "operator_checkpoint",
     "agent",

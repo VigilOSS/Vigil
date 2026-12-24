@@ -77,25 +77,44 @@ def _cfg(eng_dir: Path) -> Config:
 def _empty_verdict() -> dict:
     return {
         "has_finding": False,
+        "cleared": False,
         "finding_count": 0,
         "negative_count": 0,
         "verified_count": 0,
+        "clearing_count": 0,
+        "unverified_count": 0,
         "strongest_status": None,
         "max_severity": None,
         "auth_contexts": [],
         "verification_statuses": [],
         "slugs": [],
+        "clearing_slugs": [],
+        "unverified_slugs": [],
     }
 
 
 def _verdict(**over) -> dict:
+    """A host whose one finding has a final verification (it clears the host)."""
     base = _empty_verdict()
-    base.update({"has_finding": True, "finding_count": 1})
+    base.update({"has_finding": True, "cleared": True, "finding_count": 1, "clearing_count": 1})
     base.update(over)
     return base
 
 
-def _per_host_payload(*, hosts=None, finding_verdicts=None) -> dict:
+def _host_verdict(record_id: int = 3, *, clears: bool = True, problems=None) -> dict:
+    return {
+        "id": record_id,
+        "host": "app.target.example",
+        "verdict": "tested_clean",
+        "probe_run_ids": [41],
+        "reason": "tested clean",
+        "agent_id": "VA-LANE-1",
+        "clears": clears,
+        "problems": list(problems or []),
+    }
+
+
+def _per_host_payload(*, hosts=None, finding_verdicts=None, host_verdicts=None) -> dict:
     return {
         "objectives": [
             "waf_tier",
@@ -106,6 +125,7 @@ def _per_host_payload(*, hosts=None, finding_verdicts=None) -> dict:
         ],
         "hosts": hosts or [],
         "finding_verdicts": finding_verdicts or {},
+        "host_verdicts": host_verdicts or {},
         "engagement_signals": {},
     }
 
@@ -413,12 +433,86 @@ def test_a_negative_only_verdict_renders_as_a_negative():
                                     "graphql_like": False}},
         per_host_payload=_per_host_payload(
             hosts=[_host_row(host)],
-            finding_verdicts={host: _verdict(finding_count=2, negative_count=2)},
+            finding_verdicts={host: _verdict(finding_count=2, clearing_count=2, negative_count=2)},
         ),
     )
     assert _row_for(ledger, host)["coverage_state"] == "covered"
     text = "\n".join(cc.render_coverage_ledger_text(ledger))
     assert "verdict=negative(2)" in text
+
+
+_EIGHT_ROUTES = {"live_routes": 8, "total_routes": 8, "api_like": False,
+                 "auth_like": False, "graphql_like": False}
+
+
+def test_an_unverified_finding_does_not_cover_and_is_named():
+    host = "app.target.example"
+    ledger = _ledger(
+        route_stats_by_host={host: dict(_EIGHT_ROUTES)},
+        per_host_payload=_per_host_payload(
+            hosts=[_host_row(host)],
+            finding_verdicts={host: _verdict(
+                cleared=False, clearing_count=0, unverified_count=1,
+                unverified_slugs=["VA-010"],
+            )},
+        ),
+    )
+    row = _row_for(ledger, host)
+    assert row["real_app"] is True
+    assert row["has_recorded_verdict"] is False
+    assert row["coverage_state"] == "uncovered"
+    text = "\n".join(cc.render_coverage_ledger_text(ledger))
+    assert "VA-010" in text
+    assert "vigil assess host-verdict record --host app.target.example" in text
+
+
+def test_a_tested_clean_host_verdict_covers_the_host():
+    host = "app.target.example"
+    ledger = _ledger(
+        route_stats_by_host={host: dict(_EIGHT_ROUTES)},
+        per_host_payload=_per_host_payload(
+            hosts=[_host_row(host)], host_verdicts={host: [_host_verdict()]},
+        ),
+    )
+    row = _row_for(ledger, host)
+    assert row["coverage_state"] == "covered"
+    assert row["has_recorded_verdict"] is True
+    assert row["host_verdict_ids"] == [3]
+    text = "\n".join(cc.render_coverage_ledger_text(ledger))
+    assert "verdict=tested-clean(1)" in text
+
+
+def test_a_host_verdict_that_no_longer_clears_leaves_the_host_uncovered():
+    host = "app.target.example"
+    stale = _host_verdict(clears=False, problems=["probe run 41 has result_status blocked"])
+    ledger = _ledger(
+        route_stats_by_host={host: dict(_EIGHT_ROUTES)},
+        per_host_payload=_per_host_payload(
+            hosts=[_host_row(host)], host_verdicts={host: [stale]},
+        ),
+    )
+    row = _row_for(ledger, host)
+    assert row["coverage_state"] == "uncovered"
+    text = "\n".join(cc.render_coverage_ledger_text(ledger))
+    assert "host verdict 3 no longer clears it: probe run 41 has result_status blocked" in text
+
+
+def test_route_stats_name_the_token_that_classified_the_host():
+    fake = _make_fake()
+    _insert_work_item(
+        fake, queue_key="k1", url="https://blog.example.com/authors/jane",
+        url_path="/authors/jane", response_status=200,
+    )
+    stats = cc.load_route_stats_by_host(fake)["blog.example.com"]
+    assert stats["high_value_match"] == {"token": "/auth", "path": "/authors/jane"}
+    ledger = _ledger(
+        scope_data={"hosts": ["*.example.com"]},
+        route_stats_by_host={"blog.example.com": stats},
+    )
+    row = _row_for(ledger, "blog.example.com")
+    assert row["real_app"] is True
+    assert "'/auth'" in row["real_app_reason"]
+    assert "/authors/jane" in row["real_app_reason"]
 
 
 def test_summary_counts_each_state():

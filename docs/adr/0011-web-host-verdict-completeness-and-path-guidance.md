@@ -1,6 +1,7 @@
 # ADR 0011 — Web host-verdict completeness and path guidance
 
 - Status: Accepted
+- Status: amended by [ADR 0049](0049-a-host-tested-clean-records-a-host-verdict.md)
 - Date: 2026-06-30
 
 ## Context

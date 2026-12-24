@@ -11,10 +11,12 @@ The ledger joins three sources:
     now also carries the per-host finding-VERDICT join;
   * the dispatch list (``dispatches``) → which hosts had a dedicated lane.
 
-A host is "covered" ONLY with a RECORDED VERDICT (a finding, or an
-evidence-backed-negative decision such as a ``false_positive`` finding) — NOT a
-mere completed dispatch. This command does NOT gate anything; the blocking gate
-is a later phase. It only measures and surfaces.
+A host is "covered" ONLY with a RECORDED OUTCOME, read by the same rule as the
+report gate (ADR 0049): a finding whose verification is confirmed, downgraded,
+false_positive or blocked, or a tested-clean host verdict
+(``vigil assess host-verdict record``) whose probe runs still back it — NOT an
+unverified finding and NOT a mere completed dispatch. This command does NOT gate
+anything; report readiness does. It only measures and surfaces.
 """
 from __future__ import annotations
 
@@ -40,7 +42,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "coverage",
         help=(
             "Coverage ledger (read-only). Default: per-host route count, "
-            "real_app, dedicated lane, finding verdict, computed coverage-state. "
+            "real_app, dedicated lane, finding and host verdicts, computed coverage-state. "
             "--by-family: the per application-unit × attack-family GAP grid. "
             "--for-dispatch --host <h>: a paste-ready COVERAGE block for a "
             "dispatch prompt. --attempts: the recorded probe-attempt ledger."
@@ -155,6 +157,7 @@ def _empty_per_host_payload() -> dict:
         "objectives": list(cc.PER_HOST_OBJECTIVES),
         "hosts": [],
         "finding_verdicts": {},
+        "host_verdicts": {},
         "engagement_signals": {},
     }
 

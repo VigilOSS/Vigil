@@ -325,6 +325,45 @@ def finding_severity_band(connection, engagement_id: int, record: dict[str, Any]
     }
 
 
+def _uncovered_host_detail(row: dict[str, Any]) -> str:
+    """The ``uncovered_high_route_hosts`` blocker text: why the host is a real
+    application, what on it does not clear it, and the commands that do."""
+    from .host_verdicts import host_verdict_record_command
+
+    host = str(row.get("host", ""))
+    parts = [
+        f"in-scope real-app host {host} ({row.get('real_app_reason', '')}) has no "
+        "recorded outcome."
+    ]
+    slugs = list(row.get("unverified_finding_slugs") or [])
+    total = int(row.get("unverified_finding_count") or len(slugs))
+    if slugs:
+        more = (
+            f" and {total - len(slugs)} more (`vigil assess finding list --q {host}`)"
+            if total > len(slugs)
+            else ""
+        )
+        parts.append(
+            f"Its findings {', '.join(slugs)}{more} do not clear it: a finding clears "
+            "its host once its verification is confirmed, downgraded, false_positive "
+            "or blocked (`vigil assess finding verify <slug> --status <status> ...`)."
+        )
+    for stale in row.get("host_verdicts_not_clearing") or []:
+        parts.append(
+            f"Host verdict {stale.get('id')} no longer clears it: "
+            + "; ".join(str(problem) for problem in stale.get("problems") or [])
+            + "."
+        )
+    parts.append(
+        "If the host was tested and yielded nothing, record that with "
+        f"`{host_verdict_record_command(host)}`. If it was not tested, accept the gap "
+        "with `vigil assess agent decision --kind coverage_completeness_deferral "
+        f"--payload-json '{{\"host\": \"{host}\", \"reason\": \"...\"}}' "
+        "--surfaced-to-user`."
+    )
+    return " ".join(parts)
+
+
 def _item(kind: str, detail: str, **fields: Any) -> dict[str, Any]:
     """Build one readiness item with the payload's canonical key order.
 
@@ -1825,20 +1864,19 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
     # escape.
     if is_web:
         # (1) uncovered_high_route_hosts — an in-scope real-app host (recorded
-        # routes, or an API/auth/GraphQL surface) with NO recorded verdict and
-        # no active coverage_completeness_deferral naming it.
+        # routes, or an API/auth/GraphQL surface) that no verified or blocked
+        # finding, tested-clean host verdict, or completeness deferral clears
+        # (ADR 0011 as amended by ADR 0049).
         for row in web_uncovered_high_route_hosts(engagement_id):
             host = str(row.get("host", ""))
             blockers.append(_item(
                 "uncovered_high_route_hosts",
-                f"in-scope real-app host {host} ({row.get('real_app_reason', '')}) "
-                    f"has no recorded VERDICT — a finding (or an evidence-backed-negative "
-                    f"false_positive finding) on the host. Record a verdict, or accept the "
-                    f"gap with `vigil assess agent decision --kind coverage_completeness_deferral "
-                    f"--payload-json '{{\"host\": \"{host}\", \"reason\": \"...\"}}' "
-                    f"--surfaced-to-user`.",
+                _uncovered_host_detail(row),
                 host=host,
                 route_count=int(row.get("route_count", 0)),
+                classified_by=row.get("classified_by"),
+                unverified_finding_slugs=list(row.get("unverified_finding_slugs") or []),
+                host_verdicts_not_clearing=list(row.get("host_verdicts_not_clearing") or []),
             ))
 
         # (2) unreviewed_findings — any critical/high/medium finding still

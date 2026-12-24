@@ -2332,6 +2332,17 @@
      "open-redirect",
      "ssrf"
     ],
+    "signal_class_coverage_items": {
+     "lfi": [
+      3029
+     ],
+     "open-redirect": [
+      3139
+     ],
+     "ssrf": [
+      3064
+     ]
+    },
     "identity_outcome_differences": [],
     "identity_outcome_difference_count": 0
    },
@@ -2459,6 +2470,7 @@
     "confidence": "high",
     "ev_rank": 18,
     "signal_classes_uncovered": [],
+    "signal_class_coverage_items": {},
     "identity_outcome_differences": [
      {
       "request_variant_id": 1033,
@@ -3037,6 +3049,15 @@
      "open-redirect",
      "ssrf"
     ],
+    "signal_class_coverage_items": {
+     "open-redirect": [
+      3019,
+      3151
+     ],
+     "ssrf": [
+      3076
+     ]
+    },
     "identity_outcome_differences": [],
     "identity_outcome_difference_count": 0
    },
@@ -3170,6 +3191,7 @@
     "confidence": "high",
     "ev_rank": 10,
     "signal_classes_uncovered": [],
+    "signal_class_coverage_items": {},
     "identity_outcome_differences": [],
     "identity_outcome_difference_count": 0
    },
@@ -3303,6 +3325,7 @@
     "confidence": "low",
     "ev_rank": 9,
     "signal_classes_uncovered": [],
+    "signal_class_coverage_items": {},
     "identity_outcome_differences": [],
     "identity_outcome_difference_count": 0
    },
@@ -3419,6 +3442,7 @@
     "confidence": "medium",
     "ev_rank": 8,
     "signal_classes_uncovered": [],
+    "signal_class_coverage_items": {},
     "identity_outcome_differences": [
      {
       "request_variant_id": 1057,
@@ -3590,6 +3614,11 @@
     "signal_classes_uncovered": [
      "sqli"
     ],
+    "signal_class_coverage_items": {
+     "sqli": [
+      3084
+     ]
+    },
     "identity_outcome_differences": [
      {
       "request_variant_id": 1054,
@@ -3767,6 +3796,7 @@
     "confidence": "low",
     "ev_rank": 6,
     "signal_classes_uncovered": [],
+    "signal_class_coverage_items": {},
     "identity_outcome_differences": [],
     "identity_outcome_difference_count": 0
    },
@@ -3902,6 +3932,11 @@
     "signal_classes_uncovered": [
      "open-redirect"
     ],
+    "signal_class_coverage_items": {
+     "open-redirect": [
+      3139
+     ]
+    },
     "identity_outcome_differences": [],
     "identity_outcome_difference_count": 0
    },
@@ -4034,6 +4069,11 @@
     "signal_classes_uncovered": [
      "idor"
     ],
+    "signal_class_coverage_items": {
+     "idor": [
+      3001
+     ]
+    },
     "identity_outcome_differences": [],
     "identity_outcome_difference_count": 0
    },
@@ -4166,6 +4206,7 @@
     "confidence": "low",
     "ev_rank": 0,
     "signal_classes_uncovered": [],
+    "signal_class_coverage_items": {},
     "identity_outcome_differences": [
      {
       "request_variant_id": 1048,
@@ -4350,6 +4391,7 @@
     "confidence": "high",
     "ev_rank": 0,
     "signal_classes_uncovered": [],
+    "signal_class_coverage_items": {},
     "identity_outcome_differences": [],
     "identity_outcome_difference_count": 0
    },
@@ -4474,6 +4516,14 @@
      "open-redirect",
      "ssrf"
     ],
+    "signal_class_coverage_items": {
+     "open-redirect": [
+      3079
+     ],
+     "ssrf": [
+      3004
+     ]
+    },
     "identity_outcome_differences": [],
     "identity_outcome_difference_count": 0
    },
@@ -4607,6 +4657,7 @@
     "confidence": "high",
     "ev_rank": 0,
     "signal_classes_uncovered": [],
+    "signal_class_coverage_items": {},
     "identity_outcome_differences": [],
     "identity_outcome_difference_count": 0
    },
@@ -4693,6 +4744,14 @@
      "open-redirect",
      "ssrf"
     ],
+    "signal_class_coverage_items": {
+     "open-redirect": [
+      3091
+     ],
+     "ssrf": [
+      3016
+     ]
+    },
     "identity_outcome_differences": [],
     "identity_outcome_difference_count": 0
    }

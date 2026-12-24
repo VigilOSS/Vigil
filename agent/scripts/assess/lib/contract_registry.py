@@ -863,6 +863,14 @@ _RAW_ENDPOINT_RULES = (
         ),
     ),
     (
+        "POST",
+        re.compile(r"^host-verdicts$"),
+        "host-verdict record",
+        (
+            "Raw POST to host-verdicts is disabled because host-verdict record owns the flag set and prints the stored verdict.",
+        ),
+    ),
+    (
         "PATCH",
         re.compile(r"^coverage-items/[^/]+$"),
         "resolve",
@@ -3776,7 +3784,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "APP-UNIT DEPTH IS A TERMINAL HOLD, at two grains. The web `report` and `complete` edges (only those — no earlier edge refuses on depth) consult `application-units/terminal-block` and raise a hard blocker for any app unit in the block set, which is a unit carrying either a high-confidence `deep_required` tier OR a decisive risk surface (auth_entry, object_reference, privileged_write, api_documentation): "
             "`depth_unsatisfied_units` (FAMILY grain) fires when such a unit was never touched at all for a BLOCK_HIGH family (access-control, auth, injection, ssrf, file); "
             "`depth_uncovered_classes` (CLASS grain) fires when the family LOOKS covered or touched but a specific class its gf coverage_items flagged (`signal_classes_uncovered`) was never class-specifically probed — a sibling class such as `ssti` satisfying the whole `injection` family while `sqli` was never demanded. The class grain fires even on a unit that is family-satisfied, which is the single-class blind spot a family-only view misses.",
-            "Three ways to clear either depth blocker, and only three: deep-test the named gap with a class-specific COVERING probe (result_status tested|signal, or an evidence-bearing coverage-item — `status=completed` alone never counts); record `vigil assess agent decision --kind depth_deferral --surfaced-to-user --payload-json '{\"host\":\"<host>\",\"path_prefix\":\"<prefix>\",\"vuln_classes\":[...],\"reason\":\"<why>\"}'` (bounded and counted — the blocker text reports the running deferral count); or `--force --reason \"<why>\"`, which writes a `forced_transition_override` decision row.",
+            "Three ways to clear either depth blocker, and only three: deep-test the named gap with a class-specific COVERING probe (`record-probe --result-status tested|signal`; attempted, blocked, no-signal and error never count), or, at class grain, resolve each open coverage item the blocker names with `vigil assess resolve coverage-item <id> --status covered|not_applicable --rationale \"<why>\"` (an item counts once its status is covered or not_applicable with a rationale); record `vigil assess agent decision --kind depth_deferral --surfaced-to-user --payload-json '{\"host\":\"<host>\",\"path_prefix\":\"<prefix>\",\"vuln_classes\":[...],\"reason\":\"<why>\"}'` (bounded and counted — the blocker text reports the running deferral count); or `--force --reason \"<why>\"`, which writes a `forced_transition_override` decision row.",
             "`depth_under_observed_units` is the THIRD depth kind and is severity=advisory: a deep_required unit that is under-observed or started-but-unfinished prints to stderr as a steering note and never blocks. Do not read it as a gate; do not treat the two that DO block as advisory. The depth backstop is web-only — the endpoint returns skipped for code/blue tracks.",
             "Advisories print and never block: `no_services`, `empty_work_buffer`, `no_active_findings` (each with its count and inspect command), `chain_construction_unchained` (confirmed high/critical findings no recorded attack chain links; read `vigil assess chain list`), report-readiness advisories grouped per kind, and on the code track `code_quality_warning` and `code_depth_advisory`. The `report` and `complete` edges print each report-readiness blocker by kind and subject; a walk across both runs the terminal checks once.",
         ),
@@ -4181,6 +4189,46 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "Read-only and complete: every recorded chain is listed, worst stated severity first. A chain's steps are its finding links in the order they were recorded; links to other entities (artifacts, surfaces) are listed separately as other_links.",
             "Each row shows the author's stated chain severity and `<verified>/<total> finding steps verified`, where a verified step is a finding whose verification_status is confirmed or downgraded. `all_finding_steps_verified` is true only for a chain with at least one finding step, every one verified; a chain with no finding steps never counts as proven.",
             "A step whose finding no longer resolves prints `not found`. Record or correct chains with `vigil assess record-chain`; titles and narratives are target-derived text and print behind the UNTRUSTED DATA boundary.",
+        ),
+    ),
+    "host-verdict": _contract(
+        phase=("consume-test", "verify", "exploit", "report"),
+        summary="Record or list tested-clean web host verdicts: the clean outcome that clears a real-application host at the report edge (ADR 0049).",
+        schema_name="backend HostVerdictRecordRequest (POST /host-verdicts) + GET /host-verdicts[?host=]",
+        preferred_invocations=(
+            "vigil assess host-verdict record --host app.example.com --probe-run-id 41 --probe-run-id 42 --reason 'IDOR, auth and injection probes on every route; no signal' --agent-id VA-LANE-1",
+            "vigil assess host-verdict list",
+            "vigil assess host-verdict list --host app.example.com --json",
+        ),
+        author_supplied_fields=(),
+        variants=(
+            ContractVariant(
+                "record",
+                fields=(
+                    "--host <host> (the bare host the uncovered_high_route_hosts blocker names)",
+                    "--probe-run-id <id> (repeatable, at least one: the probe runs that tested the host)",
+                    "--reason <text> (what was tested and why it is clean)",
+                    "--agent-id <your dispatch agent_id, or operator>",
+                ),
+            ),
+            ContractVariant(
+                "list",
+                fields=(
+                    "optional --host <host>",
+                    "optional --json (adds each verdict's reason)",
+                ),
+            ),
+        ),
+        notes=(
+            "Report readiness blocks the web report edge on each in-scope real-application host (>= 6 recorded routes, or a path matching an API/auth/GraphQL token; the blocker names the rule or the token and path) until one of three records clears it: a finding on the host whose verification is confirmed, downgraded, false_positive or blocked; a tested_clean host verdict; or a coverage_completeness_deferral for a host that was not tested. An unverified finding does not clear its host; the blocker names its slug.",
+            "Every cited probe run must exist in this engagement, target exactly this host (its target_host, or the host of the request variant or service it is anchored to; a subdomain is a different host), and have reached the application: result_status blocked or error, a command run that did not complete successfully, and a command run a waf_challenge egress_decision names are refused. The refusal names each probe run and why; nothing is recorded.",
+            "Verdicts are append-only and re-checked on every read: if a cited probe run is later re-recorded as blocked or error, the verdict stops clearing its host, `list` prints DOES NOT CLEAR with the reason, and the report blocker names it. Record a new verdict citing probe runs that still hold.",
+            "A false_positive finding remains the clean record for a specific suspected bug; a host verdict is the clean record for the host.",
+        ),
+        common_mistakes=(
+            ("recording a deferral for a host that was tested", "a tested host is cleared by `host-verdict record` citing its probe runs; a coverage_completeness_deferral says the host was not tested"),
+            ("citing probe runs from a sibling host or subdomain", "cite only probe runs whose recorded target is exactly the host"),
+            ("recording a false_positive finding to clear a clean host", "record a host verdict; a false_positive finding names a specific suspected bug"),
         ),
     ),
     "record-reply": _contract(

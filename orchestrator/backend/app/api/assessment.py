@@ -22,6 +22,7 @@ from pydantic import (
     Field,
     TypeAdapter,
     ValidationError,
+    ValidationInfo,
     ValidatorFunctionWrapHandler,
     field_validator,
     model_validator,
@@ -483,6 +484,43 @@ class CoverageItemBulkRecordRequest(BaseModel):
         min_length=1,
         max_length=MAX_BULK_ASSESSMENT_WRITE_ITEMS,
     )
+
+
+class HostVerdictRecordRequest(BaseModel):
+    """A tested-clean verdict for one web host (ADR 0049).
+
+    The backend checks every cited probe run: it exists in this engagement,
+    targets exactly this host, and reached the application (not a blocked or
+    error result, a failed command run, or a WAF-challenged one). It refuses
+    the write naming each probe run that does not.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    host: str = Field(min_length=1, max_length=256)
+    verdict: Literal["tested_clean"] = "tested_clean"
+    probe_run_ids: list[Annotated[int, Field(gt=0)]] = Field(
+        max_length=200, json_schema_extra={"minItems": 1}
+    )
+    reason: str = Field(min_length=1, max_length=4096)
+    agent_id: str = Field(min_length=1, max_length=128)
+
+    @field_validator("probe_run_ids")
+    @classmethod
+    def _require_probe_runs(cls, value: list[int]) -> list[int]:
+        if not value:
+            raise ValueError(
+                "name at least one probe run that tested the host; record them with "
+                "`vigil assess record-probe` first"
+            )
+        return value
+
+    @field_validator("reason", "agent_id")
+    @classmethod
+    def _require_text(cls, value: str, info: ValidationInfo) -> str:
+        if not value.strip():
+            raise ValueError(f"{info.field_name} must not be blank")
+        return value
 
 
 class CommandRunRecordRequest(BaseModel):
@@ -3896,6 +3934,25 @@ async def create_probe_run(engagement_key: str, request: ProbeRunRecordRequest) 
     record = await _offload(state_manager.record_probe_run, engagement.id, **request.model_dump())
     await _broadcast(engagement.key, "probe_run", record)
     return record
+
+
+@router.post("/host-verdicts", status_code=status.HTTP_201_CREATED)
+async def create_host_verdict(engagement_key: str, request: HostVerdictRecordRequest) -> dict[str, Any]:
+    engagement = await _offload(get_engagement_or_404, engagement_key)
+    record = await _offload(
+        state_manager.record_host_verdict, engagement.id, **request.model_dump()
+    )
+    await _broadcast(engagement.key, "host_verdict", record)
+    return record
+
+
+@router.get("/host-verdicts")
+def get_host_verdicts(
+    engagement_key: str,
+    host: str = Query(default="", max_length=256),
+) -> list[dict[str, Any]]:
+    engagement = get_engagement_or_404(engagement_key)
+    return state_manager.list_host_verdicts(engagement.id, host=host)
 
 
 @router.post("/coverage-items", status_code=status.HTTP_201_CREATED)

@@ -1461,6 +1461,7 @@ _ENGAGEMENT_SCOPED_TABLES = {
     "assessment_finding_links",
     "assessment_attack_chains",
     "assessment_attack_chain_links",
+    "assessment_host_verdicts",
     "assessment_credentials",
     "assessment_credential_tests",
     "assessment_access_records",
@@ -5007,6 +5008,35 @@ def _create_finding_next_test_table(connection: sqlite3.Connection) -> None:
     )
 
 
+def _create_host_verdict_table(connection: sqlite3.Connection) -> None:
+    """Tested-clean host verdicts (ADR 0049), one row per record, append-only.
+
+    A row clears a web real-application host at the report edge while every probe
+    run it cites still exists, targets the host, and was not blocked or errored;
+    ``state_manager/host_verdicts.py`` checks that on write and again on read.
+    Additive: an existing database gains an empty table.
+    """
+
+    _execute_all(
+        connection,
+        """
+        CREATE TABLE IF NOT EXISTS assessment_host_verdicts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            engagement_id INTEGER NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+            host TEXT NOT NULL,
+            verdict TEXT NOT NULL CHECK(verdict IN ('tested_clean')),
+            probe_run_ids_json TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_assessment_host_verdicts_host "
+        "ON assessment_host_verdicts(engagement_id, host, id)",
+    )
+
+
 def _create_verification_evidence_tables(connection: sqlite3.Connection) -> None:
     """Shared run/proof identities used by code, web, and blue workflows."""
 
@@ -6154,6 +6184,7 @@ def init_db() -> None:
         _create_assessment_work_items_table(connection)
         _create_assessment_finding_tables(connection)
         _create_finding_next_test_table(connection)
+        _create_host_verdict_table(connection)
         _create_command_runs_table_and_fts(connection)
         _create_artifacts_table_and_fts(connection)
         _migrate_submission_platform(connection)
