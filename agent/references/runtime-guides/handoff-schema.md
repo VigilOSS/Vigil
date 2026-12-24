@@ -108,6 +108,10 @@ the renderer both resolve each path and report one of three states:
 - `missing`
 - `out-of-engagement`: no artifact row can exist for it.
 
+The write indexes each in-engagement path as an artifact with that `kind`, linked to the finding when
+`finding_slugs` names exactly one. A path that is already indexed keeps its stored kind and finding
+link, so register a file with `artifact register --finding` when it belongs to one of several findings.
+
 `render-handoff` keeps a `missing` entry ahead of present ones, so the next agent knows not to
 chase that path. Declare an artifact only after the file exists. A `ready` handoff that names an
 absent file exits non-zero after the row is stored, so write the file or drop the entry, then

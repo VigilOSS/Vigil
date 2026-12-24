@@ -71,6 +71,7 @@ def test_a_get_whose_connection_failed_is_still_retried(monkeypatch):
         "resume-brief?since=2026-01-01T00%3A00%3A00Z",
         "application-units/terminal-block",
         "application-units/depth-ledger",
+        "artifacts/search?q=acme&limit=50&offset=0",
     ],
 )
 def test_aggregate_reads_get_the_wider_response_budget(monkeypatch, endpoint):

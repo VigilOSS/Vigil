@@ -55,7 +55,9 @@ AGGREGATE_READ_TIMEOUT_SECONDS = 120.0
 #: Assessment endpoints that get ``AGGREGATE_READ_TIMEOUT_SECONDS``, matched on
 #: the path before any query string. ``resume-brief`` composes the code coverage
 #: roll-up with every other resume section; the application-unit depth ledger
-#: and terminal block roll every unit's coverage up the same way.
+#: and terminal block roll every unit's coverage up the same way; an artifact
+#: search ranks the engagement's whole full-text index and re-observes each
+#: returned file on disk.
 _AGGREGATE_READ_ENDPOINTS = frozenset(
     {
         "report-readiness",
@@ -66,6 +68,7 @@ _AGGREGATE_READ_ENDPOINTS = frozenset(
         "resume-brief",
         "application-units/terminal-block",
         "application-units/depth-ledger",
+        "artifacts/search",
     }
 )
 _AGGREGATE_READ_PREFIXES = ("coverage-readiness/",)
@@ -508,6 +511,8 @@ class AssessmentClient:
     """
 
     RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
+    # A write answered with one of these may still have committed.
+    _UNCERTAIN_WRITE_STATUSES = frozenset({500, 502, 503, 504})
     MAX_RETRIES = 3
     BACKOFF_BASE = 1  # seconds
 
@@ -649,6 +654,14 @@ class AssessmentClient:
                 raise AssessError(
                     f"HTTP {resp.status}:\n"
                     f"{resp_body.decode('utf-8', errors='replace')}"
+                    + (
+                        # A server error is not proof the write failed: database
+                        # contention can surface after the primary write committed.
+                        "\nWrite outcome uncertain; read the row back before retrying. "
+                        "If it did not land, retry the same write whole; do not split it."
+                        if not retry_safe and resp.status in self._UNCERTAIN_WRITE_STATUSES
+                        else ""
+                    )
                 )
 
             except AssessError:

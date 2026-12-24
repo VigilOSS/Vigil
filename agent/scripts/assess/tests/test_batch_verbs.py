@@ -983,6 +983,34 @@ def test_verify_reports_committed_verification_when_narrative_registration_fails
     assert "verified 0" not in captured.err
 
 
+def test_batch_verify_links_one_shared_narrative_to_one_finding_and_says_so(
+    tmp_path, monkeypatch, capsys
+):
+    """An artifact row carries one finding link, so a shared narrative is linked once."""
+    fake = _FakeClient()
+    _install(monkeypatch, verify_finding, tmp_path, fake)
+    narrative = tmp_path / "debate.md"
+    narrative.write_text("debate covering VA-1 and VA-2", encoding="utf-8")
+    args = _parse(
+        verify_finding,
+        [
+            "verify", "VA-1", "VA-2", "--status", "confirmed", "--reason", "reproduced",
+            "--proof-receipt-id", "17", "--narrative", str(narrative),
+        ],
+        tmp_path,
+    )
+
+    verify_finding.run(args)
+
+    registrations = [payload for endpoint, payload in fake.posts if endpoint == "artifacts"]
+    assert [payload["related_finding_slug"] for payload in registrations] == ["VA-1"]
+    captured = capsys.readouterr()
+    rows = [json.loads(line) for line in captured.out.splitlines()]
+    assert "narrative_artifact" in rows[0]
+    assert "narrative_artifact" not in rows[1]
+    assert "VA-2" in captured.err.split("narrative", 1)[1]
+
+
 def test_verify_payload_file_treats_proof_receipt_as_a_content_flag(
     tmp_path, monkeypatch, capsys
 ):

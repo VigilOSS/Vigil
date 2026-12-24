@@ -140,6 +140,7 @@ def create_attack_chain(
             evidence_ref,
             kind="chain-evidence",
             related_chain_key=str(chain["chain_key"]),
+            implicit=True,
         )
         with _common.get_connection() as connection:
             connection.execute(

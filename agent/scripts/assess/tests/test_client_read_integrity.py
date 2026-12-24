@@ -248,13 +248,18 @@ def test_ambiguous_write_failure_is_not_retried(api_write, monkeypatch):
     response.read.return_value = b'{"detail":"upstream outcome unknown"}'
     monkeypatch.setattr("assess.lib.client.time.sleep", lambda _seconds: None)
 
-    with pytest.raises(AssessError, match="HTTP 503"):
+    with pytest.raises(AssessError, match="HTTP 503") as exc:
         write()
 
     assert connection.request.call_count == 1, (
         f"{method} {path} may have committed before the 503 response; retrying "
         "can duplicate the durable mutation"
     )
+    # The 503 is not proof the write failed, so the error says to read state first.
+    message = str(exc.value)
+    assert "upstream outcome unknown" in message
+    assert "Write outcome uncertain" in message
+    assert "read" in message.split("Write outcome uncertain", 1)[1]
 
 
 def test_code_module_bulk_create_preserves_its_documented_array_response(monkeypatch):

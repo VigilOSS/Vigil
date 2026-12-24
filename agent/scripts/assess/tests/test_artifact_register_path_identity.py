@@ -25,7 +25,7 @@ class _RecordingClient:
         self.response = response
         self.posts: list[tuple[str, dict]] = []
 
-    def post(self, endpoint: str, payload: dict) -> dict:
+    def post(self, endpoint: str, payload: dict, *, read_timeout: float | None = None) -> dict:
         self.posts.append((endpoint, payload))
         return self.response
 

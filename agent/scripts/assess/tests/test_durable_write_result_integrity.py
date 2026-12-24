@@ -44,7 +44,7 @@ _ACME_REPO = {"id": 7, "repo_key": "acme-api", "active_generation": 3,
 
 def _strict_record_client(monkeypatch, module, response: dict):
     client = _ContextClient(response)
-    client.post = lambda _endpoint, _payload: client.response
+    client.post = lambda _endpoint, _payload, **_budget: client.response
     # Code-record verbs check their snapshot identity against the repository row.
     client.get = lambda endpoint: _ACME_REPO if endpoint == "code/repos/7" else None
     monkeypatch.setattr(module, "AssessmentClient", lambda *_args: client)
@@ -561,7 +561,7 @@ def test_ingest_httpx_rejects_success_object_without_upsert_count(tmp_path):
         encoding="utf-8",
     )
     client = _ContextClient({"message": "accepted"})
-    client.post = lambda _endpoint, _payload: client.response
+    client.post = lambda _endpoint, _payload, **_budget: client.response
 
     with pytest.raises(AssessError, match="upsert host liveness") as exc:
         ingest_httpx.ingest_httpx_results(
@@ -579,7 +579,7 @@ def test_http_har_import_rejects_success_object_without_import_count(
     har_file = tmp_path / "flows.har"
     har_file.write_text(json.dumps({"log": {"entries": []}}), encoding="utf-8")
     client = _ContextClient({"message": "accepted"})
-    client.post = lambda _endpoint, _payload: client.response
+    client.post = lambda _endpoint, _payload, **_budget: client.response
     monkeypatch.setattr(http_cmd, "_client", lambda _args: client)
 
     with pytest.raises(AssessError, match="import HAR flows") as exc:

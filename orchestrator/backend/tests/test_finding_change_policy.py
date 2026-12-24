@@ -826,3 +826,39 @@ def test_the_disputed_withdrawal_keeps_its_own_recovery_route(
     detail = resweep.json()["detail"]
     assert "finding record --update VA-724" in detail
     assert "--status draft" not in detail
+
+
+def test_a_blocked_verdict_shows_the_proof_runs_that_measured_the_block(
+    client, isolate_settings,
+) -> None:
+    """A blocked verdict cites no decision receipt, so the receipts behind a measured
+    block are read from the proof runs linked to the finding, and the refusal of
+    --proof-receipt-id on it says where they are."""
+    _seed(client, isolate_settings)
+    _record(client, "VA-134")
+    receipt_id = _receipt(client, "VA-134", "block")
+
+    cited = client.post(f"{BASE}/findings/VA-134/verify", json={
+        "verification_status": "blocked", "reason_text": "no second tenant",
+        "details": {"block_reason": "A second Acme tenant account is required."},
+        "proof_receipt_ids": [receipt_id],
+    })
+    assert cited.status_code == 400, cited.text
+    assert "linked_proof_runs" in cited.json()["detail"]
+
+    blocked = client.post(f"{BASE}/findings/VA-134/verify", json={
+        "verification_status": "blocked", "reason_text": "no second tenant",
+        "details": {"block_reason": "A second Acme tenant account is required."},
+    })
+    assert blocked.status_code == 200, blocked.text
+
+    audit = client.get(f"{BASE}/findings/VA-134").json()["verification_audit"]
+    assert audit["proof_receipt_ids"] == []
+    [run] = audit["linked_proof_runs"]
+    assert run["status"] == "completed"
+    assert run["proof_receipt_total"] == 1
+    assert audit["linked_proof_run_total"] == 1
+    listed = client.get(f"{BASE}/proof-receipts", params={"finding_slug": "VA-134"}).json()
+    assert [(row["id"], row["finding_association"]) for row in listed] == [
+        (receipt_id, "proof_run")
+    ]

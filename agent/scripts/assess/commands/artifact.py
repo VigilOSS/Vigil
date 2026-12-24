@@ -18,6 +18,7 @@ from assess.lib.client import (
     DEFAULT_READ_TIMEOUT_SECONDS,
     AssessmentClient,
     AssessError,
+    AssessTransportError,
     canonical_artifact_path,
     require_artifact_bulk_write_response,
     require_artifact_write_response,
@@ -38,6 +39,13 @@ _MAX_SEARCH_LIMIT = 1000
 # — the rows may already be durable — so the chunk is given time proportional to
 # what it asked the backend to do.
 _BULK_REGISTER_SECONDS_PER_PATH = 0.2
+# Response budget for one single-path registration: the backend may wait out its
+# write lock before it reads, hashes and indexes the file, so the budget covers
+# that wait plus time proportional to the file's size. Like the bulk chunk, a
+# timeout cannot be retried, and a budget shorter than the work reports a
+# registration that landed as an uncertain outcome.
+_SINGLE_REGISTER_BASE_SECONDS = 30.0
+_SINGLE_REGISTER_SECONDS_PER_MIB = 0.5
 
 
 class _RemovedPositionalQueryAction(argparse.Action):
@@ -81,7 +89,14 @@ def register(subparsers) -> None:
         action=_RemovedPositionalQueryAction,
         help=argparse.SUPPRESS,
     )
-    sp_search.add_argument("--finding", default="", help="Filter/rank by finding slug")
+    sp_search.add_argument(
+        "--finding",
+        default="",
+        help=(
+            "Rows linked to this finding slug first, then rows whose path or indexed text "
+            "names it. The finding column (related_finding_slug) is the stored link."
+        ),
+    )
     sp_search.add_argument("--kind", default="", help="Filter by artifact kind")
     sp_search.add_argument("--limit", type=int, default=50)
     sp_search.add_argument("--offset", type=int, default=0)
@@ -483,8 +498,29 @@ def _register_one(client, cfg, args, path: str) -> None:
     canonical_path = _canonical_artifact_path(
         cfg.engagement_dir, path, operation="register artifact"
     )
+    try:
+        size_bytes = (Path(cfg.engagement_dir) / canonical_path).stat().st_size
+    except OSError:
+        size_bytes = 0
+    budget = max(
+        DEFAULT_READ_TIMEOUT_SECONDS,
+        _SINGLE_REGISTER_BASE_SECONDS
+        + _SINGLE_REGISTER_SECONDS_PER_MIB * size_bytes / (1024 * 1024),
+    )
+    try:
+        response = client.post(
+            "artifacts", _register_payload(args, canonical_path), read_timeout=budget,
+        )
+    except AssessTransportError as exc:
+        if not exc.request_sent:
+            raise
+        raise AssessTransportError(
+            f"{exc}\nRead it back with `vigil assess fetch "
+            f"\"artifacts/search?path={quote(canonical_path)}\"`.",
+            request_sent=True,
+        ) from exc
     row = require_artifact_write_response(
-        client.post("artifacts", _register_payload(args, canonical_path)),
+        response,
         artifact_path=canonical_path,
         operation="register artifact",
     )

@@ -116,7 +116,9 @@ def register(subparsers) -> None:
         help=(
             "Optional path to a verification/debate narrative (e.g. an "
             "Ideator-vs-Tracer debate doc). Registered as a "
-            "kind=verification-narrative artifact linked to this finding."
+            "kind=verification-narrative artifact linked to this finding. An "
+            "artifact carries one finding link: with several slugs it is linked to "
+            "the first one verified, and stderr names the rest."
         ),
     )
     p.add_argument("--notes", help="Optional verification notes")
@@ -152,7 +154,14 @@ def register(subparsers) -> None:
         dest="proof_receipt_ids",
         action="append",
         type=int,
-        help="Proof-receipt id produced by the independent verifier (repeatable)",
+        help=(
+            "Proof-receipt id produced by the independent verifier (repeatable). Terminal "
+            "statuses only (confirmed | downgraded | false_positive). A blocked or "
+            "pending_runtime_proof verdict cites none: the receipts that measured it stay "
+            "on the proof run linked to the finding (`proof-run start --for-finding`), which "
+            "`finding get` counts under verification_audit.linked_proof_runs and "
+            "`proof-receipt list --finding <slug>` lists."
+        ),
     )
     p.add_argument(
         "--counter-check-file",
@@ -911,6 +920,10 @@ def run(args) -> None:
     results: list = []
     verification_failed = 0
     narrative_failed = 0
+    # An artifact row carries one finding link, so a narrative shared by a batch
+    # is linked to the first finding verified and named for the rest below.
+    narrative_linked_slug = ""
+    narrative_unlinked_slugs: list[str] = []
     with AssessmentClient(cfg.base_url, cfg.engagement_key) as client:
         for slug in slugs:
             try:
@@ -935,7 +948,9 @@ def run(args) -> None:
             # A kill_reason, block_reason or variance field the backend filled in,
             # and each advisory, is named here rather than left in the JSON.
             print_write_envelope_notes(f"finding verify: {slug}", result)
-            if narrative_path:
+            if narrative_path and narrative_linked_slug:
+                narrative_unlinked_slugs.append(slug)
+            elif narrative_path:
                 try:
                     narrative_payload = {
                         "path": narrative_path,
@@ -949,6 +964,7 @@ def run(args) -> None:
                         artifact_path=narrative_artifact_path,
                         operation=f"register verification narrative for {slug}",
                     )
+                    narrative_linked_slug = slug
                 except Exception as exc:  # noqa: BLE001 - verification already committed
                     narrative_failed += 1
                     print(
@@ -959,6 +975,15 @@ def run(args) -> None:
                         file=sys.stderr,
                     )
 
+    if narrative_unlinked_slugs:
+        print(
+            f"finding verify: narrative {narrative_artifact_path} is linked to "
+            f"{narrative_linked_slug} only (an artifact carries one finding link); "
+            f"{', '.join(narrative_unlinked_slugs)} reach it through `vigil assess artifact "
+            "search --finding <slug>` only where its path or text names the slug. To link a "
+            "narrative to each finding, verify each with its own --narrative.",
+            file=sys.stderr,
+        )
     if len(slugs) == 1 and results:
         print(json.dumps(results[0], indent=2, ensure_ascii=False))
     else:

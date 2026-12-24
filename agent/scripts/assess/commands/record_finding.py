@@ -28,7 +28,12 @@ from assess.lib.locking import file_lock
 from assess.lib.next_test import load_next_test_file
 from assess.lib.schema_validation import collect_validation_errors, load_schema
 from assess.lib.vocabulary import word_folder
-from assess.lib.evidence_ref import evidence_ref_exists, is_single_path_shaped
+from assess.lib.evidence_ref import (
+    evidence_ref_exists,
+    evidence_ref_warning,
+    is_single_path_shaped,
+    malformed_path_problem,
+)
 from assess.lib.write_envelope import print_write_envelope_notes
 
 
@@ -466,7 +471,13 @@ def _normalize_evidence_ref(payload: dict, *, eng_dir: str, engagement_key: str,
     if _evidence_file_exists(ref, eng_dir, engagement_key):
         return  # existing artifact — the backend registers + links it on record.
 
-    if _is_single_path_shaped(ref):
+    if malformed_path_problem(ref):
+        print(
+            f"finding record: warning — {evidence_ref_warning(ref)} Pass "
+            "--allow-unindexed-evidence to silence.",
+            file=sys.stderr,
+        )
+    elif _is_single_path_shaped(ref):
         print(
             f"finding record: warning — evidence_ref '{ref}' looks like a path but nothing exists "
             "there; recording anyway. check-phase-readiness --phase report will flag it until a real artifact is "

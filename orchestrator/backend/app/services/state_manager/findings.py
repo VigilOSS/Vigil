@@ -2015,12 +2015,20 @@ def _derived_variance_fields(
 def _unattributed_band_departure(
     *,
     slug: str,
+    verification_status: str,
     normal_band: str | None,
     chosen_severity: str,
     variance: dict[str, Any] | None,
     operator_authority: bool,
 ) -> dict[str, Any] | None:
-    """Name a verdict whose severity leaves its CVSS band with no recorded reason."""
+    """Name a verdict whose severity leaves its CVSS band with no recorded reason.
+
+    Only a confirmed or downgraded verdict is banded: report readiness reads the
+    band of no other status, and a severity_variance decision attaches only to
+    such a verdict, so a false_positive is never advised to record one.
+    """
+    if verification_status not in {"confirmed", "downgraded"}:
+        return None
     if normal_band is None or chosen_severity == normal_band or variance is not None:
         return None
     if operator_authority:
@@ -3089,6 +3097,7 @@ def create_finding(
                 transition = {**transition, "metadata_json": _json_text(metadata)}
             departure = _unattributed_band_departure(
                 slug=str(finding["slug"]),
+                verification_status=str(after_state["verification_status"]),
                 normal_band=verification_normal_severity_band,
                 chosen_severity=str(finding["severity"]),
                 variance=verification_evidence.get("severity_variance"),
@@ -3149,39 +3158,44 @@ def create_finding(
         # back-fill leaves ``evidence_artifact_id`` NULL but the artifact
         # indexed, which does NOT raise a false ``finding_evidence_unindexed``
         # and self-heals on the next record/verify write.
-        artifact_id = _common._register_artifact_reference(
-            engagement.id,
-            evidence_ref,
-            kind="evidence",
-            producer_agent_role=source_name or None,
-            related_finding_slug=str(finding["slug"]),
+        indexed, artifact_id = _index_after_commit(
+            engagement.id, str(finding["slug"]), evidence_ref, "evidence",
+            source_name, advisories,
         )
-        with _common.get_connection() as connection:
-            connection.execute(
-                """
-                UPDATE assessment_findings
-                SET evidence_artifact_id = ?
-                WHERE id = ? AND row_version = ? AND evidence_ref = ?
-                """,
-                (
-                    artifact_id,
-                    int(finding["id"]),
-                    int(finding["row_version"]),
-                    str(finding["evidence_ref"]),
-                ),
-            )
-            finding = connection.execute(
-                "SELECT * FROM assessment_findings WHERE id = ?",
-                (int(finding["id"]),),
-            ).fetchone()
+        if indexed:
+            try:
+                with _common.get_connection() as connection:
+                    connection.execute(
+                        """
+                        UPDATE assessment_findings
+                        SET evidence_artifact_id = ?
+                        WHERE id = ? AND row_version = ? AND evidence_ref = ?
+                        """,
+                        (
+                            artifact_id,
+                            int(finding["id"]),
+                            int(finding["row_version"]),
+                            str(finding["evidence_ref"]),
+                        ),
+                    )
+                    finding = connection.execute(
+                        "SELECT * FROM assessment_findings WHERE id = ?",
+                        (int(finding["id"]),),
+                    ).fetchone()
+            except sqlite3.OperationalError as exc:
+                if not _is_lock_contention(exc):
+                    raise
+                # The back-fill self-heals on the next record/verify write, and
+                # the index row readiness keys on already landed.
     for link in finding_links:
-        if str(link.get("target_kind") or "") in {"evidence_artifact", "artifact"} and link.get("target_ref"):
-            _common._register_artifact_reference(
-                engagement.id,
-                str(link.get("target_ref") or ""),
-                kind="evidence",
-                producer_agent_role=source_name or None,
-                related_finding_slug=str(finding["slug"]),
+        if (
+            str(link.get("target_kind") or "") in {"evidence_artifact", "artifact"}
+            and link.get("target_ref")
+            and str(link.get("target_ref")) != evidence_ref  # indexed just above
+        ):
+            _index_after_commit(
+                engagement.id, str(finding["slug"]), str(link.get("target_ref") or ""),
+                "evidence", source_name, advisories,
             )
     # The write envelope carries the snapshot standing too, like every finding
     # projection, so a rebind is readable at the one verb whose purpose is to
@@ -3741,25 +3755,74 @@ def _resume_verification_artifacts(
     source_name: str,
 ) -> dict[str, Any]:
     """Finish the original operation's idempotent post-commit artifact indexing."""
+    advisories = result.setdefault("advisories", [])
     if evidence_ref:
-        artifact_id = _common._register_artifact_reference(
-            engagement_id, evidence_ref, kind="evidence",
-            producer_agent_role=source_name or None, related_finding_slug=slug,
+        indexed, artifact_id = _index_after_commit(
+            engagement_id, slug, evidence_ref, "evidence", source_name, advisories,
         )
-        with _common.get_connection() as connection:
-            cursor = connection.execute(
-                "UPDATE assessment_findings SET evidence_artifact_id=? "
-                "WHERE id=? AND row_version=? AND evidence_ref=?",
-                (artifact_id, result["finding"]["id"], result["finding"]["row_version"], evidence_ref),
-            )
-            if cursor.rowcount:
-                result["finding"]["evidence_artifact_id"] = artifact_id
+        if indexed:
+            with _common.get_connection() as connection:
+                cursor = connection.execute(
+                    "UPDATE assessment_findings SET evidence_artifact_id=? "
+                    "WHERE id=? AND row_version=? AND evidence_ref=?",
+                    (artifact_id, result["finding"]["id"], result["finding"]["row_version"], evidence_ref),
+                )
+                if cursor.rowcount:
+                    result["finding"]["evidence_artifact_id"] = artifact_id
     if artifact_ref:
-        _common._register_artifact_reference(
-            engagement_id, artifact_ref, kind="verification-artifact",
-            producer_agent_role=source_name or None, related_finding_slug=slug,
+        _index_after_commit(
+            engagement_id, slug, artifact_ref, "verification-artifact", source_name, advisories,
         )
     return result
+
+
+def _is_lock_contention(exc: sqlite3.OperationalError) -> bool:
+    return "locked" in str(exc).lower()
+
+
+def _index_after_commit(
+    engagement_id: int,
+    slug: str,
+    path: str,
+    kind: str,
+    source_name: str,
+    advisories: list[dict[str, Any]],
+) -> tuple[bool, int | None]:
+    """Index a path a committed finding write cites, as a side-effect registration.
+
+    Runs as its own writer after the finding transaction committed, so database
+    contention or an index refusal here must not fail the request (a 503 "retry
+    shortly" or a 409 reads as a failed write and invites a repeat or a split).
+    It returns ``(False, None)`` and names the committed write and what did not
+    land in ``advisories``; ``(True, artifact_id)`` otherwise.
+    """
+    try:
+        return True, _common._register_artifact_reference(
+            engagement_id, path, kind=kind, producer_agent_role=source_name or None,
+            related_finding_slug=slug, implicit=True,
+        )
+    except HTTPException as exc:
+        advisories.append({
+            "kind": "artifact_index_refused",
+            "detail": (
+                f"the {slug} write committed; the artifact index refused {path}: "
+                f"{exc.detail}. Do not repeat the finding write."
+            ),
+        })
+        return False, None
+    except sqlite3.OperationalError as exc:
+        if not _is_lock_contention(exc):
+            raise
+        advisories.append({
+            "kind": "artifact_index_contention",
+            "detail": (
+                f"the {slug} write committed; indexing {path} as its {kind} artifact met "
+                "database write contention and did not land. Do not repeat the finding "
+                f"write: index it with `vigil assess artifact register {path} --kind {kind} "
+                f"--finding {slug}`."
+            ),
+        })
+        return False, None
 
 
 def _same_band_downgrade_refusal(slug: str, finding) -> str:
@@ -4349,12 +4412,9 @@ def verify_finding(
             engagement.id, slug, replay, evidence_ref, artifact_ref, source_name
         )
     if artifact_ref:
-        _common._register_artifact_reference(
-            engagement.id,
-            artifact_ref,
-            kind="verification-artifact",
-            producer_agent_role=source_name or None,
-            related_finding_slug=slug,
+        _index_after_commit(
+            engagement.id, slug, artifact_ref, "verification-artifact", source_name,
+            result.setdefault("advisories", []),
         )
     return result
 

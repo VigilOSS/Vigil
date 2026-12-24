@@ -290,3 +290,29 @@ def test_a_reason_only_variance_needs_a_band_departure_on_a_verified_finding(
     again = _decide(client, {"finding_slug": unverified, "reason": "A second reason."})
     assert again.status_code == 409, again.text
     assert "Contractual exposure" in again.json()["detail"]
+
+
+def test_a_false_positive_names_no_band_departure_it_could_not_settle(client, unverified):
+    """A kill is never banded by report readiness, and `agent decision --kind
+    severity_variance` refuses a false_positive, so the verdict must not advise it."""
+    receipt_id = _receipt(client, unverified)
+    response = client.post(f"{BASE}/findings/{unverified}/verify", json={
+        "verification_status": "false_positive",
+        "reason_text": "the tenant guard dominates every path",
+        "details": {"kill_reason": "The tenant guard dominates every path.", "kill_check": 1},
+        "counter_check": {
+            "method": "authorization-dominance source proof",
+            "expected_result": "an unguarded path reaches the read",
+            "observed_result": "every path is dominated by the tenant guard",
+            "falsified_claim": "a path bypasses tenant authorization",
+            "completed": True,
+            "proof_receipt_ids": [receipt_id],
+        },
+    })
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["finding"]["verification_status"] == "false_positive"
+    assert not any(a["kind"] == "severity_cvss_band_departure" for a in body["advisories"])
+    decided = _decide(client, {"finding_slug": unverified, "reason": "r"})
+    assert decided.status_code == 422, decided.text

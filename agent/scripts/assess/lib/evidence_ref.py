@@ -33,6 +33,7 @@ __all__ = [
     "evidence_ref_exists",
     "evidence_ref_warning",
     "is_single_path_shaped",
+    "malformed_path_problem",
     "warn_evidence_ref",
 ]
 
@@ -64,6 +65,29 @@ def is_single_path_shaped(ref: str) -> bool:
         if any("/" in token for token in tokens[1:]):
             return False
     return True
+
+
+def malformed_path_problem(ref: str) -> str:
+    """What makes ``ref`` a pattern, a list or prose rather than one path, or ``""``.
+
+    Mirrors ``artifact_index.malformed_path_problem`` (authoritative), which
+    refuses such a path at registration when nothing exists there.
+    """
+    stripped = (ref or "").strip()
+    if any(char in stripped for char in "*?[]"):
+        return "contains glob characters (*, ?, [ ]); name one file, not a pattern"
+    if "{" in stripped or "}" in stripped:
+        return "is a brace list ({a,b}); register each file as its own path"
+    if "<" in stripped or ">" in stripped:
+        return "contains a <placeholder>; substitute the real path"
+    if "," in stripped:
+        return "joins several paths with a comma; register each file as its own path"
+    if " - " in stripped:
+        return (
+            "has a prose tail after ' - '; the path ends before it, and the description "
+            "belongs in notes"
+        )
+    return ""
 
 
 def evidence_ref_exists(ref: str, engagement_dir: str, engagement_key: str) -> bool:
@@ -126,6 +150,13 @@ def evidence_ref_warning(
             f"evidence_ref '{ref}' is a URL, not a registered artifact path; recording "
             "anyway. Put external links in details.references and point evidence_ref at "
             "a captured artifact so report-readiness can index replayable proof."
+        )
+    problem = malformed_path_problem(ref)
+    if problem:
+        return (
+            f"evidence_ref '{ref}' names no file (nothing exists there): it {problem}. NO "
+            "artifact row is created for it; recording anyway. Point evidence_ref at ONE "
+            "captured path and use `vigil assess finding link` / details.evidence for the rest."
         )
     if kind == "path-missing":
         return (

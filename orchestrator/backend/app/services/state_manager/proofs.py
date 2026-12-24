@@ -1238,7 +1238,7 @@ def verification_audit_for_finding(
         (engagement_id, finding_id, VERIFICATION_AUDIT_RECORD_LIMIT),
     ).fetchall()
     provenance = connection.execute(
-        "SELECT provenance_json FROM assessment_findings WHERE engagement_id = ? AND id = ?",
+        "SELECT slug, provenance_json FROM assessment_findings WHERE engagement_id = ? AND id = ?",
         (engagement_id, finding_id),
     ).fetchone()
     payload = _verification_audit_payload(
@@ -1256,7 +1256,68 @@ def verification_audit_for_finding(
     payload[OPERATOR_AUTHORITY_PROVENANCE_KEY] = operator_authority_stamp(
         provenance["provenance_json"] if provenance is not None else None
     )
+    payload.update(_linked_proof_runs(
+        connection, engagement_id, finding_id,
+        str(provenance["slug"]) if provenance is not None else "<slug>",
+    ))
     return payload
+
+
+def _linked_proof_runs(
+    connection: sqlite3.Connection, engagement_id: int, finding_id: int, finding_slug: str,
+) -> dict[str, Any]:
+    """The live proof runs linked to a finding, each with its receipt count.
+
+    Only a terminal verdict cites decision receipts, so the receipts that measured
+    a blocked or pending_runtime_proof finding live on these runs: an evidenced
+    block and an unevidenced one must not look the same in the point read.
+    """
+    link_filter = """
+        FROM assessment_finding_links AS links
+        JOIN assessment_runs AS runs
+          ON runs.id = links.target_id AND runs.engagement_id = links.engagement_id
+        WHERE links.engagement_id = ? AND links.finding_id = ?
+          AND links.link_kind = 'proof_run' AND links.target_kind = 'assessment_run'
+          AND links.retired_at IS NULL
+    """
+    total = int(connection.execute(
+        f"SELECT COUNT(DISTINCT runs.id) {link_filter}", (engagement_id, finding_id),
+    ).fetchone()[0])
+    rows = connection.execute(
+        f"""
+        SELECT DISTINCT runs.id, runs.status, runs.run_kind,
+          (SELECT COUNT(*) FROM assessment_proof_receipts AS receipts
+           WHERE receipts.engagement_id = runs.engagement_id
+             AND receipts.run_id = runs.id) AS proof_receipt_total
+        {link_filter}
+        ORDER BY runs.id DESC
+        LIMIT ?
+        """,
+        (engagement_id, finding_id, VERIFICATION_AUDIT_RECORD_LIMIT),
+    ).fetchall()
+    result: dict[str, Any] = {
+        "linked_proof_runs": [
+            {
+                "run_id": int(row["id"]),
+                "status": str(row["status"]),
+                "run_kind": str(row["run_kind"]),
+                "proof_receipt_total": int(row["proof_receipt_total"]),
+            }
+            for row in rows
+        ],
+        "linked_proof_run_total": total,
+    }
+    if total:
+        result["linked_proof_receipts_read"] = (
+            f"vigil assess proof-receipt list --finding {finding_slug} "
+            "(finding_association proof_run: the run's receipts, not cited by a verdict)"
+        )
+    if total > len(rows):
+        result["linked_proof_runs_omitted"] = (
+            f"{total - len(rows)} older linked proof run(s) omitted; this finding's "
+            "`links` (link_kind proof_run) lists every one"
+        )
+    return result
 
 
 def verification_audit_by_transition(
@@ -1671,8 +1732,17 @@ def record_finding_verification_evidence(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=(
-                    "proof decision records and operator authority apply only to "
-                    "terminal verification statuses"
+                    "proof decision records (proof_receipt_ids, counter_check, "
+                    "confirm_check, severity_variance) and operator authority apply "
+                    "only to terminal verification statuses (confirmed | downgraded | "
+                    f"false_positive); this verification is {verification_status}. Drop "
+                    "them and record the verdict: a receipt that measured a blocked or "
+                    "pending_runtime_proof finding stays readable through the proof run "
+                    "linked to the finding (`proof-run start --for-finding`, or `finding "
+                    "link --link-kind proof_run --target-kind assessment_run --target-id "
+                    "<run>`), which `finding get` counts under "
+                    "verification_audit.linked_proof_runs and `proof-receipt list "
+                    "--finding <slug>` lists; name the receipt in block_reason or notes"
                 ),
             )
         return {

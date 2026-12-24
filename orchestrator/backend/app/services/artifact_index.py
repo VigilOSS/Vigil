@@ -145,6 +145,48 @@ def _open_registered_artifact(root: Path | int, relative_path: str) -> int | Non
             os.close(descriptor)
 
 
+def _mark_absent(data: dict[str, Any]) -> None:
+    data["present"] = False
+    data["index_status"] = "missing"
+    data["absent_since_last_index"] = (
+        "the index last saw this file, but it is not on disk now; "
+        f"`vigil assess artifact refresh {data.get('id')}` records that"
+    )
+
+
+def _apply_live_presence(root: Path, rows: list[dict[str, Any]]) -> None:
+    """Report each row the index holds as present by what is on disk now.
+
+    The stored flag changes only on register and refresh, so a file deleted
+    since then would otherwise read present. Read-only: the row is not rewritten.
+    """
+    if not any(data.get("present") for data in rows):
+        return
+    try:
+        root_descriptor = os.open(
+            root, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0),
+        )
+    except OSError:
+        for data in rows:
+            if data.get("present"):
+                _mark_absent(data)
+        return
+    try:
+        for data in rows:
+            if not data.get("present"):
+                continue
+            try:
+                descriptor = _open_registered_artifact(root_descriptor, str(data["relative_path"]))
+            except HTTPException:
+                descriptor = None
+            if descriptor is None:
+                _mark_absent(data)
+            else:
+                os.close(descriptor)
+    finally:
+        os.close(root_descriptor)
+
+
 def _guess_kind(relative_path: str, explicit: str = "") -> str:
     if explicit.strip():
         return explicit.strip()
@@ -362,6 +404,30 @@ def _execute_artifact_upsert(
         raise
 
 
+def malformed_path_problem(value: str) -> str:
+    """What makes ``value`` a pattern, a list or prose rather than one path, or ``""``.
+
+    Applied only when nothing exists at the path: a real file whose name holds a
+    comma or `` - `` is still that file. KEEP IN SYNC with the CLI mirror
+    ``assess.lib.evidence_ref.malformed_path_problem``.
+    """
+    stripped = str(value or "").strip()
+    if any(char in stripped for char in "*?[]"):
+        return "contains glob characters (*, ?, [ ]); name one file, not a pattern"
+    if "{" in stripped or "}" in stripped:
+        return "is a brace list ({a,b}); register each file as its own path"
+    if "<" in stripped or ">" in stripped:
+        return "contains a <placeholder>; substitute the real path"
+    if "," in stripped:
+        return "joins several paths with a comma; register each file as its own path"
+    if " - " in stripped:
+        return (
+            "has a prose tail after ' - '; the path ends before it, and the description "
+            "belongs in notes"
+        )
+    return ""
+
+
 def _normalize_related_finding_slug(value: str | None) -> str | None:
     raw = str(value or "").strip()
     if not raw:
@@ -426,6 +492,7 @@ def _store_artifact(
     verified_inode: int | None = None,
     integrity_status: str = "unverified",
     command_capture: bool = False,
+    implicit: bool = False,
 ) -> dict[str, Any]:
     kind_value = _guess_kind(relative_path, kind)
     media_type_value = _media_type(relative_path, media_type)
@@ -441,6 +508,21 @@ def _store_artifact(
             "SELECT * FROM assessment_artifacts WHERE engagement_id = ? AND relative_path = ?",
             (engagement_id, relative_path),
         ).fetchone()
+        if implicit and previous is not None and (
+            previous["producer_agent_id"]
+            or previous["content_producer_agent_id"]
+            or previous["producer_command_run_id"] is not None
+            or connection.execute(
+                "SELECT EXISTS(SELECT 1 FROM assessment_proof_receipts WHERE artifact_id = ?)",
+                (int(previous["id"]),),
+            ).fetchone()[0]
+        ):
+            # A side-effect registration asserts no producer over a row that
+            # already has one (or that a receipt cites): it neither re-attributes
+            # the bytes nor meets the immutable-attribution refusal after the
+            # write it rides on has committed.
+            producer_agent_id = None
+            producer_command_run_id = None
         if (
             not command_capture
             and producer_command_run_id is not None
@@ -581,21 +663,25 @@ def _store_artifact(
                     WHEN assessment_artifacts.verified_device IS NOT NULL
                      AND excluded.verified_device IS NULL
                     THEN assessment_artifacts.related_finding_slug
+                    WHEN ? THEN COALESCE(assessment_artifacts.related_finding_slug, excluded.related_finding_slug)
                     ELSE COALESCE(excluded.related_finding_slug, assessment_artifacts.related_finding_slug) END,
                 related_chain_key = CASE
                     WHEN assessment_artifacts.verified_device IS NOT NULL
                      AND excluded.verified_device IS NULL
                     THEN assessment_artifacts.related_chain_key
+                    WHEN ? THEN COALESCE(assessment_artifacts.related_chain_key, excluded.related_chain_key)
                     ELSE COALESCE(excluded.related_chain_key, assessment_artifacts.related_chain_key) END,
                 related_surface_id = CASE
                     WHEN assessment_artifacts.verified_device IS NOT NULL
                      AND excluded.verified_device IS NULL
                     THEN assessment_artifacts.related_surface_id
+                    WHEN ? THEN COALESCE(assessment_artifacts.related_surface_id, excluded.related_surface_id)
                     ELSE COALESCE(excluded.related_surface_id, assessment_artifacts.related_surface_id) END,
                 related_request_variant_id = CASE
                     WHEN assessment_artifacts.verified_device IS NOT NULL
                      AND excluded.verified_device IS NULL
                     THEN assessment_artifacts.related_request_variant_id
+                    WHEN ? THEN COALESCE(assessment_artifacts.related_request_variant_id, excluded.related_request_variant_id)
                     ELSE COALESCE(excluded.related_request_variant_id, assessment_artifacts.related_request_variant_id) END,
                 updated_at = excluded.updated_at,
                 last_indexed_at = excluded.last_indexed_at,
@@ -627,9 +713,13 @@ def _store_artifact(
                 now,
                 producer_history_json,
                 content_producer_agent_id,
-                # DO UPDATE placeholders (raw explicit kind/media_type, stripped).
-                kind.strip(),
+                # DO UPDATE placeholders: the raw explicit kind/media_type,
+                # stripped (blank keeps the stored value, so an implicit
+                # registration never relabels a row), then the implicit flag
+                # once per related_* link column.
+                "" if implicit else kind.strip(),
                 media_type.strip(),
+                *((1 if implicit else 0,) * 4),
             ),
         )
         row = connection.execute(
@@ -779,9 +869,33 @@ def register_artifact(
     related_request_variant_id: int | None = None,
     recorded_producers: frozenset[str] | None = None,
     command_capture: bool = False,
+    implicit: bool = False,
 ) -> dict[str, Any]:
+    """Index one engagement-local file and return its row.
+
+    An explicit registration (``POST /artifacts``, ``artifact register``) sets
+    the row's kind and finding/chain links, re-pointing any stored ones. An
+    ``implicit`` registration is a side effect of another record's write (a
+    finding's ``evidence_ref``, a handoff's ``working_artifacts``, a chain's
+    evidence): it labels a new row, fills a link that is still unset, and never
+    replaces a stored kind or link, so a later write cannot attribute one
+    finding's evidence to another. Nor does it assert its producer over a row
+    that already has one or that a proof receipt cites, and over verified
+    command output it writes nothing and returns the stored row.
+    """
     _engagement, root = _engagement_root(engagement_id)
     relative_path = _normalize_relative_path(root, path)
+    shape_problem = malformed_path_problem(path)
+    if shape_problem and not os.path.lexists(root / relative_path):
+        # A pattern, list or prose tail names no file; indexing it would mint a
+        # permanent `missing` row (and, from an evidence_ref, link it to a finding).
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"artifact path {path.strip()!r} names no file (nothing exists there): "
+                f"it {shape_problem}"
+            ),
+        )
     # Checked, stored and compared in one spelling, so a padded id is the same
     # dispatch and a blank one is an operator registration.
     producer_agent_id = _named_producer(producer_agent_id)
@@ -814,6 +928,13 @@ def register_artifact(
         and existing["verified_device"] is not None
         and existing["verified_inode"] is not None
     ):
+        if implicit:
+            with get_connection() as connection:
+                stored = connection.execute(
+                    "SELECT * FROM assessment_artifacts WHERE engagement_id = ? AND relative_path = ?",
+                    (engagement_id, relative_path),
+                ).fetchone()
+            return _serialize_artifact(stored)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="verified command output metadata is internal and immutable",
@@ -826,6 +947,7 @@ def register_artifact(
         engagement_id,
         relative_path=relative_path,
         command_capture=command_capture,
+        implicit=implicit,
         kind=kind,
         media_type=media_type,
         file_data=file_data,
@@ -1694,7 +1816,9 @@ def search_artifacts(
             f"WHERE {' AND '.join(where)} {order_sql} LIMIT ? OFFSET ?"
         )
         rows = connection.execute(sql, tuple(select_params + params)).fetchall()
-    return [_serialize_artifact(row, compact=True) for row in rows]
+    results = [_serialize_artifact(row, compact=True) for row in rows]
+    _apply_live_presence(_root, results)
+    return results
 
 
 def get_artifact(engagement_id: int, artifact_id: int) -> dict[str, Any]:
@@ -1747,7 +1871,7 @@ def get_artifact(engagement_id: int, artifact_id: int) -> dict[str, Any]:
     if bool(row["present"]):
         descriptor = _open_registered_artifact(root, str(row["relative_path"]))
         if descriptor is None:
-            data["present"] = False
+            _mark_absent(data)
             return data
         try:
             metadata = os.fstat(descriptor)

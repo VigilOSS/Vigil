@@ -169,6 +169,10 @@ def test_payload_file_details_merge_is_guarded_too(tmp_path, monkeypatch, capsys
         ("https://example.test/proof", "is a URL, not a registered artifact path"),
         ("see the notes", "is not a single engagement-local path"),
         ("scans/does-not-exist.txt", "looks like a path but nothing exists there"),
+        ("scans/acme-*.json", "contains glob characters"),
+        ("notes/{a,b}.md", "is a brace list"),
+        ("notes/a.md, notes/b.md", "joins several paths with a comma"),
+        ("notes/a.md - verified the guard", "has a prose tail"),
     ],
 )
 def test_malformed_evidence_ref_warns_and_still_writes(

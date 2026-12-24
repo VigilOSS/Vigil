@@ -156,6 +156,42 @@ def test_one_path_still_uses_the_single_artifact_endpoint(
     assert json.loads(capsys.readouterr().out)["relative_path"] == "notes/a.md"
 
 
+def test_one_path_gets_a_budget_past_the_default_scaled_to_the_file(
+    monkeypatch, capsys, engagement: Path
+) -> None:
+    """A register write is never re-sent, so its budget covers the backend's lock
+    wait and the read of the file instead of the flat 10 s read default."""
+    client = _install(monkeypatch, engagement, _RecordingClient())
+    (engagement / "notes" / "large.bin").write_bytes(b"\0" * (64 * 1024 * 1024))
+
+    _run(engagement, ["notes/a.md"])
+    _run(engagement, ["notes/large.bin"])
+
+    small, large = client.read_timeouts
+    assert small is not None and small > artifact.DEFAULT_READ_TIMEOUT_SECONDS
+    assert large is not None and large > small
+
+
+def test_a_single_register_with_no_response_names_the_exact_read_back(
+    monkeypatch, engagement: Path
+) -> None:
+    from assess.lib.client import AssessTransportError
+
+    client = _RecordingClient()
+
+    def no_response(*_args, **_kwargs):
+        raise AssessTransportError(
+            "POST /artifacts: no response within the 30 s response budget",
+            request_sent=True,
+        )
+
+    client.post = no_response
+    _install(monkeypatch, engagement, client)
+    with pytest.raises(AssessTransportError) as raised:
+        _run(engagement, ["notes/a.md"])
+    assert 'vigil assess fetch "artifacts/search?path=notes/a.md"' in str(raised.value)
+
+
 def test_several_paths_use_the_bulk_endpoint_in_one_call(
     monkeypatch, capsys, engagement: Path
 ) -> None:

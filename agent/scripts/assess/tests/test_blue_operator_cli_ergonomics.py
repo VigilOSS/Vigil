@@ -160,7 +160,7 @@ def test_artifact_register_json_omits_the_indexed_text_body(monkeypatch, capsys,
     body = "# Report\n" + "x" * 4096
 
     class _Client(StubClient):
-        def post(self, endpoint: str, payload: dict) -> dict:
+        def post(self, endpoint: str, payload: dict, *, read_timeout: float | None = None) -> dict:
             return {"id": 4103, "relative_path": payload["path"], "path": payload["path"],
                     "kind": payload.get("kind", ""), "present": True, "scratch": False,
                     "preview_text": body[:80], "indexed_text": body,

@@ -1000,33 +1000,73 @@ RENAMED_DISPATCH_ROLES: dict[str, str] = {"general": "blind-reviewer"}
 def _current_dispatch_role(role: str) -> str:
     return RENAMED_DISPATCH_ROLES.get(role, role)
 
-def _register_handoff_artifacts(engagement_id: int, handoff: dict[str, Any]) -> None:
+def _register_handoff_artifacts(engagement_id: int, handoff: dict[str, Any]) -> list[dict[str, Any]]:
+    """Index a committed handoff's working_artifacts; return the advisories it owes.
+
+    Runs after the handoff row committed, so database contention or an index
+    refusal on one path is named as an advisory rather than failing a write that
+    landed (a 503 "retry shortly" or a 409): a retried handoff would meet the row
+    it already wrote.
+    """
     artifacts = handoff.get("working_artifacts") or []
     if not isinstance(artifacts, list):
-        return
+        return []
     raw_slugs = handoff.get("finding_slugs") or []
     finding_slugs: list[str] = (
         [str(slug) for slug in raw_slugs if str(slug)] if isinstance(raw_slugs, list) else []
     )
-    # The artifact row carries one related_finding_slug. The primary slug
-    # (first in the handoff list, by specialist convention) gets the column;
-    # multi-finding handoffs still find their artifact via indexed_text /
-    # path LIKE searches in search_artifacts, so the column is the
-    # canonical-link anchor rather than the only path back.
-    related_finding_slug = finding_slugs[0] if finding_slugs else None
+    # The artifact row carries one related_finding_slug. Only a handoff that
+    # names exactly one finding says which finding its files belong to; with
+    # several, a file stays unlinked (search_artifacts still finds it by path or
+    # text) until an explicit registration or a finding's evidence_ref links it.
+    # The registration is implicit: it never re-points a link or kind that an
+    # explicit registration or an earlier write already stored.
+    related_finding_slug = finding_slugs[0] if len(finding_slugs) == 1 else None
     producer_agent_id = str(handoff.get("agent_id") or "") or None
     producer_agent_role = str(handoff.get("agent_role") or "") or None
+    contended: list[str] = []
+    refused: list[str] = []
     for item in artifacts:
         if not isinstance(item, dict) or not item.get("path"):
             continue
-        _common._register_artifact_reference(
-            engagement_id,
-            str(item.get("path") or ""),
-            kind=str(item.get("kind") or "handoff-artifact"),
-            producer_agent_id=producer_agent_id,
-            producer_agent_role=producer_agent_role,
-            related_finding_slug=related_finding_slug,
-        )
+        try:
+            _common._register_artifact_reference(
+                engagement_id,
+                str(item.get("path") or ""),
+                kind=str(item.get("kind") or "handoff-artifact"),
+                producer_agent_id=producer_agent_id,
+                producer_agent_role=producer_agent_role,
+                related_finding_slug=related_finding_slug,
+                implicit=True,
+            )
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower():
+                raise
+            contended.append(str(item.get("path")))
+        except HTTPException as exc:
+            refused.append(f"{item.get('path')} ({exc.detail})")
+    advisories: list[dict[str, Any]] = []
+    if refused:
+        advisories.append({
+            "kind": "artifact_index_refused",
+            "detail": (
+                f"the handoff committed; the artifact index refused {len(refused)} "
+                f"working_artifacts path(s): {'; '.join(refused)}. Do not repeat the handoff."
+            ),
+        })
+    if not contended:
+        return advisories
+    return advisories + [{
+        "kind": "artifact_index_contention",
+        "detail": (
+            f"the handoff committed; indexing {len(contended)} working_artifacts path(s) "
+            f"met database write contention and did not land: {', '.join(contended)}. Do not "
+            "repeat the handoff: index them with `vigil assess artifact register "
+            f"{' '.join(contended)}"
+            + (f" --agent-id {producer_agent_id}" if producer_agent_id else "")
+            + "` (add --kind and --finding as each path needs)."
+        ),
+    }]
 
 def record_handoff(
     engagement_id: int,
@@ -1157,8 +1197,8 @@ def record_handoff(
         ).fetchone()
     assert row is not None
     serialized = _serialize_handoff(row)
-    _register_handoff_artifacts(engagement.id, serialized)
-    return {**serialized, "derived": derived}
+    advisories = _register_handoff_artifacts(engagement.id, serialized)
+    return {**serialized, "derived": derived, "advisories": advisories}
 
 def update_handoff(
     engagement_id: int,
@@ -1256,8 +1296,14 @@ def update_handoff(
         ).fetchone()
     assert row is not None
     serialized = _serialize_handoff(row)
-    _register_handoff_artifacts(engagement.id, serialized)
-    return serialized
+    # Only a patch that changes the files or the findings has anything to index;
+    # the stored rows were indexed when they were written.
+    advisories = (
+        _register_handoff_artifacts(engagement.id, serialized)
+        if working_artifacts is not None or finding_slugs is not None
+        else []
+    )
+    return {**serialized, "advisories": advisories}
 
 def get_handoff(engagement_id: int, agent_id: str) -> dict[str, Any]:
     engagement = _engagement_or_404(engagement_id)

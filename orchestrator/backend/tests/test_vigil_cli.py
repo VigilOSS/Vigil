@@ -13496,7 +13496,7 @@ def test_artifact_cli_registers_payload(
             assert endpoint == "dispatches/AG-1"
             return {"agent_id": "AG-1", "agent_role": "vulnerability-analyst"}
 
-        def post(self, endpoint: str, payload: dict):
+        def post(self, endpoint: str, payload: dict, *, read_timeout: float | None = None):
             posts.append((endpoint, payload))
             return {"id": 7, "present": True, "relative_path": payload["path"], "kind": payload["kind"]}
 
