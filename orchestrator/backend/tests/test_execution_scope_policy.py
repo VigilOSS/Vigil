@@ -381,7 +381,7 @@ def test_execution_policy_refuses_ambiguous_env_split_with_a_denylist(
         },
     )
 
-    with pytest.raises(scope.ScopePolicyError, match="cannot be inspected reliably"):
+    with pytest.raises(scope.ScopePolicyError, match="cannot be checked against scope.json `denied_tools`"):
         scope.enforce_execution_policy(
             ["env", "-S", "$TOOL -u https://example.test"],
             tool_name="env",
@@ -853,3 +853,45 @@ def test_execution_policy_notes_bound_and_hash_a_long_refusal() -> None:
     assert len(decoded["policy_refusal"]) == 1024
     assert len(decoded["policy_refusal_sha256"]) == 64
     assert decoded["target_facing"] is True
+
+
+def test_denied_tool_refusal_names_the_scope_list_that_denies_it(tmp_path: Path) -> None:
+    eng = _engagement(tmp_path, {"hosts": ["example.test"], "denied_tools": ["nuclei"]})
+
+    with pytest.raises(scope.ScopePolicyError) as excinfo:
+        scope.enforce_execution_policy(
+            ["nuclei", "-u", "https://example.test"], tool_name="nuclei", engagement_dir=eng
+        )
+
+    message = str(excinfo.value)
+    assert "scope.json `denied_tools`" in message
+    assert "operator" in message
+
+
+def test_uninspectable_command_refusal_gives_the_cause_and_the_fix(tmp_path: Path) -> None:
+    eng = _engagement(
+        tmp_path, {"hosts": ["example.test"], "tool_policy": {"denied_tools": ["nuclei", "sqlmap"]}}
+    )
+
+    with pytest.raises(scope.ScopePolicyError) as excinfo:
+        scope.enforce_execution_policy(["$TOOL", "-u", "https://example.test"], tool_name="curl",
+                                       engagement_dir=eng)
+
+    message = str(excinfo.value)
+    assert "scope.json `denied_tools` (nuclei, sqlmap)" in message
+    assert "`$variable`" in message
+    assert "literal executable name" in message
+
+
+def test_hostless_refusal_leaves_declaring_hosts_to_the_operator(tmp_path: Path) -> None:
+    eng = _engagement(tmp_path, {"engagement_type": "web", "hosts": []})
+
+    with pytest.raises(scope.ScopePolicyError) as excinfo:
+        scope.enforce_execution_policy(
+            ["curl", "https://example.test/"], tool_name="curl", engagement_dir=eng
+        )
+
+    message = str(excinfo.value)
+    assert "Authorization roots are the operator's declaration" in message
+    assert "report the host to the operator" in message
+    assert "vigil engagement add-host eng-key <host>" in message

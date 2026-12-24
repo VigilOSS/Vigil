@@ -215,10 +215,18 @@ def test_host_exec_from_json_accepts_agent_id(monkeypatch) -> None:
 # ── host-exec gate: blue third-party enrichment ────────────────────────────
 
 
-def _engagement(tmp_path: Path, *, engagement_type: str = "blue", hosts: list | None = None) -> Path:
+def _engagement(
+    tmp_path: Path,
+    *,
+    engagement_type: str = "blue",
+    hosts: list | None = None,
+    tenant_api_hosts: object = None,
+) -> Path:
     engagement = tmp_path / "2026-01-05-acme-ir"
     engagement.mkdir()
-    doc = {"engagement_type": engagement_type, "current_phase": "investigate", "hosts": hosts or []}
+    doc: dict = {"engagement_type": engagement_type, "current_phase": "investigate", "hosts": hosts or []}
+    if tenant_api_hosts is not None:
+        doc["tenant_api_hosts"] = tenant_api_hosts
     (engagement / "scope.json").write_text(json.dumps(doc), encoding="utf-8")
     return engagement
 
@@ -349,7 +357,7 @@ def test_blue_engagement_admits_registry_rdap_without_declared_hosts(tmp_path, c
     ],
 )
 def test_blue_enrichment_allowance_refuses_anything_but_a_plain_registry_read(tmp_path, cmd) -> None:
-    with pytest.raises(scope_lib.ScopePolicyError, match="non-empty, valid scope.json"):
+    with pytest.raises(scope_lib.ScopePolicyError, match="blue engagement admits only"):
         _policy(_engagement(tmp_path), cmd)
 
 
@@ -357,6 +365,179 @@ def test_registry_reads_still_need_hosts_outside_blue(tmp_path) -> None:
     with pytest.raises(scope_lib.ScopePolicyError, match="non-empty, valid scope.json"):
         _policy(_engagement(tmp_path, engagement_type="web"),
                 ["curl", "-s", "https://rdap.org/domain/ioc.example"])
+
+
+# ── host-exec gate: blue tenant-API reads (scope.json tenant_api_hosts) ────
+
+_TENANT_HOSTS = ["graph.microsoft.com", "acme.okta.com"]
+
+
+def _tenant_engagement(tmp_path: Path, **kwargs) -> Path:
+    engagement = _engagement(tmp_path, tenant_api_hosts=kwargs.pop("tenant_api_hosts", _TENANT_HOSTS), **kwargs)
+    # A blue engagement carries the generated STUB brief; a tenant read is
+    # authorized by tenant_api_hosts, not by the web program-brief decision.
+    (engagement / "ENGAGEMENT.md").write_text("> **STUB — fill this in**\n", encoding="utf-8")
+    return engagement
+
+
+@pytest.mark.parametrize(
+    ("cmd", "host"),
+    [
+        (["curl", "-q", "-s", "-H", "Authorization: Bearer t",
+          "https://graph.microsoft.com/v1.0/users/u-1/messages/m-1/$value"], "graph.microsoft.com"),
+        (["curl", "-q", "-sS", "-i", "-H", "@okta.hdr",
+          "https://acme.okta.com/api/v1/logs?since=2026-01-01T00:00:00Z&filter=actor.id+eq+%22u%22"],
+         "acme.okta.com"),
+        (["curl", "--disable", "-sI", "https://acme.okta.com/api/v1/org"], "acme.okta.com"),
+        (["curl", "-q", "--head", "https://ACME.okta.com/api/v1/org"], "acme.okta.com"),
+        (["curl", "-q", "-s", "-o", "out.json", "https://acme.okta.com:443/api/v1/users/u-1/factors"],
+         "acme.okta.com"),
+        (["wget", "--no-config", "--max-redirect=0", "-qO-", "https://acme.okta.com/api/v1/api/tokens"],
+         "acme.okta.com"),
+    ],
+)
+def test_blue_engagement_admits_a_get_to_a_declared_tenant_api_host(tmp_path, cmd, host) -> None:
+    policy = _policy(_tenant_engagement(tmp_path), cmd)
+
+    assert policy["tenant_api_read"] == [host]
+    assert policy["target_facing"] is False
+    assert "third_party_enrichment" not in policy
+
+
+def test_a_tenant_read_and_a_registry_read_are_recorded_apart(tmp_path) -> None:
+    policy = _policy(
+        _tenant_engagement(tmp_path),
+        ["curl", "-q", "-s", "https://acme.okta.com/api/v1/org", "https://rdap.org/domain/ioc.example"],
+    )
+
+    assert policy["tenant_api_read"] == ["acme.okta.com"]
+    assert policy["third_party_enrichment"] == ["rdap.org"]
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # Writes and anything but a GET/HEAD.
+        ["curl", "-q", "-X", "POST", "https://graph.microsoft.com/v1.0/users/u-1/revokeSignInSessions"],
+        ["curl", "-q", "-XDELETE", "https://acme.okta.com/api/v1/users/u-1/sessions"],
+        ["curl", "-q", "--request", "PATCH", "https://graph.microsoft.com/v1.0/users/u-1"],
+        ["curl", "-q", "-d", "{}", "https://acme.okta.com/api/v1/users/u-1/lifecycle/suspend"],
+        ["curl", "-q", "-sd", "{}", "https://acme.okta.com/api/v1/users/u-1/lifecycle/suspend"],
+        ["curl", "-q", "--json", "{}", "https://graph.microsoft.com/v1.0/users"],
+        ["curl", "-q", "-T", "body.json", "https://graph.microsoft.com/v1.0/users/u-1"],
+        ["curl", "-q", "-G", "--data-urlencode", "q=x", "https://acme.okta.com/api/v1/users"],
+        ["wget", "--no-config", "--max-redirect=0", "--method=DELETE", "https://acme.okta.com/api/v1/users/u-1"],
+        ["wget", "--no-config", "--max-redirect=0", "--post-data=x", "https://acme.okta.com/api/v1/users"],
+        # Redirects, proxies, resolver overrides, config files, `--`.
+        ["curl", "-q", "-sL", "https://acme.okta.com/api/v1/org"],
+        ["curl", "-q", "-x", "http://proxy.example:8080", "https://acme.okta.com/api/v1/org"],
+        ["curl", "-q", "--resolve", "acme.okta.com:443:192.0.2.7", "https://acme.okta.com/api/v1/org"],
+        ["curl", "-q", "--connect-to", "acme.okta.com:443:evil.example:443", "https://acme.okta.com/api/v1/org"],
+        ["curl", "-q", "-K", "extra.cfg", "https://acme.okta.com/api/v1/org"],
+        ["curl", "-s", "https://acme.okta.com/api/v1/org"],
+        ["curl", "-q", "--", "https://acme.okta.com/api/v1/org"],
+        ["wget", "--no-config", "-qO-", "https://acme.okta.com/api/v1/org"],
+        ["wget", "--max-redirect=0", "-qO-", "https://acme.okta.com/api/v1/org"],
+        # Cleartext, another port, userinfo, a wrapper, another tool.
+        ["curl", "-q", "http://acme.okta.com/api/v1/org"],
+        ["curl", "-q", "https://acme.okta.com:8443/api/v1/org"],
+        ["curl", "-q", "https://u:p@acme.okta.com/api/v1/org"],
+        ["sh", "-c", "curl -q https://acme.okta.com/api/v1/org"],
+        ["httpx", "-u", "https://acme.okta.com/"],
+    ],
+)
+def test_blue_tenant_read_refuses_writes_redirects_proxies_and_wrappers(tmp_path, cmd) -> None:
+    with pytest.raises(scope_lib.ScopePolicyError, match="blue engagement admits only"):
+        _policy(_tenant_engagement(tmp_path), cmd)
+
+
+@pytest.mark.parametrize(
+    ("cmd", "named"),
+    [
+        (["curl", "-q", "-s", "https://evil.example/api/v1/org"], "evil.example"),
+        # Exact hosts only: a sibling tenant or the vendor apex is not declared.
+        (["curl", "-q", "-s", "https://other.okta.com/api/v1/org"], "other.okta.com"),
+        (["curl", "-q", "-s", "https://okta.com/api/v1/org"], "okta.com"),
+        (["curl", "-q", "-s", "https://api.graph.microsoft.com/v1.0/me"], "api.graph.microsoft.com"),
+        # One declared and one undeclared destination in the same run.
+        (["curl", "-q", "-s", "https://acme.okta.com/api/v1/org", "https://evil.example/"], "evil.example"),
+    ],
+)
+def test_an_undeclared_tenant_host_is_refused_with_the_operator_action(tmp_path, cmd, named) -> None:
+    with pytest.raises(scope_lib.ScopePolicyError) as excinfo:
+        _policy(_tenant_engagement(tmp_path), cmd)
+
+    message = str(excinfo.value)
+    assert f"'{named}' is not in scope.json `tenant_api_hosts`" in message
+    assert "vigil blue tenant-api add <host>" in message
+    assert "acme.okta.com, graph.microsoft.com" in message
+
+
+def test_the_blue_refusal_names_the_rejected_flag(tmp_path) -> None:
+    with pytest.raises(scope_lib.ScopePolicyError, match=r"`-X` .*refused"):
+        _policy(_tenant_engagement(tmp_path),
+                ["curl", "-q", "-X", "POST", "https://acme.okta.com/api/v1/users"])
+
+
+def test_the_blue_refusal_names_the_missing_config_guard(tmp_path) -> None:
+    with pytest.raises(scope_lib.ScopePolicyError, match=r"`-q` or `--disable` as its first argument"):
+        _policy(_tenant_engagement(tmp_path), ["curl", "-s", "https://acme.okta.com/api/v1/org"])
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [["*.okta.com"], ["https://acme.okta.com"], ["acme.okta.com/api"], ["acme.okta.com:443"], ["192.0.2.1"]],
+)
+def test_a_tenant_api_hosts_entry_that_is_not_an_exact_hostname_admits_nothing(tmp_path, entries) -> None:
+    with pytest.raises(scope_lib.ScopePolicyError, match=r"`tenant_api_hosts` entry .* is not an exact hostname"):
+        _policy(_tenant_engagement(tmp_path, tenant_api_hosts=entries),
+                ["curl", "-q", "-s", "https://acme.okta.com/api/v1/org"])
+
+
+def test_a_malformed_tenant_api_hosts_value_admits_nothing(tmp_path) -> None:
+    with pytest.raises(scope_lib.ScopePolicyError, match="`tenant_api_hosts` must be a list"):
+        _policy(_tenant_engagement(tmp_path, tenant_api_hosts="acme.okta.com"),
+                ["curl", "-q", "-s", "https://acme.okta.com/api/v1/org"])
+
+
+def test_tenant_api_hosts_admit_nothing_outside_blue(tmp_path) -> None:
+    engagement = _engagement(tmp_path, engagement_type="web", tenant_api_hosts=_TENANT_HOSTS)
+
+    with pytest.raises(scope_lib.ScopePolicyError, match="non-empty, valid scope.json `hosts`") as excinfo:
+        _policy(engagement, ["curl", "-q", "-s", "https://acme.okta.com/api/v1/org"])
+    assert "report the host to the operator" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        ["az", "account", "get-access-token", "--resource", "https://api.loganalytics.io"],
+        ["az", "account", "get-access-token", "--resource=https://api.loganalytics.io"],
+        ["az", "account", "get-access-token", "--scope", "https://graph.microsoft.com/.default"],
+        ["az", "account", "get-access-token", "--scope=https://graph.microsoft.com/.default"],
+    ],
+)
+def test_an_az_token_audience_is_not_a_request_destination(tmp_path, cmd) -> None:
+    policy = _policy(_tenant_engagement(tmp_path, tenant_api_hosts=[]), cmd)
+
+    assert policy["target_facing"] is False
+
+
+def test_az_rest_to_a_url_is_still_a_request(tmp_path) -> None:
+    with pytest.raises(scope_lib.ScopePolicyError, match="blue engagement admits only"):
+        _policy(_tenant_engagement(tmp_path),
+                ["az", "rest", "--resource", "https://graph.microsoft.com",
+                 "--uri", "https://graph.microsoft.com/v1.0/me"])
+
+
+def test_a_web_engagement_with_declared_hosts_is_unchanged(tmp_path) -> None:
+    engagement = _engagement(tmp_path, engagement_type="web", hosts=["app.example.com"],
+                             tenant_api_hosts=_TENANT_HOSTS)
+
+    policy = _policy(engagement, ["curl", "-s", "-X", "POST", "https://app.example.com/login"])
+
+    assert policy["target_facing"] is True
+    assert "tenant_api_read" not in policy
 
 
 # ── fetch: the activity feed and its point read ────────────────────────────

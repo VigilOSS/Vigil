@@ -188,13 +188,17 @@ _TOOL_NON_REQUEST_VALUE_FLAGS: dict[str, frozenset[str]] = {
             "--method", "--user", "--password",
         }
     ),
+    # A token audience or OAuth scope (`az account get-access-token --resource
+    # https://api.loganalytics.io`), not a destination; `az rest --uri` still is.
+    "az": frozenset({"--resource", "--scope"}),
 }
 
 
 # Public registration-data (RDAP) services a BLUE engagement may query with a
 # plain HTTP client although its scope.json declares no `hosts`. A blue
-# engagement is tenant-scoped: its `hosts` list is legitimately empty, and the
-# `add-host` recovery the gate names would declare the IOC itself as a target.
+# engagement is tenant-scoped: its `hosts` list is legitimately empty (and
+# `add-host` refuses it), and its tenant APIs are declared separately as exact
+# `tenant_api_hosts` (see :func:`tenant_api_hosts`).
 # These registries are third parties that answer for the IOC without contacting
 # it — the HTTP form of the `whois` lookup the gate already admits (whois is not
 # a target-facing tool). Exact hosts only: a pattern such as `rdap.*` would
@@ -238,7 +242,8 @@ _ENRICHMENT_CLIENTS = frozenset({"curl", "wget"})
 
 # Flags that send the request somewhere other than the URL's host, follow a
 # redirect or link to another host, read more URLs from elsewhere, or make the
-# request anything but a GET. Any of them voids the enrichment allowance.
+# request anything but a GET or HEAD. Any of them voids the hostless-blue read
+# allowance, for an enrichment service and a declared tenant API host alike.
 # Redirects are refused outright rather than restricted: neither client can
 # hold a redirect to a host allowlist (curl's --proto-redir limits only the
 # scheme), and an RDAP referral can name a registrar server that the owner of
@@ -311,38 +316,52 @@ def _enrichment_read_allowed(host: str, path: str) -> bool:
     return pattern.fullmatch(path) is not None
 
 
-def _blue_enrichment_hosts(
+class BlueReadAdmission(NamedTuple):
+    """The destinations an admitted hostless-blue read reaches, split by authority."""
+
+    enrichment: list[str]
+    tenant: list[str]
+
+
+def _blue_read_admission(
     cmd: list[str],
     *,
-    phases: dict[str, str],
     positive_tools: set[str],
     argv_ambiguous: bool,
-) -> list[str] | None:
-    """The third-party hosts a blue-only, hostless command reads, or None.
+    tenant_hosts: frozenset[str],
+) -> tuple[BlueReadAdmission | None, str]:
+    """Admit a hostless blue command that only reads, or say why not.
 
-    Returns hosts only when the command is a direct ``curl``/``wget`` GET whose
-    every destination is an ``https`` URL on :data:`BLUE_ENRICHMENT_HOSTS` or a
-    report path in :data:`BLUE_REPUTATION_READ_PATHS`, which reads no client
-    config file (curl opens with ``-q``/``--disable``, wget carries
-    ``--no-config``), follows no redirect (wget carries ``--max-redirect=0``),
-    and carries no flag that reroutes the request or sends a body. Anything
-    else — another target-facing tool, a shell or launcher wrapper, a bare
-    host, cleartext, a proxy or ``--resolve`` — returns None and the normal
-    hosts gate applies.
+    Returns the admitted destinations and an empty cause, or ``None`` and the
+    first reason the command is not admitted. A command is admitted only when
+    it is a direct ``curl``/``wget`` GET or HEAD whose every destination is an
+    ``https`` URL on one of: an exact :func:`tenant_api_hosts` entry (the
+    customer tenant's APIs the operator declared), a registry in
+    :data:`BLUE_ENRICHMENT_HOSTS`, or a report path in
+    :data:`BLUE_REPUTATION_READ_PATHS`. It must read no client config file
+    (curl opens with ``-q``/``--disable``, wget carries ``--no-config``),
+    follow no redirect (wget carries ``--max-redirect=0``), and carry no flag
+    that reroutes the request, adds URL sources, or sends a body or another
+    method. Anything else — another target-facing tool, a shell or launcher
+    wrapper, a bare host, cleartext, a proxy or ``--resolve`` — is refused.
     """
-    if set(phases) != {"blue"} or argv_ambiguous:
-        return None
+    if argv_ambiguous:
+        return None, "its executables cannot all be identified from the argv"
     words = [str(token) for token in cmd]
     head = Path(words[0]).name.lower() if words else ""
     if head not in _ENRICHMENT_CLIENTS:
-        return None
-    if (positive_tools & _TARGET_FACING_TOOLS) - _ENRICHMENT_CLIENTS:
-        return None
+        return None, (
+            f"`{head or '(empty)'}` is not a direct `curl` or `wget` read (a shell or "
+            "launcher wrapper hides the real argv)"
+        )
+    extra_tools = (positive_tools & _TARGET_FACING_TOOLS) - _ENRICHMENT_CLIENTS
+    if extra_tools:
+        return None, f"it also runs {', '.join(sorted(extra_tools))}"
     # A config file can follow redirects or add URLs the argv never shows
     # (~/.curlrc `location`, ~/.wgetrc `input`). curl skips its file only when
     # -q/--disable is the very first argument.
     if head == "curl" and (len(words) < 2 or words[1] not in {"-q", "--disable"}):
-        return None
+        return None, "curl must carry `-q` or `--disable` as its first argument so no ~/.curlrc applies"
     refused = _ENRICHMENT_REFUSED_FLAGS[head]
     refused_short = _ENRICHMENT_REFUSED_SHORT[head]
     # curl and wget read a single-dash word as clustered short options (`-tags`
@@ -357,7 +376,8 @@ def _blue_enrichment_hosts(
         )
         if flag.startswith("--") or len(flag) == 2
     )
-    hosts: set[str] = set()
+    enrichment: set[str] = set()
+    tenant: set[str] = set()
     max_redirect: str | None = None
     no_config = False
     skip_value = False
@@ -372,14 +392,14 @@ def _blue_enrichment_hosts(
             continue
         if word == "--":
             # Every later word is a URL to the client, even `-@host`.
-            return None
+            return None, "`--` makes every later word a destination"
         if word.startswith("-") and word != "-":
             flag, has_value, value = word.partition("=")
             if head == "curl" and flag.startswith("--expand-"):
                 # `--expand-<option>` is <option> with {{variable}} expansion.
                 flag = "--" + flag.removeprefix("--expand-")
             if flag in refused:
-                return None
+                return None, f"`{flag}` is refused"
             if head == "wget" and flag.startswith("--"):
                 if word == "--no-config":
                     no_config = True
@@ -393,9 +413,9 @@ def _blue_enrichment_hosts(
                 # wget parses with GNU getopt_long, which admits any unambiguous
                 # prefix of a long option (`--input-f=urls.txt`, `--max-redir=5`).
                 if any(name.startswith(flag) for name in refused | {_WGET_MAX_REDIRECT}):
-                    return None
+                    return None, f"`{flag}` abbreviates a refused or redirect option"
             if not word.startswith("--") and refused_short.intersection(word[1:]):
-                return None
+                return None, f"`{word}` carries a refused short option"
             if flag in value_flags and not has_value:
                 skip_value = True
             continue
@@ -404,24 +424,55 @@ def _blue_enrichment_hosts(
                 parts = urlsplit(word)
                 port = parts.port
             except ValueError:
-                return None
+                return None, f"`{word}` is not a parseable URL"
             host = (parts.hostname or "").lower()
-            if (
-                parts.scheme.lower() != "https"
-                or parts.username is not None
-                or port not in (None, 443)
-                or not _enrichment_read_allowed(host, parts.path)
-            ):
-                return None
-            hosts.add(host)
+            if parts.scheme.lower() != "https":
+                return None, f"a destination on '{host}' is not https"
+            if parts.username is not None:
+                return None, f"a destination on '{host}' carries user info"
+            if port not in (None, 443):
+                return None, f"a destination on '{host}' uses port {port}, not 443"
+            tenant_host = _canonical_normalize_host(host, allow_single_label=False)
+            if tenant_host and tenant_host in tenant_hosts:
+                tenant.add(tenant_host)
+            elif _enrichment_read_allowed(host, parts.path):
+                enrichment.add(host)
+            elif host in BLUE_REPUTATION_READ_PATHS:
+                return None, (
+                    f"'{host}' admits only its report-read paths, and this path is not one"
+                )
+            else:
+                return None, f"'{host}' is not in scope.json `tenant_api_hosts`"
         else:
             # Every positional word is a request to curl/wget, including ones
             # no host parser recognises (decimal/hex IPv4, single-label names,
-            # `https:/host`), so anything but an allowlisted URL voids the read.
-            return None
+            # `https:/host`), so anything but an admitted URL voids the read.
+            return None, f"`{word}` is a destination that is not an https URL"
     if head == "wget" and (not no_config or max_redirect != "0"):
-        return None
-    return sorted(hosts) or None
+        return None, "wget must carry `--no-config` and `--max-redirect=0`"
+    if not enrichment and not tenant:
+        return None, "it names no https URL"
+    return BlueReadAdmission(sorted(enrichment), sorted(tenant)), ""
+
+
+def _blue_read_refusal(cause: str, tenant_hosts: frozenset[str]) -> str:
+    declared = ", ".join(sorted(tenant_hosts)) or "none"
+    return (
+        f"target-facing execution refused: {cause}. A blue engagement admits only "
+        "read-only reads, because it declares no scope.json `hosts` and execution "
+        "cannot create or infer authorization from its argv: a direct https GET or "
+        "HEAD by `curl -q` (first argument) or `wget --no-config --max-redirect=0`, "
+        "with no redirect following, request body, method override (`-X`, `-G`), "
+        "proxy or resolver override, config file, extra URL source, or `--`, to (1) "
+        "an exact host in "
+        f"scope.json `tenant_api_hosts` (declared: {declared}); (2) a public RDAP "
+        "registry (" + ", ".join(sorted(BLUE_ENRICHMENT_HOSTS)) + "); or (3) the "
+        "report-read paths of " + ", ".join(sorted(BLUE_REPUTATION_READ_PATHS)) + ". "
+        "Declaring a tenant API host is the operator's decision: report the exact "
+        "hostname to the operator, who can run `vigil blue tenant-api add <host>`. "
+        "Writes to a tenant API are not admitted. Never declare an IOC as a host "
+        "or reach an IOC directly."
+    )
 
 
 class ScopePolicyError(RuntimeError):
@@ -763,6 +814,39 @@ def denied_tools(scope: dict[str, Any]) -> set[str]:
             if isinstance(item, str) and item.strip()
         )
     return denied
+
+
+def tenant_api_hosts(scope: dict[str, Any]) -> frozenset[str]:
+    """Return the exact tenant API hostnames a blue engagement declares.
+
+    ``vigil blue engage`` writes the platform defaults and ``vigil blue
+    tenant-api add`` the operator's additions, each an exact hostname. A
+    present-but-malformed value, or any entry that is not an exact hostname (a
+    wildcard, scheme, path, port or IP address), fails closed: a wildcard must
+    never be read as a pattern, and dropping the entry silently would hide the
+    operator's mistake.
+    """
+    raw = scope.get("tenant_api_hosts")
+    if raw is None:
+        return frozenset()
+    if not isinstance(raw, list):
+        raise SystemExit(
+            "scope.json `tenant_api_hosts` must be a list of exact hostnames; the "
+            "operator manages it with `vigil blue tenant-api add|remove <host>`."
+        )
+    hosts: set[str] = set()
+    for item in raw:
+        text = item.strip() if isinstance(item, str) else ""
+        host = _canonical_normalize_host(text, allow_single_label=False) if text else ""
+        if not host or _canonical_ip_literal(text):
+            raise SystemExit(
+                f"scope.json `tenant_api_hosts` entry {item!r} is not an exact hostname "
+                "(no wildcard, scheme, path, port or IP address), so no tenant API read "
+                f"is admitted until the operator runs `vigil blue tenant-api remove {item}` "
+                "and adds each exact host."
+            )
+        hosts.add(host)
+    return frozenset(hosts)
 
 
 def rate_limit(scope: dict[str, Any]) -> float | None:
@@ -2096,12 +2180,18 @@ def enforce_execution_policy(
     blocked_tool = next((name for name in sorted(policy_tools) if name in denied), None)
     if blocked_tool:
         raise ScopePolicyError(
-            f"tool '{blocked_tool}' is denied by engagement scope policy"
+            f"tool '{blocked_tool}' is denied by scope.json `denied_tools` (the "
+            "operator's engagement tool policy). Use a tool that list does not deny, "
+            "or report the need for this one to the operator, who owns the list."
         )
     if denied and argv_ambiguous:
         raise ScopePolicyError(
-            "command shape cannot be inspected reliably against engagement "
-            "scope policy denied_tools"
+            "the executables in this command cannot all be identified, so it cannot "
+            f"be checked against scope.json `denied_tools` ({', '.join(sorted(denied))}). "
+            "Causes: an executable named by a `$variable`, a shell `-c` body that does "
+            "not parse, an `env -S` string or launcher (env, sudo, timeout, ...) whose "
+            "child command cannot be parsed, or wrappers nested more than 16 deep. Run "
+            "the tool directly under a literal executable name."
         )
 
     request_urls = _request_urls([str(token) for token in cmd])
@@ -2116,48 +2206,47 @@ def enforce_execution_policy(
     legacy_both = scope_doc.get("engagement_type") == "both" and "tracks" not in scope_doc
     code_only = "code" in phases and "web" not in phases
     declared_hosts: list[dict[str, str]] = []
-    enrichment_hosts: list[str] | None = None
+    blue_read: BlueReadAdmission | None = None
     if target_facing:
         try:
             declared_hosts = scope_entries(scope_doc)
         except SystemExit as exc:
             raise ScopePolicyError(str(exc)) from exc
-        if not declared_hosts and not code_only:
-            enrichment_hosts = _blue_enrichment_hosts(
+        if not declared_hosts and not code_only and set(phases) == {"blue"}:
+            # A blue engagement is tenant-scoped and declares no `hosts`
+            # (`add-host` refuses it), so the only target-facing execution it
+            # admits is a read of a declared tenant API host or a public
+            # enrichment service. Neither is web target traffic: no program
+            # brief or cross-lane target-rate advisory applies.
+            try:
+                declared_tenant_hosts = tenant_api_hosts(scope_doc)
+            except SystemExit as exc:
+                raise ScopePolicyError(str(exc)) from exc
+            blue_read, cause = _blue_read_admission(
                 [str(token) for token in cmd],
-                phases=phases,
                 positive_tools=positive_tools,
                 argv_ambiguous=argv_ambiguous,
+                tenant_hosts=declared_tenant_hosts,
             )
-        if enrichment_hosts:
-            # A third-party registry read is not target traffic: no hosts
-            # declaration, program brief, or target-rate advisory applies.
+            if blue_read is None:
+                raise ScopePolicyError(_blue_read_refusal(cause, declared_tenant_hosts))
             target_facing = False
         elif not declared_hosts and not code_only:
-            recovery = f"Run `vigil engagement add-host {eng_dir.name} <host>`"
-            blue_note = (
-                " A blue engagement may read the public RDAP registries ("
-                + ", ".join(sorted(BLUE_ENRICHMENT_HOSTS))
-                + ") and the report paths of "
-                + ", ".join(sorted(BLUE_REPUTATION_READ_PATHS))
-                + " with no declared hosts: a direct https GET by `curl -q` (first "
-                "argument) or `wget --no-config --max-redirect=0`, with no redirect "
-                "following, request body, method override, or proxy. Never declare "
-                "an IOC as a host to reach it."
-                if set(phases) == {"blue"}
-                else ""
-            )
             raise ScopePolicyError(
                 "target-facing execution requires a non-empty, valid scope.json "
-                f"`hosts` list. {recovery} before retrying; execution cannot create "
-                f"or infer authorization from its argv.{blue_note}"
+                "`hosts` list; execution cannot create or infer authorization from "
+                "its argv. Authorization roots are the operator's declaration: "
+                "report the host to the operator, who declares it with "
+                f"`vigil engagement add-host {eng_dir.name} <host>` before a retry."
             )
         else:
             _require_program_brief_resolution(eng_dir)
 
     result: dict[str, Any] = {"target_facing": target_facing}
-    if enrichment_hosts:
-        result["third_party_enrichment"] = enrichment_hosts
+    if blue_read is not None and blue_read.enrichment:
+        result["third_party_enrichment"] = blue_read.enrichment
+    if blue_read is not None and blue_read.tenant:
+        result["tenant_api_read"] = blue_read.tenant
     code_lane = code_only or (
         ("code" in phases or legacy_both)
         and str(execution_phase or "").strip().lower().startswith("code-")

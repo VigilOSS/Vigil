@@ -340,3 +340,154 @@ def test_alert_record_stdout_is_only_the_alert_path_when_helpers_print_receipts(
     raw_path = json.loads(scope_path.read_text(encoding="utf-8"))["alert_metadata"]["raw_path"]
     assert captured.out.splitlines() == [raw_path]
     assert receipt in captured.err
+
+
+# --------------------------------------------------------------------------- #
+# tenant-api: exact, operator-declared tenant API hosts in scope.json
+# --------------------------------------------------------------------------- #
+
+
+def _blue_scope(tmp_path: Path, **extra: object) -> Path:
+    eng_dir = tmp_path / "engagements" / "2026-01-05-acme-ir"
+    eng_dir.mkdir(parents=True)
+    doc = {"engagement_type": "blue", "customer": "acme", "platforms": ["okta"], "hosts": [], **extra}
+    (eng_dir / "scope.json").write_text(json.dumps(doc), encoding="utf-8")
+    return eng_dir
+
+
+def _tenant_api(monkeypatch: pytest.MonkeyPatch, eng_dir: Path, argv: list[str]) -> None:
+    monkeypatch.setattr(blue, "_resolve_blue_engagement", lambda *_args: eng_dir)
+    args = _blue_parser().parse_args(["blue", "tenant-api", *argv])
+    blue.run_blue(args, eng_dir.parent.parent)
+
+
+def _declared(eng_dir: Path) -> object:
+    return json.loads((eng_dir / "scope.json").read_text(encoding="utf-8")).get("tenant_api_hosts")
+
+
+def test_engage_writes_the_platform_default_tenant_api_hosts(tmp_path: Path) -> None:
+    from vigil_cli.engagements import CreateEngagementOptions, plan_engagement
+
+    plan = plan_engagement(
+        CreateEngagementOptions(
+            install_root=tmp_path, engagement_type="blue", customer="acme",
+            platforms=["gws", "m365", "okta"], tenant_reference_paths=["a.md", "b.md", "c.md"],
+        )
+    )
+
+    assert plan.scope["tenant_api_hosts"] == [
+        "admin.googleapis.com", "gmail.googleapis.com", "graph.microsoft.com", "oauth2.googleapis.com",
+    ]
+
+
+def test_engage_writes_no_default_for_a_tenant_specific_platform(tmp_path: Path) -> None:
+    from vigil_cli.engagements import CreateEngagementOptions, plan_engagement
+
+    plan = plan_engagement(
+        CreateEngagementOptions(
+            install_root=tmp_path, engagement_type="blue", customer="acme",
+            platforms=["okta"], tenant_reference_paths=["c.md"],
+        )
+    )
+
+    assert plan.scope["tenant_api_hosts"] == []
+
+
+def test_tenant_api_add_records_the_normalized_exact_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    eng_dir = _blue_scope(tmp_path, tenant_api_hosts=["graph.microsoft.com"])
+
+    _tenant_api(monkeypatch, eng_dir, ["add", "ACME.okta.com.", "acme.okta.com"])
+
+    assert _declared(eng_dir) == ["graph.microsoft.com", "acme.okta.com"]
+    assert capsys.readouterr().out.split() == ["acme.okta.com", "graph.microsoft.com"]
+
+
+@pytest.mark.parametrize(
+    ("entry", "problem"),
+    [
+        ("*.okta.com", "wildcard"),
+        ("acme*.okta.com", "wildcard"),
+        ("https://acme.okta.com", "scheme"),
+        ("acme.okta.com/api/v1", "path"),
+        ("acme.okta.com:443", "port"),
+        ("user@acme.okta.com", "user info"),
+        ("192.0.2.1", "IP address"),
+        ("[2001:db8::1]", "IP address"),
+        ("okta", "single-label"),
+        ("acme..okta.com", "not a valid hostname"),
+        ("acme okta.com", "not a valid hostname"),
+    ],
+)
+def test_tenant_api_add_refuses_anything_but_an_exact_hostname(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: str, problem: str
+) -> None:
+    eng_dir = _blue_scope(tmp_path, tenant_api_hosts=["graph.microsoft.com"])
+
+    with pytest.raises(SystemExit, match=problem):
+        _tenant_api(monkeypatch, eng_dir, ["add", "acme.okta.com", entry])
+
+    assert _declared(eng_dir) == ["graph.microsoft.com"]
+
+
+def test_tenant_api_refuses_a_non_blue_engagement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    eng_dir = _blue_scope(tmp_path, engagement_type="web")
+
+    with pytest.raises(SystemExit, match="only works on blue engagements"):
+        _tenant_api(monkeypatch, eng_dir, ["add", "acme.okta.com"])
+
+    assert _declared(eng_dir) is None
+
+
+def test_tenant_api_list_prints_hosts_and_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    eng_dir = _blue_scope(tmp_path, tenant_api_hosts=["graph.microsoft.com", "acme.okta.com"])
+
+    _tenant_api(monkeypatch, eng_dir, ["list"])
+    assert capsys.readouterr().out.split() == ["acme.okta.com", "graph.microsoft.com"]
+
+    _tenant_api(monkeypatch, eng_dir, ["list", "--json"])
+    assert json.loads(capsys.readouterr().out) == {
+        "tenant_api_hosts": ["acme.okta.com", "graph.microsoft.com"],
+    }
+
+
+def test_tenant_api_list_says_when_nothing_is_declared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    eng_dir = _blue_scope(tmp_path)
+
+    _tenant_api(monkeypatch, eng_dir, ["list"])
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "vigil blue tenant-api add" in captured.err
+
+
+def test_tenant_api_remove_drops_the_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    eng_dir = _blue_scope(tmp_path, tenant_api_hosts=["graph.microsoft.com", "acme.okta.com"])
+
+    _tenant_api(monkeypatch, eng_dir, ["remove", "ACME.okta.com"])
+
+    assert _declared(eng_dir) == ["graph.microsoft.com"]
+
+
+def test_tenant_api_remove_clears_a_hand_written_invalid_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eng_dir = _blue_scope(tmp_path, tenant_api_hosts=["*.okta.com", "graph.microsoft.com"])
+
+    _tenant_api(monkeypatch, eng_dir, ["remove", "*.okta.com"])
+
+    assert _declared(eng_dir) == ["graph.microsoft.com"]
+
+
+def test_tenant_api_remove_refuses_an_undeclared_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    eng_dir = _blue_scope(tmp_path, tenant_api_hosts=["graph.microsoft.com"])
+
+    with pytest.raises(SystemExit, match="not declared.*graph.microsoft.com"):
+        _tenant_api(monkeypatch, eng_dir, ["remove", "acme.okta.com"])
+
+    assert _declared(eng_dir) == ["graph.microsoft.com"]

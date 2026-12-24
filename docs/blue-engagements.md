@@ -93,6 +93,38 @@ Blue specialists run tenant-facing tools through `vigil assess host-exec`, with
 `--require-audit` for WRITE and respond actions, and record findings and artifacts
 through `vigil assess` like any other track.
 
+### Tenant API reads
+
+A blue engagement declares no `hosts` (`vigil engagement add-host` refuses it), so the
+execution gate admits a recognized HTTP request (`curl`, `wget`, or any argv URL) only when it
+reads. That means a direct https GET or HEAD by `curl -q` (`-q` or `--disable` as the first
+argument) or `wget --no-config --max-redirect=0`, whose every URL is on one of these:
+
+- an exact host in scope.json `tenant_api_hosts`;
+- a public RDAP registry;
+- the report-read path of a reputation service.
+
+Redirect following, request bodies, method overrides (`-X`, `-G`), proxies, resolver overrides,
+config files and `--` are refused. Writes to a tenant API (POST, PATCH, PUT, DELETE) are never
+admitted through this path. A platform CLI (GAM, gcloud, az, the AWS CLI) is outside this rule
+unless its argv carries a URL: `az rest --uri <url>` does, and is refused.
+
+`vigil blue engage` writes the hosts the platform skills read: `admin.googleapis.com`,
+`gmail.googleapis.com` and `oauth2.googleapis.com` for `gws`, `graph.microsoft.com` for
+`m365`, and `api.loganalytics.io` for `network`. A tenant-specific host, such as an Okta org or
+an EDR or SIEM API, is the operator's declaration:
+
+```bash
+vigil blue tenant-api add acme.okta.com -k <engagement-key>
+vigil blue tenant-api list -k <engagement-key> [--json]
+vigil blue tenant-api remove acme.okta.com -k <engagement-key>
+```
+
+Each entry must be one exact hostname. Wildcards, schemes, paths, ports and IP addresses are
+refused. If scope.json holds a malformed entry, no blue read is admitted until
+`tenant-api remove` clears it. When a refusal names an undeclared host, the specialist reports
+it to the operator. Specialists never declare hosts themselves.
+
 Containment is split into three recorded steps:
 
 1. **Propose** — `vigil blue propose-contain` records a containment proposal as a

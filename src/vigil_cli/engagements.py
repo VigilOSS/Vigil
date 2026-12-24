@@ -560,7 +560,12 @@ def plan_engagement(options: CreateEngagementOptions, *, now: datetime | None = 
         # Per Blue Team Engagement.plan.md §8.4. hosts stays empty so existing
         # scope-readers don't crash; exploit_policy is explicitly null because
         # blue has no exploit phase; response_policy is the blue-mode analog
-        # (operator-approved containment).
+        # (operator-approved containment). tenant_api_hosts are the exact
+        # tenant API hosts the platform skills read; the assess execution gate
+        # admits an https GET/HEAD to each, and the operator adds a
+        # tenant-specific one with `vigil blue tenant-api add`.
+        from .blue import default_tenant_api_hosts
+
         blue_customer = str(options.customer or "")
         blue_target = f"{blue_customer}:{','.join(options.platforms)}"
         scope = {
@@ -581,6 +586,7 @@ def plan_engagement(options: CreateEngagementOptions, *, now: datetime | None = 
             "status": "in_progress",
             "current_phase": "intake",
             "hosts": [],
+            "tenant_api_hosts": default_tenant_api_hosts(list(options.platforms)),
         }
         manifest = {
             "key": key,

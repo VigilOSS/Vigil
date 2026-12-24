@@ -45,12 +45,14 @@ from .engagements import (
     create_engagement,
     current_engagement_path,
     list_engagements,
+    mutate_scope_file,
     resolve_engagement_path,
     start_engagement,
     write_opencode_reasoning_config,
 )
 from .preflight import _preflight_engagement_start
 from .paths import agent_root as application_agent_root, tenant_references_root
+from .scope_entries import ip_literal, normalize_host
 
 # Platform → tenant-file suffix. Google Workspace tenant references use the
 # descriptive ``workspace`` suffix, while the CLI keeps the familiar ``gws``
@@ -63,6 +65,18 @@ PLATFORM_TO_TENANT_SUFFIX: dict[str, str] = {
     "edr": "edr",
     "network": "network",
     "generic": "generic",
+}
+
+# Platform → tenant API hosts its shipped skill recipes read with curl/wget.
+# `vigil blue engage` writes them to scope.json `tenant_api_hosts`, where the
+# assess execution gate admits an https GET/HEAD to each exact host. A platform
+# whose API host is tenant-specific (an Okta org, an EDR region, a SIEM) has no
+# default: the operator declares it with `vigil blue tenant-api add <host>`.
+# Exact hosts only, never a pattern.
+PLATFORM_TENANT_API_HOSTS: dict[str, tuple[str, ...]] = {
+    "gws": ("admin.googleapis.com", "gmail.googleapis.com", "oauth2.googleapis.com"),
+    "m365": ("graph.microsoft.com",),
+    "network": ("api.loganalytics.io",),
 }
 
 # Blue → CLI disposition. The wrapper accepts the blue words and records the
@@ -107,6 +121,7 @@ def register_blue_parser(sub: argparse._SubParsersAction) -> None:
             "  engage         create a blue engagement (interactive picker if no --customer/--platform)\n"
             "  customers      list customers with tenant references available\n"
             "  tenant init    scaffold a new <customer>-<platform> tenant reference\n"
+            "  tenant-api     declare the exact tenant API hosts specialists may read (add/list/remove)\n"
             "  list           list blue engagements\n"
             "  show           show a blue engagement's status\n"
             "\n"
@@ -256,7 +271,15 @@ def register_blue_parser(sub: argparse._SubParsersAction) -> None:
 
     propose_p = blue_sub.add_parser("propose-contain", help="(operator) Record a containment proposal (operator-approved before execute)")
     propose_p.add_argument("finding_slug")
-    propose_p.add_argument("--action", required=True, help="Containment verb (revoke_session, reset_cred, disable_account, isolate_host, block_ioc, ...)")
+    propose_p.add_argument(
+        "--action",
+        required=True,
+        help=(
+            "Containment verb: the exact compound verb from the incident-containment skill's "
+            "per-layer catalog (revoke_session, reset_credential, disable_account, isolate_host, "
+            "block_ioc, ...). Recorded verbatim; the CLI does not check it against the catalog."
+        ),
+    )
     propose_p.add_argument("--target", required=True, help="Target id (user email, host id, IOC value, ...)")
     propose_p.add_argument("--platform", choices=tuple(sorted(PLATFORM_TO_TENANT_SUFFIX)), required=True)
     propose_p.add_argument("--rollback", required=True, help="Rollback / undo description")
@@ -322,6 +345,29 @@ def register_blue_parser(sub: argparse._SubParsersAction) -> None:
     tenant_init_p.add_argument("--customer", required=True)
     tenant_init_p.add_argument("--platform", required=True)
     tenant_init_p.add_argument("--force", action="store_true")
+
+    tenant_api_p = blue_sub.add_parser(
+        "tenant-api",
+        help=(
+            "(human) Manage the exact tenant API hosts (scope.json tenant_api_hosts) that "
+            "specialists may read with an https GET/HEAD"
+        ),
+    )
+    tenant_api_sub = tenant_api_p.add_subparsers(dest="tenant_api_command", required=True)
+    tenant_api_add_p = tenant_api_sub.add_parser(
+        "add", help="(human) Declare exact tenant API hostname(s), e.g. acme.okta.com"
+    )
+    tenant_api_add_p.add_argument(
+        "hosts", nargs="+", metavar="HOST",
+        help="Exact hostname: no wildcard, scheme, path, port or IP address",
+    )
+    tenant_api_list_p = tenant_api_sub.add_parser("list", help="(human) List the declared tenant API hosts")
+    tenant_api_list_p.add_argument("--json", action="store_true")
+    tenant_api_remove_p = tenant_api_sub.add_parser("remove", help="(human) Remove declared tenant API host(s)")
+    tenant_api_remove_p.add_argument("hosts", nargs="+", metavar="HOST")
+    for parser in (tenant_api_add_p, tenant_api_list_p, tenant_api_remove_p):
+        parser.add_argument("-k", "--engagement-key", default=None)
+        parser.add_argument("--select", action="store_true")
 
 
 #: Words an operator may type after `contain` meaning a verb, never a finding
@@ -402,6 +448,8 @@ def run_blue(args: argparse.Namespace, install_root: Path) -> None:
             _cmd_tenant_init(args, install_root)
         else:
             raise SystemExit(f"unknown tenant subcommand: {args.tenant_command}")
+    elif command == "tenant-api":
+        _cmd_tenant_api(args, install_root)
     else:
         raise SystemExit(f"unknown blue command: {command}")
 
@@ -579,6 +627,7 @@ def _cmd_engage(args: argparse.Namespace, install_root: Path) -> None:
         skip_permissions=getattr(args, "skip_permissions", False),
     )
     created = create_engagement(options)
+    _print_tenant_api_hint(created.key, raw_platforms)
 
     if getattr(args, "start", None):
         # Chain straight into the operator session. stdout stays the bare path
@@ -1796,6 +1845,132 @@ def _cmd_tenant_init(args: argparse.Namespace, install_root: Path) -> None:
     print(f"template: {template}", file=sys.stderr)
     print(f"alias: --platform {platform} → suffix {suffix}", file=sys.stderr)
     print(str(dest))
+
+
+# ---------------------------------------------------------------------------
+# tenant-api
+# ---------------------------------------------------------------------------
+
+
+def default_tenant_api_hosts(platforms: list[str]) -> list[str]:
+    """The tenant API hosts ``vigil blue engage`` declares for ``platforms``."""
+    return sorted({host for platform in platforms for host in PLATFORM_TENANT_API_HOSTS.get(platform, ())})
+
+
+def normalize_tenant_api_host(raw: str) -> str:
+    """Return ``raw`` as an exact, normalized hostname, or refuse it.
+
+    The execution gate admits an https GET/HEAD to each declared host verbatim,
+    so a declaration is one exact hostname: never a wildcard or pattern, a URL,
+    a path, a port, or an IP address.
+    """
+    value = raw.strip()
+    problem = ""
+    if not value:
+        problem = "it is empty"
+    elif "://" in value:
+        problem = "it carries a scheme"
+    elif "*" in value:
+        problem = "a wildcard is not accepted"
+    elif "@" in value:
+        problem = "it carries user info"
+    elif "/" in value:
+        problem = "it carries a path"
+    elif ip_literal(value):
+        problem = "an IP address is not a tenant API host"
+    elif ":" in value:
+        problem = "it carries a port"
+    host = "" if problem else normalize_host(value, allow_single_label=False)
+    if not problem and not host:
+        if "." not in value.rstrip(".") and normalize_host(value, allow_single_label=True):
+            problem = "it is a single-label name"
+        else:
+            problem = "it is not a valid hostname"
+    if problem:
+        raise SystemExit(
+            f"refusing tenant API host {raw!r}: {problem}. Declare each exact hostname "
+            "(e.g. acme.okta.com); wildcards, schemes, paths, ports and IP addresses are "
+            "not accepted."
+        )
+    return host
+
+
+def _declared_tenant_api_hosts(scope: dict, scope_path: Path) -> list[str]:
+    value = scope.get("tenant_api_hosts")
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise SystemExit(f"{scope_path}: `tenant_api_hosts` must be a list of exact hostnames.")
+    return [str(item) for item in value]
+
+
+def _print_tenant_api_hint(key: str, platforms: list[str]) -> None:
+    hosts = default_tenant_api_hosts(platforms)
+    print(
+        "  tenant API reads (https GET/HEAD only): "
+        f"{', '.join(hosts) if hosts else 'no default host for these platforms'}. "
+        "Declare a tenant-specific host (an Okta org, an EDR or SIEM API) with "
+        f"`vigil blue tenant-api add <host> -k {key}`.",
+        file=sys.stderr,
+    )
+
+
+def _cmd_tenant_api(args: argparse.Namespace, install_root: Path) -> None:
+    eng_dir = _resolve_blue_engagement(install_root, args)
+    scope_path = eng_dir / "scope.json"
+    command = args.tenant_api_command
+    if command == "list":
+        hosts = sorted(_declared_tenant_api_hosts(_read_scope(scope_path, require_blue=True), scope_path))
+        if args.json:
+            print(json.dumps({"tenant_api_hosts": hosts}, sort_keys=True))
+        elif hosts:
+            print("\n".join(hosts))
+        if not hosts:
+            print(
+                f"[vigil blue] {eng_dir.name} declares no tenant API hosts; add one with "
+                f"`vigil blue tenant-api add <host> -k {eng_dir.name}`.",
+                file=sys.stderr,
+            )
+        return
+    if command not in {"add", "remove"}:
+        raise SystemExit(f"unknown tenant-api subcommand: {command}")
+    # Validate every argument before touching scope.json, so one bad entry
+    # changes nothing.
+    requested = [normalize_tenant_api_host(raw) for raw in args.hosts] if command == "add" else list(args.hosts)
+    _read_scope(scope_path, require_blue=True)
+
+    def update(scope: dict) -> None:
+        if scope.get("engagement_type") != "blue":
+            raise SystemExit(f"{scope_path} is not a blue engagement; this command only works on blue engagements.")
+        declared = _declared_tenant_api_hosts(scope, scope_path)
+        if command == "add":
+            for host in requested:
+                if host not in declared:
+                    declared.append(host)
+        else:
+            for raw in requested:
+                # A hand-written entry that is not an exact hostname is
+                # removed verbatim; anything else by its normalized form.
+                wanted = {raw.strip()}
+                try:
+                    wanted.add(normalize_tenant_api_host(raw))
+                except SystemExit:
+                    pass
+                kept = [item for item in declared if item not in wanted and item.lower() not in wanted]
+                if len(kept) == len(declared):
+                    raise SystemExit(
+                        f"tenant API host {raw!r} is not declared; declared: "
+                        f"{', '.join(sorted(declared)) or 'none'}."
+                    )
+                declared = kept
+        scope["tenant_api_hosts"] = declared
+
+    scope = mutate_scope_file(scope_path, update)
+    hosts = sorted(_declared_tenant_api_hosts(scope, scope_path))
+    verb = "added" if command == "add" else "removed"
+    print(f"[vigil blue] {eng_dir.name}: {verb} {', '.join(requested)}", file=sys.stderr)
+    if hosts:
+        print("\n".join(hosts))
 
 
 # ---------------------------------------------------------------------------
