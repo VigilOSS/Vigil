@@ -5410,7 +5410,8 @@ def _validate_completion_coverage(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
                 f"Cannot complete {classification} file {file_row['file_path']} without slot_types; "
-                "classification metadata is incomplete"
+                "classification metadata is incomplete. To complete it: "
+                + _reclassify_route(queue_row, "record the file's slot_types")
             ),
         )
 
@@ -5427,7 +5428,11 @@ def _validate_completion_coverage(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
                 f"Cannot complete {classification} file {file_row['file_path']} without "
-                "applicable vulnerability families"
+                "applicable vulnerability families: its slot_types, language and "
+                "context_tags owe none. To correct that: "
+                + _reclassify_route(
+                    queue_row, "record slot_types or context_tags that name what the file owes"
+                )
             ),
         )
     _refuse_unexplained_not_applicable(file_row, cwe_coverage)
@@ -6238,13 +6243,43 @@ _VALID_ANALYSIS_RESULT_DISPOSITIONS = frozenset({"finding", "suspicious", "clean
 _UNSKIPPABLE_CLASSIFICATIONS = frozenset({"critical", "high", "medium"})
 
 
-def _require_skippable_classification(file_row: dict[str, Any]) -> None:
+def _reclassify_route(queue_row: dict[str, Any], correction: str) -> str:
+    """The route that corrects an architect classification a closeout cannot satisfy.
+
+    The tier and slot types are the architect's record, and a tier change on a
+    file with a live lease is refused, so a leased row is released first.
+    """
+    reclassify = (
+        f"have the operator or code-architect re-classify the file to {correction} "
+        "with `vigil assess code-record classify` (shape: `vigil assess contract "
+        "code-record classify`)"
+    )
+    if str(queue_row.get("status") or "") != "processing":
+        return reclassify[0].upper() + reclassify[1:]
+    agent_name = str(queue_row.get("assigned_agent") or "").strip() or "<agent-id>"
+    return (
+        "Release the lease with `vigil assess code-dispatch release "
+        f"{int(queue_row['id'])} {agent_name} <lease-token> --reason "
+        "\"<why the classification must change>\"` (a tier change on a leased file is "
+        f"refused), then {reclassify}"
+    )
+
+
+def _require_skippable_classification(
+    file_row: dict[str, Any], queue_row: dict[str, Any]
+) -> None:
     if str(file_row["classification"]) in _UNSKIPPABLE_CLASSIFICATIONS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
                 f"{file_row['file_path']} is {file_row['classification']}; "
-                "review it and close it clean, finding or suspicious"
+                "review it and close it clean, finding or suspicious. If the tier is "
+                "wrong: "
+                + _reclassify_route(
+                    queue_row,
+                    "the tier it really has (`skip` with its standard skip_reason for "
+                    "generated, vendored or fixture code)",
+                )
             ),
         )
 
@@ -6298,7 +6333,7 @@ def _require_correctable_completion(
                     "`code-dispatch reanalyze` attempt with --skip-reason instead"
                 ),
             )
-        _require_skippable_classification(file_row)
+        _require_skippable_classification(file_row, queue_row)
     if row_disposition == "clean" and not str(queue_row.get("analysis_notes") or "").strip():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -6610,7 +6645,7 @@ def complete_queue_items(
             else []
         )
         if disposition == "skipped":
-            _require_skippable_classification(file_row)
+            _require_skippable_classification(file_row, queue_row)
         if disposition == "finding":
             finding_results = connection.execute(
                 f"""

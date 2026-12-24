@@ -9,6 +9,7 @@ from assess.lib.code_record_input import (
     canonical_string_list,
     fail,
     positive_integer,
+    prose_string,
     read_strict_object,
     sha256,
 )
@@ -58,7 +59,7 @@ def run(args) -> None:
     if decision == "required" and not targets:
         fail(_LABEL, "required decisions must declare at least one target_id")
     bounded_string(_LABEL, payload, "evidence_ref", maximum=4096)
-    bounded_string(_LABEL, payload, "rationale", maximum=20000)
+    prose_string(_LABEL, payload, "rationale", maximum=20000)
     config = load_config(args.engagement_dir)
     with AssessmentClient(config.base_url, config.engagement_key) as client:
         result = client.post("code/fuzz/decision", payload)

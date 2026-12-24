@@ -4725,6 +4725,12 @@ def merge_findings(
 ) -> dict[str, Any]:
     engagement = _engagement_or_404(engagement_id)
     with _common.get_connection() as connection:
+        # Take the write lock before reading either row: the merge's UPDATEs
+        # are guarded on the row versions read here, so a writer landing in
+        # between would turn a merge that asserted no version into "finding
+        # changed since it was loaded". The 409 stays for an asserted version
+        # that differs.
+        connection.execute("BEGIN IMMEDIATE")
         source = connection.execute(
             "SELECT * FROM assessment_findings WHERE engagement_id = ? AND slug = ?",
             (engagement.id, source_slug),

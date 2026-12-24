@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from assess.commands import dispatch
 from assess.commands.code_dispatch import _dispatch_scratch_relative
 from assess.commands.dispatch._shared import (
+    IMMUTABLE_FINDING_SCOPE_ROLES,
     LEASE_BEARING_ROLES,
     _load_json_arg,
     _split_csv,
@@ -79,7 +80,6 @@ _CODE_SOURCE_IDENTITY_ROLES = frozenset(
         "code-vuln-verifier",
     }
 )
-_IMMUTABLE_DISPATCH_FINDING_SCOPE_ROLES = frozenset({"code-variant-hunter"})
 # The backend ``DispatchCreate.requested_reasoning`` vocabulary, shared by every
 # command that records a dispatch.
 REASONING_CHOICES = ("low", "medium", "high", "xhigh", "max")
@@ -218,12 +218,15 @@ def register(subparsers) -> None:
         "--workers",
         dest="swarm_workers",
         type=int,
-        required=True,
+        default=None,
         help=(
-            "Rows to record. A swarm whose workers plus in-progress dispatches exceed "
+            "Rows to record. Default: ceil(items / --batch-size), one row per batch, so "
+            "every item is covered. A swarm whose workers plus in-progress dispatches exceed "
             f"the client concurrency budget (default {DEFAULT_CLIENT_CONCURRENCY_BUDGET}, "
             f"Claude Code's subagent ceiling; {CLIENT_CONCURRENCY_BUDGET_ENV} or Vigil "
-            f"config {CLIENT_CONCURRENCY_BUDGET_CONFIG_KEY}) is warned about and still recorded."
+            f"config {CLIENT_CONCURRENCY_BUDGET_CONFIG_KEY}) is warned about and still "
+            "recorded; launch those rows in waves. Pass a smaller value only to cover a "
+            "leading slice; the uncovered range is named."
         ),
     )
     swarm.add_argument("--batch-size", dest="swarm_batch_size", type=int, required=True)
@@ -1144,7 +1147,7 @@ def _close_via_client(
     # input slug the handoff author did not repeat. code-variant-hunter is
     # exempt because its dispatch scope is the immutable parent-finding set and
     # the backend 409s any change to it; produced slugs stay on the handoff.
-    if dispatch_row.get("agent_role") not in _IMMUTABLE_DISPATCH_FINDING_SCOPE_ROLES:
+    if dispatch_row.get("agent_role") not in IMMUTABLE_FINDING_SCOPE_ROLES:
         dispatch_slugs = _normalise_finding_slugs(dispatch_row.get("finding_slugs"))
         union = list(dict.fromkeys(
             dispatch_slugs
@@ -1787,6 +1790,7 @@ def _dispatch_prompt(
         f"agent_id: {payload.get('agent_id')}",
         f"agent_role: {payload.get('agent_role')}",
         f"assessment_mode: {payload.get('assessment_mode') or 'not applicable'}",
+        *([f"tier: {contain_separators(str(payload['tier']))}"] if payload.get("tier") else []),
         f"authorized_phase: {prompt_context['authorized_phase']}",
         "assigned_finding_slugs: "
         + (json.dumps(list(assigned_slugs), ensure_ascii=False) if assigned_slugs else "none"),
@@ -1876,7 +1880,7 @@ def _variant_receipt_authority_lines(payload: dict) -> list[str]:
     discovery and carries no receipt authority.
     """
     slugs = payload.get("finding_slugs")
-    if payload.get("agent_role") not in _IMMUTABLE_DISPATCH_FINDING_SCOPE_ROLES or not slugs:
+    if payload.get("agent_role") not in IMMUTABLE_FINDING_SCOPE_ROLES or not slugs:
         return []
     return [
         "## Variant Receipt Authority",
@@ -2071,8 +2075,7 @@ def _review_supplied_phase(
         context["authorized_phase"] = phase
         print(
             f"{verb}: authorized_phase {supplied!r} is the audit tag for the code track "
-            f"phase {phase!r}; the packet records {phase!r}. Keep {supplied!r} for "
-            "audited command runs (`kali --phase`).",
+            f"phase {phase!r}; the packet records {phase!r}.",
             file=sys.stderr,
         )
     if phase not in _CANONICAL_PHASE_VOCABULARY:
@@ -2855,8 +2858,12 @@ def _start_swarm(args) -> None:
     workers = getattr(args, "swarm_workers", None)
     batch_size = getattr(args, "swarm_batch_size", None)
     items_file = getattr(args, "swarm_items_file", None)
-    if not workers or workers < 1:
-        fail("agent start-swarm", "--workers must be >= 1")
+    if workers is not None and workers < 1:
+        fail(
+            "agent start-swarm",
+            f"--workers must be >= 1 (got {workers}); omit it to record "
+            "ceil(items / --batch-size) rows, enough to cover every item",
+        )
     if not batch_size or batch_size < 1:
         fail("agent start-swarm", "--batch-size must be >= 1")
     if not items_file:
@@ -2868,6 +2875,8 @@ def _start_swarm(args) -> None:
     items = [line.strip() for line in items_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     if not items:
         fail("agent start-swarm", f"items file is empty: {items_file}")
+    if workers is None:
+        workers = -(-len(items) // batch_size)
 
     # Split items into worker batches. Workers receive contiguous ranges so
     # operators can correlate batch_i with items[i*batch_size : (i+1)*batch_size]
@@ -2885,8 +2894,10 @@ def _start_swarm(args) -> None:
     if cursor < len(items):
         leftover = len(items) - cursor
         print(
-            f"WARN agent start-swarm: {leftover} item(s) past worker {len(batches)} are NOT covered "
-            f"by this swarm. Increase --workers or --batch-size, or re-run start-swarm against the tail.",
+            f"WARN agent start-swarm: {leftover} item(s) (items {cursor + 1}-{len(items)} of "
+            f"{items_path.name}) past worker {len(batches)} are NOT covered by this swarm. "
+            "Re-run start-swarm against that tail, or omit --workers to record "
+            f"ceil(items / --batch-size) = {-(-len(items) // batch_size)} rows covering every item.",
             file=sys.stderr,
         )
 

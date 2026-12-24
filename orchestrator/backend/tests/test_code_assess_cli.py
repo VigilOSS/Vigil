@@ -1922,12 +1922,8 @@ def test_code_record_variant_check_posts_exact_receipt_and_prints_backend_record
             "source_manifest_digest must be a lowercase SHA-256 digest",
         ),
         (
-            lambda payload: payload.__setitem__("parent_finding_slugs", ["CH-004", "CH-001"]),
-            "parent_finding_slugs must be sorted",
-        ),
-        (
             lambda payload: payload.__setitem__("parent_finding_slugs", ["CH-001", "CH-001"]),
-            "parent_finding_slugs must not contain duplicates",
+            "parent_finding_slugs lists 'CH-001' more than once",
         ),
         (
             lambda payload: payload.__setitem__("parent_finding_slugs", [" CH-001"]),
@@ -3088,8 +3084,8 @@ def test_code_record_fuzz_completion_posts_exact_strict_json(
             _load_code_record_fuzz_decision_module,
             _fuzz_decision_payload,
             "decision_json",
-            lambda payload: payload.__setitem__("target_ids", ["z", "a"]),
-            "target_ids must be sorted and unique",
+            lambda payload: payload.__setitem__("target_ids", ["a", "a"]),
+            "target_ids lists 'a' more than once",
         ),
         (
             _load_code_record_fuzz_decision_module,

@@ -6,12 +6,12 @@ import sys
 from pathlib import Path
 from typing import NoReturn
 
-from assess.lib.client import (
-    AssessmentClient,
-    require_recorded_dispatch,
-    require_write_result,
+from assess.lib.client import AssessmentClient, require_write_result
+from assess.lib.code_record_input import (
+    bind_dispatch_from_agent_id,
+    refuse_duplicates,
+    sha256,
 )
-from assess.lib.code_record_input import sha256
 from assess.lib.code_snapshot import MAX_JSON_ARTIFACT_BYTES, read_bounded_regular_file
 from assess.lib.config import input_path, load_config
 from assess.lib.contracts import MAX_VARIANT_PARENT_FINDINGS
@@ -174,38 +174,13 @@ def _validate_payload(payload: dict[str, object], *, dispatch_from_agent_id: boo
         for slug in parent_slugs
     ):
         _fail("parent_finding_slugs entries must not contain control characters")
-    if len(set(parent_slugs)) != len(parent_slugs):
-        _fail("parent_finding_slugs must not contain duplicates")
-    if parent_slugs != sorted(parent_slugs):
-        _fail("parent_finding_slugs must be sorted")
+    refuse_duplicates("variant-check", "parent_finding_slugs", parent_slugs)
+    payload["parent_finding_slugs"] = sorted(parent_slugs)
 
     if payload["status"] != "completed":
         _fail("status must be 'completed'")
     _validate_bounded_string(payload, "evidence_ref", maximum=4096)
     _validate_bounded_string(payload, "rationale", maximum=20000)
-
-
-def _bind_dispatch(client, payload: dict[str, object], agent_id: str) -> None:
-    """Set ``dispatch_id`` to the row id of the dispatch ``agent_id`` names.
-
-    The packet is captured before the backend assigns the dispatch row id, so a
-    specialist cannot read its own id from the packet; the agent_id in its
-    Runtime Identity names the same row.
-    """
-    row = require_recorded_dispatch(
-        client, agent_id, operation="code-record variant-check",
-        hint="pass the agent_id from your packet's Runtime Identity",
-    )
-    dispatch_id = row.get("id")
-    if isinstance(dispatch_id, bool) or not isinstance(dispatch_id, int) or dispatch_id < 1:
-        _fail(f"dispatch {agent_id!r} has no numeric backend id")
-    supplied = payload.get("dispatch_id")
-    if supplied is not None and supplied != dispatch_id:
-        _fail(
-            f"receipt dispatch_id {supplied} does not match dispatch {agent_id!r} "
-            f"(backend id {dispatch_id}); omit dispatch_id and let --agent-id supply it"
-        )
-    payload["dispatch_id"] = dispatch_id
 
 
 def run(args) -> None:
@@ -216,7 +191,10 @@ def run(args) -> None:
     cfg = load_config(args.engagement_dir)
     with AssessmentClient(cfg.base_url, cfg.engagement_key) as client:
         if agent_id:
-            _bind_dispatch(client, payload, agent_id)
+            bind_dispatch_from_agent_id(
+                client, payload, agent_id, label="variant-check",
+                operation="code-record variant-check",
+            )
         result = client.post("code/variant-checks", payload)
     if not isinstance(result, dict):
         _fail("backend response must be a JSON object")

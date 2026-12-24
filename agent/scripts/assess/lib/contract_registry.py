@@ -3037,6 +3037,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         notes=(
             "This contract is the module-map shape source for code-architect output. Name this helper in prompts rather than embedding a module JSON template.",
             "Provide explicit module_key values when names normalize to the same slug.",
+            "A module_key that is exactly a placeholder (`module_<N>`, `unknown`, `undefined`, either with `_module`) names no subsystem and refuses the batch before anything is written. A numbered key that still carries a subsystem word (`auth_module_1`) or a generic-looking name is recorded with a stderr warning.",
             "The file holds the module array itself; a {repo_id, modules: [...]} envelope is unwrapped when its repo_id matches the argument and refused otherwise.",
             "Each `files` entry is a file_path from the repo's admitted inventory; an entry ending in `/` takes every admitted file under that prefix, and each returned row's `derived` names the files it stood for. Unknown entries of every module are refused together, naming each module_key and entry, and nothing is written.",
         ),
@@ -3218,7 +3219,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "file_id and repo_id",
             "repo_generation and source_manifest_digest from the current Code Source Identity block",
             "file_sha256 from the sealed current file",
-            f"parent_finding_slugs (non-empty, sorted, unique, at most {MAX_VARIANT_PARENT_FINDINGS} entries, and exactly the parent set registered on this receipt-bearing dispatch's finding_slugs); the packet's Variant Receipt Authority block quotes it",
+            f"parent_finding_slugs (non-empty, each slug once, at most {MAX_VARIANT_PARENT_FINDINGS} entries, and exactly the parent set registered on this receipt-bearing dispatch's finding_slugs; the CLI sorts it); the packet's Variant Receipt Authority block quotes it",
             "status (literal completed)",
             "evidence_ref (engagement-owned per-file scan evidence)",
             "rationale (what was searched, traced, and ruled in or out)",
@@ -3270,9 +3271,9 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         author_supplied_fields=(
             "repo_id, repo_generation, and source_manifest_digest from Code Source Identity",
             "decision (required or not_required)",
-            "target_ids (one or more sorted generation-bound target obligations for required; empty for not_required)",
+            "target_ids (one or more generation-bound target obligations for required, each listed once; empty for not_required; the CLI sorts them)",
             "evidence_ref (existing engagement-owned applicability artifact)",
-            "rationale",
+            "rationale (free text; line breaks and tabs are kept, surrounding whitespace is trimmed)",
         ),
         notes=(
             "Every current repository needs an explicit applicability decision before Phase 4 entry. Any current non-killed/non-merged native memory-safety finding in the canonical seven families makes not_required invalid; the backend exposes forced_decision=required until the operator records the required decision.",
@@ -3298,16 +3299,16 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         schema_name="code-fuzz-campaign-receipt.schema.json",
         preferred_invocations=(
             "vigil assess contract code-record fuzz-campaign",
-            "vigil assess code-record fuzz-campaign <receipt-json-file>",
-            "vigil assess code-record fuzz-campaign -",
+            "vigil assess code-record fuzz-campaign <receipt-json-file> --agent-id <your-agent_id>",
+            "vigil assess code-record fuzz-campaign - --agent-id <your-agent_id>",
         ),
         author_supplied_fields=(
-            "dispatch_id for the code-fuzz-engineer that built and triaged the campaign",
+            "dispatch_id (omit it and pass --agent-id <your-agent_id>, which sets it from your code-fuzz-engineer dispatch; a supplied value must name the same dispatch)",
             "repo_id, repo_generation, and source_manifest_digest",
-            "target_id and covered_finding_slugs",
-            "engine, sorted sanitizers, run_budget_seconds, and executions",
-            "outcome, crash_count, and triage_summary",
-            "evidence_ref and rationale",
+            "target_id and covered_finding_slugs (each slug once; the CLI sorts them)",
+            "engine, sanitizers (each once; the CLI sorts them), run_budget_seconds, and executions",
+            "outcome, crash_count, and triage_summary (free text; line breaks and tabs are kept)",
+            "evidence_ref and rationale (free text; line breaks and tabs are kept)",
         ),
         notes=(
             "Covering outcomes are completed_no_crash and completed_crashes_triaged. build_failed and campaign_failed are honest terminal records but leave obligations open.",
@@ -3322,6 +3323,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             ("campaign JSON artifact only", "record a durable backend receipt with code-record fuzz-campaign"),
             ("failed campaign marked no-crash", "use campaign_failed or build_failed; failure does not cover an obligation"),
             ("untriaged crashes", "triage every crash before completed_crashes_triaged"),
+            ("dispatch_id copied by hand", "pass --agent-id <your-agent_id>; the packet cannot carry the row id because it is captured before the dispatch is recorded"),
         ),
     ),
     "code-lead": _contract(

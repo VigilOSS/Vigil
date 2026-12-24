@@ -24,7 +24,15 @@ def read_strict_object(
     *,
     label: str,
     required_fields: frozenset[str],
+    optional_fields: frozenset[str] = frozenset(),
+    missing_hint: str = "",
 ) -> dict[str, object]:
+    """One strict JSON object holding every required field and nothing unknown.
+
+    ``optional_fields`` may appear without being required; ``missing_hint`` is
+    appended to the missing-fields refusal so it can name the flag that
+    supplies a field instead.
+    """
     from assess.lib.code_snapshot import MAX_JSON_ARTIFACT_BYTES, read_bounded_regular_file
 
     if source == "-":
@@ -70,8 +78,8 @@ def read_strict_object(
         fail(label, "input must contain one JSON object")
     missing = required_fields - set(payload)
     if missing:
-        fail(label, f"missing required fields: {', '.join(sorted(missing))}")
-    unknown = set(payload) - required_fields
+        fail(label, f"missing required fields: {', '.join(sorted(missing))}{missing_hint}")
+    unknown = set(payload) - required_fields - optional_fields
     if unknown:
         fail(label, f"unknown fields: {', '.join(sorted(unknown))}")
     return payload
@@ -91,6 +99,12 @@ def nonnegative_integer(label: str, payload: dict[str, object], field: str) -> i
     return value
 
 
+def _control_characters(value: str, *, allowed: frozenset[str] = frozenset()) -> list[str]:
+    return sorted(
+        {f"U+{ord(c):04X}" for c in value if (ord(c) < 32 or ord(c) == 127) and c not in allowed}
+    )
+
+
 def bounded_string(
     label: str,
     payload: dict[str, object],
@@ -98,13 +112,52 @@ def bounded_string(
     *,
     maximum: int,
 ) -> str:
+    """An identifier-like string: no surrounding whitespace, no control characters."""
     value = payload[field]
     if not isinstance(value, str) or not 1 <= len(value) <= maximum:
         fail(label, f"{field} must be 1 to {maximum} characters")
-    if value != value.strip() or any(
-        ord(character) < 32 or ord(character) == 127 for character in value
-    ):
-        fail(label, f"{field} must be canonical and contain no control characters")
+    if value != value.strip():
+        fail(label, f"{field} must not have leading or trailing whitespace")
+    controls = _control_characters(value)
+    if controls:
+        fail(
+            label,
+            f"{field} is a single-line identifier and contains control characters "
+            f"({', '.join(controls)}); remove them",
+        )
+    return value
+
+
+_PROSE_WHITESPACE = frozenset({"\n", "\t"})
+
+
+def prose_string(
+    label: str,
+    payload: dict[str, object],
+    field: str,
+    *,
+    maximum: int,
+) -> str:
+    """Free text that may span lines: line breaks and tabs are kept.
+
+    Surrounding whitespace is trimmed and the trimmed text is what the payload
+    carries, so the request the backend receives is canonical. Every other
+    control character is refused by code point.
+    """
+    value = payload[field]
+    if not isinstance(value, str):
+        fail(label, f"{field} must be a string")
+    value = value.strip()
+    if not 1 <= len(value) <= maximum:
+        fail(label, f"{field} must be 1 to {maximum} characters after trimming surrounding whitespace")
+    controls = _control_characters(value, allowed=_PROSE_WHITESPACE)
+    if controls:
+        fail(
+            label,
+            f"{field} contains control characters other than line breaks and tabs "
+            f"({', '.join(controls)}); remove them",
+        )
+    payload[field] = value
     return value
 
 
@@ -115,6 +168,26 @@ def sha256(label: str, payload: dict[str, object], field: str) -> str:
     return value
 
 
+def refuse_duplicates(label: str, field: str, values: list[str]) -> None:
+    """Refuse a list naming an entry twice, by value.
+
+    Order is the CLI's job (callers sort before sending); a repeated entry is
+    the author's, because collapsing it could hide a copy-paste mistake.
+    """
+    seen: set[str] = set()
+    repeated: set[str] = set()
+    for value in values:
+        if value in seen:
+            repeated.add(value)
+        seen.add(value)
+    if repeated:
+        fail(
+            label,
+            f"{field} lists {', '.join(repr(value) for value in sorted(repeated))} more than once; "
+            "list each entry once (order does not matter: the CLI sorts the list)",
+        )
+
+
 def canonical_string_list(
     label: str,
     payload: dict[str, object],
@@ -123,23 +196,63 @@ def canonical_string_list(
     maximum: int,
     require_nonempty: bool = False,
 ) -> list[str]:
+    """A list of identifiers, sorted by the CLI; duplicates are refused by value."""
     value = payload[field]
     if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
         fail(label, f"{field} must be a JSON string array")
     if len(value) > maximum or (require_nonempty and not value):
         qualifier = "1 to" if require_nonempty else "at most"
         fail(label, f"{field} must contain {qualifier} {maximum} entries")
-    if value != sorted(set(value)):
-        fail(label, f"{field} must be sorted and unique")
     for item in value:
         if (
             not item
             or item != item.strip()
             or len(item) > 256
-            or any(ord(character) < 32 or ord(character) == 127 for character in item)
+            or _control_characters(item)
         ):
-            fail(label, f"{field} entries must be canonical strings up to 256 characters")
-    return value
+            fail(
+                label,
+                f"{field} entry {item!r} must be 1 to 256 characters with no surrounding "
+                "whitespace or control characters",
+            )
+    refuse_duplicates(label, field, value)
+    canonical = sorted(value)
+    payload[field] = canonical
+    return canonical
+
+
+def bind_dispatch_from_agent_id(
+    client,
+    payload: dict[str, object],
+    agent_id: str,
+    *,
+    label: str,
+    operation: str,
+) -> None:
+    """Set ``dispatch_id`` to the row id of the dispatch ``agent_id`` names.
+
+    The packet is captured before the backend assigns the dispatch row id, so a
+    specialist cannot read its own id from the packet; the agent_id in its
+    Runtime Identity names the same row. A ``dispatch_id`` the payload already
+    carries must name that same row.
+    """
+    from assess.lib.client import require_recorded_dispatch
+
+    row = require_recorded_dispatch(
+        client, agent_id, operation=operation,
+        hint="pass the agent_id from your packet's Runtime Identity",
+    )
+    dispatch_id = row.get("id")
+    if isinstance(dispatch_id, bool) or not isinstance(dispatch_id, int) or dispatch_id < 1:
+        fail(label, f"dispatch {agent_id!r} has no numeric backend id")
+    supplied = payload.get("dispatch_id")
+    if supplied is not None and supplied != dispatch_id:
+        fail(
+            label,
+            f"dispatch_id {supplied} does not match dispatch {agent_id!r} "
+            f"(backend id {dispatch_id}); omit dispatch_id and let --agent-id supply it",
+        )
+    payload["dispatch_id"] = dispatch_id
 
 
 def unwrap_request_envelope(

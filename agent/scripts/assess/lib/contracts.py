@@ -2436,14 +2436,13 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
             schema_name="argparse batch plan + backend DispatchCreate rows (POST /dispatches)",
             preferred_invocations=(
                 "vigil assess agent start-swarm --role <role> --task \"...\" "
-                "--workers <n> --batch-size <n> --items-file <path> "
+                "--batch-size <n> --items-file <path> [--workers <n>] "
                 "[--assessment-mode code|web] "
                 "(--rate-budget \"<authored>\" | --no-target-traffic)",
             ),
             author_supplied_fields=(
                 "--role (specialist role shared by every worker)",
                 "--task (shared objective; each row receives its own item range)",
-                "--workers (maximum number of dispatch rows to record)",
                 "--batch-size (contiguous items assigned to each worker)",
                 "--items-file (non-empty line-delimited work list)",
                 "--assessment-mode code|web (required for mixed-role workers)",
@@ -2451,14 +2450,15 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
                 "optional --skills / --model / --reasoning / --code-repo-id / --finding-slugs / --vuln-classes / --identity / --application-unit-id / --tier shared by every row",
             ),
             helper_defaults=(
+                ("--workers", "ceil(items / --batch-size): one row per batch, covering every item; pass a smaller value only to record a leading slice"),
                 ("dispatch_mode", "swarm"),
                 ("agent_id", "generated as <role>-swarm-<batch-id>-<worker-number>"),
             ),
             notes=(
                 "This command records dispatch rows; it does not launch specialists. The JSON and Markdown table preserve every attempted worker row so successful writes remain usable after a partial failure.",
                 "If any durable dispatch write fails, the command prints failed_to_record for that row, reports the swarm as incomplete, and exits non-zero. Launch only successfully recorded rows; never treat partial registration as a complete swarm.",
-                "Items beyond workers × batch-size are explicitly reported as uncovered and require a later swarm against the tail.",
-                "ADVISORY: when --workers plus the engagement's in-progress dispatches exceeds the client concurrency budget, stderr warns that the excess specialists queue in the native client rather than run in parallel; every row is still recorded. The budget defaults to 20 (Claude Code's concurrent-subagent limit) and is set with VIGIL_CLIENT_CONCURRENCY_BUDGET or `client.concurrency_budget` in the Vigil config (~/.config/vigil/config.json), the environment winning; a value that is not a positive integer is ignored with a warning.",
+                "An explicit --workers smaller than ceil(items / --batch-size) leaves items beyond workers × batch-size uncovered; stderr names that item range and the default that would cover it, and the tail needs a later swarm.",
+                "ADVISORY: when the recorded workers plus the engagement's in-progress dispatches exceed the client concurrency budget, stderr warns that the excess specialists queue in the native client rather than run in parallel; every row is still recorded. The budget defaults to 20 (Claude Code's concurrent-subagent limit) and is set with VIGIL_CLIENT_CONCURRENCY_BUDGET or `client.concurrency_budget` in the Vigil config (~/.config/vigil/config.json), the environment winning; a value that is not a positive integer is ignored with a warning.",
             ),
         )
     if verb in {"register", "start"}:
@@ -2493,7 +2493,7 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
                 "--standing-brief-file (optional engagement-contained shared briefing; or JSON prompt_context.standing_brief_file; the flag wins)",
                 "--application-unit-id (optional concrete application-unit identity for depth attribution)",
                 "--code-repo-id (code roles: selects the active analysis repository used to render Code Source Identity; required when several analysis repositories exist; reference repositories are navigation pointers)",
-                "--finding-slugs (optional canonical related/input finding set; required for a receipt-bearing code-variant-hunter dispatch)",
+                "--finding-slugs (optional canonical related/input finding set; required for a receipt-bearing code-variant-hunter dispatch, whose set the CLI sorts and refuses with a slug listed twice)",
                 "exactly one traffic declaration: --rate-budget <authored text> or --no-target-traffic (JSON: top-level rate_budget string or no_target_traffic=true)",
                 "--prompt-context-json (optional partial context; or JSON: prompt_context). The two are NOT mutually exclusive: supplying both SHALLOW-MERGES them, with the flag's keys winning key by key, under the same rule as every other CLI flag here. So shared wave boilerplate (target, prior_state, coverage, cleanup, oob) is authored once in --from-json and overridden per lane by --prompt-context-json; validation then runs on the merged object, so an unknown key from either side is still rejected by name. --packet-file captures an engagement-contained UTF-8 assignment supplement; canonical identity and authority cannot be overridden",
                 "--dry-run to perform the same validation and rendering without persisting a dispatch row",

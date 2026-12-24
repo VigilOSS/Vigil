@@ -18,23 +18,33 @@ def _derive_module_key(name: str) -> str:
     return key.strip("_") or "unknown"
 
 
-# Generic labels like 'auth_module_1', 'module_2', 'unknown_module' mean the
-# agent didn't pick a meaningful identifier. Reject them here so the backend
-# never accumulates rows code-architect / report-writer can't map to a real
-# subsystem.
-_GENERIC_MODULE_PATTERNS = (
+# A module_key that is exactly a placeholder names no subsystem at all, so the
+# backend would accumulate rows code-architect and report-writer cannot map to
+# real code: refuse it. A numbered label that still carries a subsystem word
+# ('auth_module_1') or a placeholder-looking display name is unusual rather than
+# meaningless, so it is recorded with a warning.
+_PLACEHOLDER_MODULE_KEYS = (
     re.compile(r"^module_\d+$"),
-    re.compile(r"^[a-z]+_module_\d+$"),
     re.compile(r"^unknown(?:_module)?$"),
     re.compile(r"^undefined(?:_module)?$"),
 )
+_GENERIC_MODULE_LABELS = (
+    *_PLACEHOLDER_MODULE_KEYS,
+    re.compile(r"^[a-z]+_module_\d+$"),
+)
+
+
+def _matches(value: str, patterns: tuple[re.Pattern[str], ...]) -> bool:
+    candidate = (value or "").strip().lower()
+    return any(pattern.match(candidate) for pattern in patterns)
+
+
+def _is_placeholder_key(value: str) -> bool:
+    return not (value or "").strip() or _matches(value, _PLACEHOLDER_MODULE_KEYS)
 
 
 def _is_generic_label(value: str) -> bool:
-    candidate = (value or "").strip().lower()
-    if not candidate:
-        return True
-    return any(pattern.match(candidate) for pattern in _GENERIC_MODULE_PATTERNS)
+    return _matches(value, _GENERIC_MODULE_LABELS)
 
 
 def _check_auto_derived_key_collisions(modules: list[dict], existing_modules: list[dict]) -> None:
@@ -148,19 +158,31 @@ def run(args) -> None:
             mod['_auto_derived_module_key'] = True
             print(f"Auto-derived module_key '{mod['module_key']}' from name '{name}'", file=sys.stderr)
 
-        # Reject the generic auto-pattern labels (see _GENERIC_MODULE_PATTERNS above).
+        module_key = mod.get("module_key", "")
+        if isinstance(module_key, str) and _is_placeholder_key(module_key):
+            print(
+                f"Item {i} module_key='{module_key}' is a placeholder that names no "
+                "subsystem ('module_N', 'unknown', 'undefined'). Pick an identifier for the "
+                "actual subsystem (auth_login, payment_settlement, ws_subscription); the "
+                "report and code-architect map findings through it. Nothing was recorded.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
         for label_field in ("module_key", "name"):
             value = mod.get(label_field, "")
             if isinstance(value, str) and _is_generic_label(value):
+                fix = (
+                    "re-record the module with the same module_key and a subsystem name "
+                    "to rename it"
+                    if label_field == "name"
+                    else "a subsystem identifier (auth_login, payment_settlement) maps "
+                    "findings more clearly"
+                )
                 print(
-                    f"Item {i} {label_field}='{value}' is a generic auto-pattern "
-                    "(e.g. 'module_N', '*_module_N', 'unknown_module'). "
-                    "Pick a meaningful identifier reflecting the actual subsystem "
-                    "(auth_login, payment_settlement, ws_subscription, etc.) — "
-                    "the report and code-architect downstream depend on it.",
+                    f"WARN code-record modules: item {i} {label_field}='{value}' reads like a "
+                    f"generic label; recorded as given ({fix}).",
                     file=sys.stderr,
                 )
-                sys.exit(1)
 
     repo_id = int(args.repo_id)
 

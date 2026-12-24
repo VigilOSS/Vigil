@@ -15,7 +15,7 @@ import uuid
 from typing import Any
 
 from assess.lib.client import AssessmentClient, AssessError
-from assess.lib.code_record_input import fail
+from assess.lib.code_record_input import fail, refuse_duplicates
 from assess.lib.config import load_config
 from assess.lib.contract_registry import HANDOFF_SUMMARY_MAX_CHARS as _HANDOFF_SUMMARY_MAX_CHARS
 from assess.lib.contracts import (
@@ -27,6 +27,7 @@ from assess.lib.contracts import (
 
 from assess.commands.dispatch._shared import (
     ARTIFACT_PRESENT,
+    IMMUTABLE_FINDING_SCOPE_ROLES,
     _utcnow_iso,
     _split_csv,
     _load_json_arg,
@@ -150,6 +151,12 @@ def _build_register_payload(args) -> dict:
         fail("agent start", "--agent-role is required (or include 'agent_role' in --from-json)")
     if isinstance(payload["agent_role"], str):
         payload["agent_role"] = current_dispatch_role(payload["agent_role"], verb="agent start")
+    scope_slugs = payload.get("finding_slugs")
+    if payload["agent_role"] in IMMUTABLE_FINDING_SCOPE_ROLES and isinstance(scope_slugs, list):
+        # The backend stores this scope sorted and unique; order is ours to fix,
+        # a repeated slug is the author's to resolve.
+        refuse_duplicates("agent start", "finding_slugs", [str(slug) for slug in scope_slugs])
+        payload["finding_slugs"] = sorted(scope_slugs, key=str)
     if not payload.get("agent_id"):
         if getattr(args, "action", None) == "start":
             role_slug = (

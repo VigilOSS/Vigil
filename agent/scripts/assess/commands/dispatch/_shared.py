@@ -131,6 +131,10 @@ def resolve_engagement_artifact_path(
 #: non-covering for want of one.
 LEASE_BEARING_ROLES = frozenset({"code-vuln-hunter"})
 
+#: Roles whose dispatch ``finding_slugs`` is an immutable scope the backend
+#: stores sorted and unique (a code-variant-hunter's parent finding set).
+IMMUTABLE_FINDING_SCOPE_ROLES = frozenset({"code-variant-hunter"})
+
 
 def lane_coverage_basis(context: object) -> str:
     """What a dispatch's file coverage is anchored to, as one rendered phrase.

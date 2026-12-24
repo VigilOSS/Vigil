@@ -78,16 +78,37 @@ def _canonical_identifiers(
     return values
 
 
-def _require_canonical_text(value: str, *, field: str, maximum: int) -> str:
+_PROSE_WHITESPACE = frozenset({"\n", "\t"})
+
+
+def _require_canonical_text(
+    value: str, *, field: str, maximum: int, prose: bool = False
+) -> str:
+    """A trimmed, nonempty string with no control characters.
+
+    ``prose`` admits line breaks and tabs inside free text (rationale, triage
+    summary); identifiers and paths stay single-line. Readers return these
+    fields as JSON values, so a line break cannot forge structure there.
+    """
+    allowed = _PROSE_WHITESPACE if prose else frozenset()
     if (
         not value
         or len(value) > maximum
         or value != value.strip()
-        or any(ord(character) < 32 or ord(character) == 127 for character in value)
+        or any(
+            (ord(character) < 32 or ord(character) == 127) and character not in allowed
+            for character in value
+        )
     ):
+        shape = (
+            "trimmed nonempty text (line breaks and tabs allowed, no other control "
+            "characters)"
+            if prose
+            else "a canonical nonempty single-line string"
+        )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"{field} must be a canonical nonempty string up to {maximum} characters",
+            detail=f"{field} must be {shape} up to {maximum} characters",
         )
     return value
 
@@ -302,7 +323,7 @@ def record_fuzz_decision(
     target_ids = _canonical_identifiers(
         target_ids, field="target_ids", maximum=MAX_FUZZ_TARGETS
     )
-    _require_canonical_text(rationale, field="rationale", maximum=20000)
+    _require_canonical_text(rationale, field="rationale", maximum=20000, prose=True)
     _require_canonical_text(evidence_ref, field="evidence_ref", maximum=4096)
     if decision not in FUZZ_DECISIONS:
         raise HTTPException(
@@ -576,10 +597,10 @@ def record_fuzz_campaign_receipt(
     _canonical_identifiers([target_id], field="target_id", maximum=1)
     _require_canonical_text(engine, field="engine", maximum=128)
     _require_canonical_text(
-        triage_summary, field="triage_summary", maximum=20000
+        triage_summary, field="triage_summary", maximum=20000, prose=True
     )
     _require_canonical_text(evidence_ref, field="evidence_ref", maximum=4096)
-    _require_canonical_text(rationale, field="rationale", maximum=20000)
+    _require_canonical_text(rationale, field="rationale", maximum=20000, prose=True)
     covered_finding_slugs = _canonical_identifiers(
         covered_finding_slugs,
         field="covered_finding_slugs",

@@ -27,6 +27,7 @@ from assess.lib.client import AssessmentClient, require_write_result
 from assess.lib.config import load_config
 from assess.lib.contracts import add_contract_subparser, render_contract_epilog
 from assess.lib.surfaces import RESOLVABLE_STATUSES
+from assess.lib.vocabulary import word_folder
 
 # Coverage-item status vocabulary. Mirrors backend CoverageStatus (coverage.py);
 # the CLI cannot import the backend, so it is kept in sync by the backend
@@ -62,7 +63,8 @@ def register(subparsers) -> None:
         required=True,
         help=(
             "New status. surface: " + surface_statuses + ". "
-            "coverage-item: " + coverage_statuses + ". Case-insensitive."
+            "coverage-item: " + coverage_statuses + ". Case and the separators "
+            "'-', '_' and space are folded (not-applicable names not_applicable)."
         ),
     )
     p.add_argument(
@@ -97,17 +99,21 @@ def _fail(message: str) -> None:
     sys.exit(1)
 
 
-def _normalize_status(target_kind: str, raw: str) -> str:
-    """Normalize a status token per target-kind, preserving each vocabulary.
+_STATUS_FOLDERS = {
+    "surface": word_folder(RESOLVABLE_STATUSES),
+    "coverage-item": word_folder(_COVERAGE_STATUSES),
+}
 
-    surface statuses are lowercased only (``partially-covered`` keeps its hyphen);
-    coverage-item statuses additionally fold ``-`` → ``_`` (``NOT-APPLICABLE`` →
-    ``not_applicable``), matching the former per-verb ``type=`` normalizers.
+
+def _normalize_status(target_kind: str, raw: str) -> str:
+    """Fold a status word onto its target-kind's own canonical spelling.
+
+    Case and the separators ``-``, ``_`` and space are ignored, so
+    ``not-applicable`` names surface ``not_applicable`` and ``partially_covered``
+    names ``partially-covered``; each vocabulary keeps its own separators. A word
+    outside the vocabulary is returned unchanged for ``_validate`` to refuse.
     """
-    value = (raw or "").strip().lower()
-    if target_kind == "coverage-item":
-        return value.replace("-", "_")
-    return value
+    return _STATUS_FOLDERS[target_kind]((raw or "").strip())
 
 
 def _validate(target_kind: str, status: str) -> None:

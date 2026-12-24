@@ -2516,11 +2516,11 @@ def test_code_record_modules_rejects_auto_derived_key_collisions(monkeypatch, tm
     assert "Provide explicit module_key values" in capsys.readouterr().err
 
 
-def test_code_record_modules_rejects_generic_auto_pattern_labels(
+def test_code_record_modules_rejects_placeholder_module_keys(
     monkeypatch, tmp_path: Path, capsys
 ) -> None:
-    """C25: reject 'auth_module_1' / 'module_2' / 'unknown_module' style labels
-    at the CLI so the backend never accumulates undescriptive rows that
+    """C25: refuse a module_key that is exactly a placeholder ('module_2',
+    'unknown_module') at the CLI so the backend never accumulates rows that
     code-architect + report-writer cannot map to a real subsystem."""
     module = _load_script_module(
         "test_code_record_modules_generic_module",
@@ -2530,7 +2530,7 @@ def test_code_record_modules_rejects_generic_auto_pattern_labels(
     engagement_dir.mkdir()
     modules_path = tmp_path / "modules.json"
     modules_path.write_text(
-        json.dumps([{"module_key": "auth_module_1", "name": "Auth Module 1"}]),
+        json.dumps([{"module_key": "module_2", "name": "Module 2"}]),
         encoding="utf-8",
     )
 
@@ -2556,8 +2556,8 @@ def test_code_record_modules_rejects_generic_auto_pattern_labels(
 
     assert excinfo.value.code == 1
     err = capsys.readouterr().err
-    assert "generic auto-pattern" in err
-    assert "Pick a meaningful identifier" in err
+    assert "module_key='module_2' is a placeholder" in err
+    assert "Pick an identifier for the actual subsystem" in err
 
 
 def test_code_record_modules_accepts_meaningful_labels(
