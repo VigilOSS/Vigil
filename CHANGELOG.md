@@ -5,6 +5,48 @@ versioning follows [Semantic Versioning][semver].
 
 Durable design decisions live in [`docs/adr/`](docs/adr/).
 
+## [2.18.0] - 2026-12-24
+
+### Added
+
+- `vigil assess agent close --dispatch-id N` closes a dispatch by its numeric id, including rows whose agent id
+  cannot appear in a path. The backend refuses new agent ids containing `/`, `\`, `?`, `#`, `%`, whitespace,
+  control characters, `.` or `..`.
+- `vigil assess coverage --state` filters coverage rows by state, and hosts whose discovery did not finish
+  read `discovery_incomplete`.
+- `ingest endpoints --method` records a route's verb. Routes ingested without one are stored as `UNKNOWN`
+  and upgraded in place when a verb is learned.
+- `block-technique --retry-state settled` records a wall that needs no retry.
+- `artifact search --linked-finding` filters artifacts by exact finding link. `finding list --json` includes
+  links and provenance.
+- Specialists keep their role across compaction in Claude Code, Codex, OpenCode and ZCode. Hook claims
+  live in `.vigil-hook-claims/` and stale claims are reaped.
+
+### Changed
+
+- Kali runs credit probe coverage only when an HTTP status is recovered; other runs record `attempted`.
+- Relayed OOB callbacks are attributed to the origin IP. Run `vigil oob restart` once after updating.
+- Artifact links stay stable across re-registration; finding writes register referenced artifacts
+  implicitly and report post-commit index failures as advisories.
+- Code-track progress, stats and coverage report per repository, list structural debt that was reviewed,
+  and say why a file is not yet accounted for. Killing or merging a finding lists the files that lose their
+  anchor.
+- Variant dispatches are stamped `verify-variant`; a code-variant-hunter without `--finding-slugs` runs `hunt`.
+- `record-probe` warns on placeholder path tokens, and kali skips auto coverage rows whose path the shell
+  would expand.
+- Finding verify checks `evidence_ref` paths, and reply exports print internal-reference advisories.
+- The resume brief lists open walls first, counts them, and names dispatches with no activity.
+- Interpreter flags before a script (`python -I`, perl, ruby, node) are parsed when resolving a kali target.
+
+### Fixed
+
+- A refused kali finalize no longer stays pending forever; `sweep-orphans` retries and replays finalize
+  records and leaves young rows alone.
+- Duplicate blocked-technique writes return 409 atomically.
+- Handoff writes no longer report a false 409; artifact register and search time out instead of hanging.
+- OpenCode `operator-*` variants compact and restore as the operator, not as a specialist.
+- Dispatch close hints print commands that work for every agent id.
+
 ## [2.17.0] - 2026-12-24
 
 ### Added
