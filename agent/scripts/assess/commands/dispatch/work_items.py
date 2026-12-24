@@ -40,6 +40,7 @@ _DB_ACTIONS = (
     "done",
     "error",
     "reset-stale",
+    "release",
     "retry-errors",
     "requeue",
     "reclassify",
@@ -267,6 +268,46 @@ def _mark_terminal(client, id_list, *, endpoint: str, label: str) -> None:
 def _reset_stale(client, minutes: int) -> None:
     resp = client.post("work-items/reset-stale", {"minutes": minutes})
     print(f"Reset {int(resp.get('affected', 0))} stale work item(s) (stuck > {minutes} min)")
+
+
+def _release(client, id_list, agent: str) -> None:
+    """Return this agent's own claims among ``id_list`` to pending.
+
+    The backend releases a row only when it is still ``processing`` and claimed
+    by ``agent``; every other named row and every unknown id comes back named, so
+    a release never reaches a sibling lane's claims and never skips one silently.
+    """
+    ids = _validate_id_list(id_list)
+    resp = client.post("work-items/release", {"ids": ids, "agent": agent})
+    released = [int(item_id) for item_id in resp.get("ids") or []]
+    not_released = resp.get("not_released") or []
+    missing = resp.get("missing") or []
+    for row in not_released:
+        print(
+            f"release: kept item {row.get('id')} ({row.get('status')}, claimed by "
+            f"{row.get('assigned_agent') or 'nobody'}); only {agent}'s processing claims "
+            "are released.",
+            file=sys.stderr,
+        )
+    if missing:
+        print(
+            f"release: no work item with id(s) {','.join(str(i) for i in missing)}.",
+            file=sys.stderr,
+        )
+    if not released:
+        print(
+            f"release: none of the {len(ids)} id(s) is a processing claim of {agent}; "
+            "nothing was released. Each row's status and assigned_agent are in "
+            "`vigil assess fetch work-items --paginate`.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    print(
+        f"Released {len(released)} item(s) claimed by {agent} to pending: "
+        f"{','.join(str(i) for i in released)}"
+        + (f" ({len(not_released) + len(missing)} named id(s) kept; see stderr)"
+           if not_released or missing else "")
+    )
 
 
 def _retry_errors(client, max_retries: int) -> None:

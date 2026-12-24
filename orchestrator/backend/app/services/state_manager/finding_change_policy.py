@@ -23,7 +23,7 @@ from ._common import VERIFICATION_STATUSES
 
 # Bumped when the classification rules change, so each audited transition says
 # which rules decided it.
-CHANGE_POLICY_VERSION = 1
+CHANGE_POLICY_VERSION = 2
 
 
 class Effect(str, Enum):
@@ -96,8 +96,22 @@ DETAIL_KEY_EFFECTS: Mapping[str, Effect] = {
     "kill_check": KEEP,
     "block_reason": KEEP,
     "unblock_requirements": KEEP,
+    # Incident-response state written by `vigil blue contain` / `vigil blue tier`:
+    # what was done about the finding and which triage tier holds it, not what
+    # the finding claims. Containment is owed on a confirmed finding, so a claim
+    # review here would block the report on the very write the report requires.
+    "containment_status": KEEP,
+    "containment_action": KEEP,
+    "containment_command_run_id": KEEP,
+    "tier": KEEP,
+    "tier_notes": KEEP,
     "cwe_id": INVALIDATE,
 }
+# The keys above that became keep at change-policy version 2. Claim digest
+# version 2 still covers them, so a decision recorded under it stays comparable.
+RESPONSE_STATE_DETAIL_KEYS = frozenset(
+    {"containment_status", "containment_action", "containment_command_run_id", "tier", "tier_notes"}
+)
 # Detail keys that explain a status the finding itself holds: its verdict (kill,
 # block) or its submission (withdrawal). They describe one finding's own record,
 # so merge never fills them from the source; the merged source keeps its own.
@@ -476,17 +490,81 @@ def response_fields(change: FindingChange, outcome: Outcome) -> dict[str, Any]:
     }
 
 
+# --- prose currency --------------------------------------------------------------
+#
+# Report prose states the claim in words ("rated high", "on /v1/orders", "merged
+# from VA-7"). When one of these claim axes moves after the prose was last
+# written, the words can contradict the record. The axes are the ones prose
+# restates; CWE, family and the rest are not narrated and stay out.
+CLAIM_CHANGE_AXES = ("severity", "canonical_location", "merge")
+
+
+# Detail keys that narrate the claim in report text. Rewriting one is a prose
+# write; structured fields (CWE, CVSS, run ids, checks) and annotations are not,
+# so a verifier's check list or a triage tier never counts as refreshed prose.
+PROSE_DETAIL_KEYS = frozenset(
+    {
+        "evidence",
+        "impact",
+        "steps_to_reproduce",
+        "attack_scenario",
+        "severity_rationale",
+        "severity_band_rationale",
+        "precondition_analysis",
+        "chain_rationale",
+        "honest_bounds",
+        "attacker_access_path",
+        "exposure_prerequisite",
+        "caller_feasibility",
+        "attacker_trace",
+        "self_obtainability_verdict",
+        "mechanism_verdict",
+    }
+)
+
+
+def prose_changed(before_content: Mapping[str, Any], after_content: Mapping[str, Any]) -> bool:
+    """Whether a write rewrote the summary or a claim-prose detail key."""
+    if _text(before_content.get("summary")) != _text(after_content.get("summary")):
+        return True
+    before, after = _details(before_content.get("details_json")), _details(after_content.get("details_json"))
+    return any(before.get(key) != after.get(key) for key in PROSE_DETAIL_KEYS)
+
+
+def prose_predates_claim_change(row: Mapping[str, Any] | Any) -> dict[str, Any] | None:
+    """The claim axes that moved since the finding's prose was last written, if any.
+
+    Reads the stored ``claim_row_version`` / ``prose_row_version`` stamps; a row
+    without them (or with prose written at or after the claim change) is current.
+    """
+    get = _getter(row)
+    claim_version = int(get("claim_row_version") or 0)
+    prose_version = int(get("prose_row_version") or 0)
+    if claim_version <= prose_version:
+        return None
+    axes = [axis for axis in _text(get("claim_changed_axes")).split(",") if axis]
+    return {
+        "changed_axes": axes,
+        "claim_row_version": claim_version,
+        "prose_row_version": prose_version,
+    }
+
+
 # --- claim digests --------------------------------------------------------------
 #
 # A claim digest names the claim an equivalence decision or a proof-work binding
 # was recorded against. Version 1 covered every claim field, including title and
 # evidence reference. Version 2 covers exactly the fields whose change is not
 # ``keep`` in the table above, so a kept edit cannot make a recorded decision or
-# binding stale. Records without a version were written under version 1 and are
-# compared at version 1.
-CLAIM_DIGEST_VERSION = 2
+# binding stale. Version 3 is version 2 once the incident-response annotations
+# (``RESPONSE_STATE_DETAIL_KEYS``) became keep; version 2 still covers them. Records
+# without a version were written under version 1 and are compared at version 1.
+CLAIM_DIGEST_VERSION = 3
 LEGACY_CLAIM_DIGEST_VERSION = 1
-CLAIM_DIGEST_VERSIONS = frozenset({LEGACY_CLAIM_DIGEST_VERSION, CLAIM_DIGEST_VERSION})
+_PRE_RESPONSE_STATE_DIGEST_VERSION = 2
+CLAIM_DIGEST_VERSIONS = frozenset(
+    {LEGACY_CLAIM_DIGEST_VERSION, _PRE_RESPONSE_STATE_DIGEST_VERSION, CLAIM_DIGEST_VERSION}
+)
 
 _DIGEST_COLUMNS = tuple(
     column
@@ -509,14 +587,16 @@ def claim_digest(row: Mapping[str, Any] | Any, *, version: int = CLAIM_DIGEST_VE
         claim["details"] = {
             key: value for key, value in details.items() if key != "correction_history"
         }
-    elif version == CLAIM_DIGEST_VERSION:
+    elif version in (_PRE_RESPONSE_STATE_DIGEST_VERSION, CLAIM_DIGEST_VERSION):
+        covers_response_state = version == _PRE_RESPONSE_STATE_DIGEST_VERSION
         claim = {column: _text(get(column)) for column in _DIGEST_COLUMNS}
         claim["details"] = {
             key: value
             for key, value in details.items()
             if detail_key_effect(key)[1] is not KEEP
+            or (covers_response_state and key in RESPONSE_STATE_DETAIL_KEYS)
         }
-        claim["digest_version"] = CLAIM_DIGEST_VERSION
+        claim["digest_version"] = version
     else:
         raise ValueError(f"unknown claim digest version: {version}")
     encoded = json.dumps(claim, ensure_ascii=False, sort_keys=True, separators=(",", ":"))

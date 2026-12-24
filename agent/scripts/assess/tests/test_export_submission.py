@@ -3031,3 +3031,105 @@ def test_capture_refuses_workspace_output_alias_before_writing(tmp_path, monkeyp
         export_submission.run(_parse(["submission", "VA-047", "--platform", "direct", option, str(source), "--prepare", "--overwrite"], str(tmp_path)))
     assert output.read_bytes() == original
     assert source.read_bytes() == original
+
+
+# -- disclosure shape-check (advisory) ----------------------------------------
+
+_CRITICAL_VECTOR = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N"  # 9.1
+_MEMO = "tools/analysis-state/disclosure-shape-check-VA-047.md"
+
+
+def _evidence_row() -> dict:
+    return {"id": 7, "relative_path": "scans/idor-orders.txt", "present": True,
+            "related_finding_slug": "VA-047"}
+
+
+def _write(tmp_path, relative: str) -> None:
+    path = tmp_path / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("acme\n", encoding="utf-8")
+
+
+def test_a_high_cvss_submission_without_a_shape_check_memo_is_advised(
+    tmp_path, monkeypatch, capsys
+):
+    _write(tmp_path, "scans/idor-orders.txt")
+    fake = _FakeClient(
+        _finding(severity="critical",
+                 details=_complete_details(cvss_vector=_CRITICAL_VECTOR, cvss_score=9.1)),
+        artifacts=[_evidence_row()],
+    )
+
+    _export(monkeypatch, tmp_path, fake, "submission", "VA-047", "--platform", "bugcrowd")
+
+    assert _submission_path(tmp_path).exists()  # advisory, never a refusal
+    advisories = _context(tmp_path)["advisories"]
+    assert any(_MEMO in a and "disclosure-deployment-shape-check" in a for a in advisories)
+
+
+def test_a_registered_shape_check_memo_satisfies_the_advisory(tmp_path, monkeypatch, capsys):
+    _write(tmp_path, "scans/idor-orders.txt")
+    _write(tmp_path, _MEMO)
+    fake = _FakeClient(
+        _finding(severity="critical",
+                 details=_complete_details(cvss_vector=_CRITICAL_VECTOR, cvss_score=9.1)),
+        artifacts=[_evidence_row(), {"id": 8, "relative_path": _MEMO, "present": True,
+                                     "related_finding_slug": "VA-047"}],
+    )
+
+    _export(monkeypatch, tmp_path, fake, "submission", "VA-047", "--platform", "bugcrowd")
+
+    assert not any(_MEMO in a for a in _context(tmp_path)["advisories"])
+
+
+def test_a_memo_on_disk_but_not_registered_is_still_advised(tmp_path, monkeypatch, capsys):
+    _write(tmp_path, "scans/idor-orders.txt")
+    _write(tmp_path, _MEMO)
+    fake = _FakeClient(
+        _finding(severity="critical",
+                 details=_complete_details(cvss_vector=_CRITICAL_VECTOR, cvss_score=9.1)),
+        artifacts=[_evidence_row()],
+    )
+
+    _export(monkeypatch, tmp_path, fake, "submission", "VA-047", "--platform", "bugcrowd")
+
+    assert any("artifact register" in a and _MEMO in a for a in _context(tmp_path)["advisories"])
+
+
+def test_a_lower_cvss_submission_owes_no_shape_check(tmp_path, monkeypatch, capsys):
+    fake = _FakeClient(_finding(details=_complete_details()))
+
+    _export(monkeypatch, tmp_path, fake, "submission", "VA-047", "--platform", "bugcrowd")
+
+    assert not any("shape-check" in a for a in _context(tmp_path)["advisories"])
+
+
+def test_engagement_files_the_body_cites_but_no_attachment_ships_are_advised(
+    tmp_path, monkeypatch, capsys
+):
+    _write(tmp_path, "evidence/negative-control.txt")
+    fake = _FakeClient(_finding(details=_complete_details(
+        evidence="Member B's order returns; the negative control in "
+                 "`evidence/negative-control.txt` shows member A's own order."
+    )))
+
+    _export(monkeypatch, tmp_path, fake, "submission", "VA-047", "--platform", "bugcrowd")
+
+    advisories = _context(tmp_path)["advisories"]
+    assert any("evidence/negative-control.txt" in a and "--attachment-id" in a for a in advisories)
+
+
+def test_a_cited_file_shipped_as_an_attachment_is_not_advised(tmp_path, monkeypatch, capsys):
+    _write(tmp_path, "scans/idor-orders.txt")
+    _write(tmp_path, "evidence/negative-control.txt")
+    fake = _FakeClient(
+        _finding(details=_complete_details(
+            evidence="The negative control in `evidence/negative-control.txt` holds.")),
+        artifacts=[_evidence_row(), {"id": 9, "relative_path": "evidence/negative-control.txt",
+                                     "present": True, "related_finding_slug": "VA-047"}],
+    )
+
+    _export(monkeypatch, tmp_path, fake, "submission", "VA-047", "--platform", "bugcrowd",
+            "--attachment-id", "9")
+
+    assert not any("negative-control" in a for a in _context(tmp_path)["advisories"])

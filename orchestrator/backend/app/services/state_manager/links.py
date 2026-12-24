@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any, Final, Literal
 from fastapi import HTTPException, status
 
@@ -104,6 +105,42 @@ def _relationship_collection_change(
     }
 
 
+def _require_editing_dispatch(
+    connection, engagement_id: int, dispatch_agent_id: str | None, *, field: str = "dispatch_agent_id"
+) -> str | None:
+    """The validated dispatch a finding write is attributed to, or ``None``.
+
+    Claim-equivalence review and corroboration exclude every dispatch a
+    transition names through ``metadata.dispatch_agent_id``. That exclusion is
+    only worth something when the name resolves, so an attribution naming no
+    dispatch in this engagement is refused rather than stored as free text.
+    """
+    agent_id = str(dispatch_agent_id or "").strip()
+    if not agent_id:
+        return None
+    row = connection.execute(
+        "SELECT id FROM assessment_dispatches WHERE engagement_id = ? AND agent_id = ?",
+        (engagement_id, agent_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"{field} {agent_id!r} must name a dispatch in this engagement; pass the "
+                "agent_id from your Runtime Identity block (`vigil assess agent list` "
+                "shows the registered dispatches)"
+            ),
+        )
+    return agent_id
+
+
+def _link_write_dispatch(connection, engagement_id: int, provenance: dict[str, Any] | None) -> str | None:
+    """A link write's attributed dispatch: its ``provenance.agent_id``, validated."""
+    return _require_editing_dispatch(
+        connection, engagement_id, (provenance or {}).get("agent_id"), field="provenance.agent_id"
+    )
+
+
 def _validate_variant_link_target(
     connection, engagement_id: int, *, finding_id: int, link_kind: str,
     target_kind: str, target_id: int | None, target_ref: str,
@@ -154,6 +191,42 @@ def _validate_variant_link_target(
     ).fetchone()
     if cycle is not None:
         raise HTTPException(status_code=400, detail="variant_of would create a finding ancestry cycle; use related for independent findings")
+
+
+# Link target kinds that name a row of the engagement's attack-surface ledger by
+# id, with the read that lists the ids. Coverage readiness reads ``surface`` links
+# as the structured finding<->surface relation, so a link that names no row would
+# block or clear on nothing.
+_ENTITY_LINK_TARGETS: Final[dict[str, tuple[str, str]]] = {
+    "surface": ("assessment_surfaces", "`vigil assess fetch surfaces --paginate`"),
+    "request_variant": (
+        "assessment_request_variants", "`vigil assess fetch request-variants --paginate`"
+    ),
+    "service": ("assessment_services", "the service_id on its coverage or probe rows"),
+}
+
+
+def _validate_entity_link_target(
+    connection, engagement_id: int, *, target_kind: str, target_id: int | None, target_ref: str,
+) -> None:
+    entry = _ENTITY_LINK_TARGETS.get(str(target_kind))
+    if entry is None:
+        return
+    table, listing = entry
+    if target_id is None or target_ref:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"{target_kind} links require target_id (the {target_kind} id) and no target_ref",
+        )
+    row = connection.execute(
+        f"SELECT 1 FROM {table} WHERE engagement_id = ? AND id = ?",
+        (engagement_id, int(target_id)),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"{target_kind} {target_id} does not exist in this engagement; read the ids from {listing}",
+        )
 
 
 def _finding_link_read_projection(row) -> dict[str, Any]:
@@ -353,6 +426,7 @@ def _record_relationship_change(
     finding: dict[str, Any] | Any,
     actor: str,
     relationship_change: dict[str, Any] | None,
+    dispatch_agent_id: str | None = None,
 ) -> dict[str, Any]:
     """Apply the finding change policy to a relationship write; return its verdict fields."""
     # ``findings`` owns the transition ledger and imports this module for merge
@@ -363,8 +437,9 @@ def _record_relationship_change(
         connection,
         engagement_id=engagement_id,
         finding=finding,
-        actor=actor,
+        actor=dispatch_agent_id or actor,
         relationship_change=relationship_change,
+        dispatch_agent_id=dispatch_agent_id,
     )
 
 
@@ -439,6 +514,10 @@ def _upsert_finding_link(
         connection, engagement_id,
         link_kind=link_kind, target_kind=target_kind,
         target_id=target_id, target_ref=target_ref,
+    )
+    _validate_entity_link_target(
+        connection, engagement_id,
+        target_kind=target_kind, target_id=target_id, target_ref=target_ref,
     )
     if str(target_kind) == "finding" and target_ref:
         target_ref = _resolve_existing_finding_slug(
@@ -524,6 +603,7 @@ def create_finding_link(
             "SELECT * FROM assessment_findings WHERE engagement_id = ? AND slug = ?",
             (engagement.id, finding_slug),
         ).fetchone()
+        editor = _link_write_dispatch(connection, engagement.id, provenance)
         if str(target_kind) == "finding":
             if target_ref == finding_slug or (
                 target_id is not None and int(target_id) == int(finding["id"])
@@ -588,6 +668,7 @@ def create_finding_link(
                 before=before_link,
                 after=link,
             ),
+            dispatch_agent_id=editor,
         )
         return {**link, **verdict}
 
@@ -623,6 +704,7 @@ def set_root_cause_link(
             "SELECT * FROM assessment_findings WHERE engagement_id = ? AND slug = ?",
             (engagement.id, root_cause_slug),
         ).fetchone()
+        editor = _link_write_dispatch(connection, engagement.id, provenance)
         if int(finding["id"]) == int(root["id"]):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="finding cannot be its own root cause")
         if _is_suppressed_workflow_status(_row_workflow_status(finding)):
@@ -781,6 +863,7 @@ def set_root_cause_link(
                 before=existing_link,
                 after=link,
             ),
+            dispatch_agent_id=editor,
         )
     result = dict(link)
     result["finding_slug"] = finding_slug
@@ -788,11 +871,14 @@ def set_root_cause_link(
     result.update(verdict)
     return result
 
-def clear_root_cause_link(engagement_id: int, *, finding_slug: str) -> dict[str, Any]:
+def clear_root_cause_link(
+    engagement_id: int, *, finding_slug: str, dispatch_agent_id: str | None = None
+) -> dict[str, Any]:
     engagement = _engagement_or_404(engagement_id)
     with _common.get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         finding_slug = _resolve_existing_finding_slug(connection, engagement.id, finding_slug)
+        editor = _require_editing_dispatch(connection, engagement.id, dispatch_agent_id)
         finding = connection.execute(
             "SELECT * FROM assessment_findings WHERE engagement_id = ? AND slug = ?",
             (engagement.id, finding_slug),
@@ -836,6 +922,7 @@ def clear_root_cause_link(engagement_id: int, *, finding_slug: str) -> dict[str,
                 before=list(before_links),
                 after=[link for link in after_links if link is not None],
             ),
+            dispatch_agent_id=editor,
         )
     return {"finding_slug": finding_slug, "cleared": int(cursor.rowcount), **verdict}
 
@@ -958,6 +1045,7 @@ def update_finding_link(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="finding link not found",
             )
+        editor = _link_write_dispatch(connection, engagement.id, provenance)
         if _is_root_cause_link(link):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -1024,6 +1112,11 @@ def update_finding_link(
             link_kind=str(link["link_kind"]), target_kind=next_kind,
             target_id=next_id, target_ref=next_ref,
         )
+        if not retired and (target_id is not None or target_ref is not None or target_kind is not None):
+            _validate_entity_link_target(
+                connection, engagement.id,
+                target_kind=next_kind, target_id=next_id, target_ref=next_ref,
+            )
         if not retired and str(link["link_kind"]) == CORROBORATION_LINK_KIND:
             _validate_corroboration_link_target(
                 connection, engagement.id,
@@ -1085,11 +1178,65 @@ def update_finding_link(
                 before=link,
                 after=updated,
             ),
+            dispatch_agent_id=editor,
         )
     result = dict(updated)
     result["finding_slug"] = finding_slug
     result.update(verdict)
     return result
+
+def finding_linked_surface_ids(
+    connection, engagement_id: int, *, workflow_statuses: Iterable[str]
+) -> set[int]:
+    """Surface ids a finding in ``workflow_statuses`` is linked to by a recorded relation.
+
+    This is the one rule for "this surface belongs to a finding" (coverage
+    readiness reads it; a shared host is not a relation). A finding reaches a
+    surface through an active ``surface`` link, through an active
+    ``request_variant`` link to a variant the surface is linked to in
+    ``surface_request_variant_links``, or through a probe run recorded for the
+    finding against such a variant. The variant joins are read here rather than
+    copied into links at write time, so a surface linked to the variant later
+    still counts.
+    """
+    statuses = sorted({str(value) for value in workflow_statuses})
+    if not statuses:
+        return set()
+    placeholders = ",".join("?" * len(statuses))
+    rows = connection.execute(
+        f"""
+        WITH linked_findings AS (
+            SELECT id FROM assessment_findings
+            WHERE engagement_id = ? AND status IN ({placeholders})
+        ),
+        finding_variants AS (
+            SELECT links.target_id AS request_variant_id
+            FROM assessment_finding_links AS links
+            JOIN linked_findings ON linked_findings.id = links.finding_id
+            WHERE links.engagement_id = ? AND links.target_kind = 'request_variant'
+              AND links.target_id IS NOT NULL AND links.retired_at IS NULL
+            UNION
+            SELECT probes.request_variant_id
+            FROM assessment_probe_runs AS probes
+            JOIN linked_findings ON linked_findings.id = probes.finding_id
+            WHERE probes.engagement_id = ? AND probes.request_variant_id IS NOT NULL
+        )
+        SELECT links.target_id AS surface_id
+        FROM assessment_finding_links AS links
+        JOIN linked_findings ON linked_findings.id = links.finding_id
+        WHERE links.engagement_id = ? AND links.target_kind = 'surface'
+          AND links.target_id IS NOT NULL AND links.retired_at IS NULL
+        UNION
+        SELECT variant_links.surface_id
+        FROM surface_request_variant_links AS variant_links
+        JOIN finding_variants
+          ON finding_variants.request_variant_id = variant_links.request_variant_id
+        WHERE variant_links.engagement_id = ?
+        """,
+        (engagement_id, *statuses, engagement_id, engagement_id, engagement_id, engagement_id),
+    ).fetchall()
+    return {int(row["surface_id"]) for row in rows}
+
 
 def list_finding_groups(engagement_id: int, *, root_slug: str | None = None) -> list[dict[str, Any]]:
     engagement = _engagement_or_404(engagement_id)

@@ -54,6 +54,7 @@ from .links import (
     _active_finding_link,
     _is_root_cause_link,
     _relationship_change,
+    _require_editing_dispatch,
     _upsert_finding_link,
     finding_link_state,
 )
@@ -1511,6 +1512,7 @@ def _record_finding_transition(
     metadata: dict[str, Any] | None,
     before_content: dict[str, str] | None = None,
     after_content: dict[str, str] | None = None,
+    claim_axes: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     # Content history is recorded ONLY on the axes this write actually moved.
     # Notes are the exception to prefix-based compaction: every edit keeps the
@@ -1583,7 +1585,61 @@ def _record_finding_transition(
     )
     row = connection.execute("SELECT * FROM assessment_finding_transitions WHERE id = ?", (cursor.lastrowid,)).fetchone()
     assert row is not None
+    moved = list(claim_axes)
+    if before is not None and before["severity"] != after["severity"]:
+        moved.append("severity")
+    if location_before is not None:
+        moved.append("canonical_location")
+    _stamp_prose_currency(
+        connection,
+        finding_id,
+        claim_axes=moved,
+        prose_written=(
+            before_content is not None
+            and after_content is not None
+            and finding_change_policy.prose_changed(before_content, after_content)
+        ),
+    )
     return dict(row)
+
+
+def _stamp_prose_currency(
+    connection, finding_id: int, *, claim_axes: list[str], prose_written: bool
+) -> None:
+    """Stamp the current row_version as the last claim change and/or prose write.
+
+    Every finding write records a transition, so this is the one place both
+    stamps are taken. ``claim_changed_axes`` accumulates the axes moved since the
+    prose was last written and restarts once the prose is current again.
+    """
+    axes = [axis for axis in finding_change_policy.CLAIM_CHANGE_AXES if axis in claim_axes]
+    if not axes and not prose_written:
+        return
+    current = connection.execute(
+        "SELECT row_version, claim_row_version, claim_changed_axes, prose_row_version "
+        "FROM assessment_findings WHERE id = ?",
+        (finding_id,),
+    ).fetchone()
+    if current is None:
+        return
+    claim_version = int(current["claim_row_version"] or 0)
+    changed = str(current["claim_changed_axes"] or "")
+    if axes:
+        pending = (
+            [axis for axis in changed.split(",") if axis]
+            if claim_version > int(current["prose_row_version"] or 0)
+            else []
+        )
+        changed = ",".join(
+            axis for axis in finding_change_policy.CLAIM_CHANGE_AXES if axis in {*pending, *axes}
+        )
+        claim_version = int(current["row_version"])
+    prose_version = int(current["row_version"]) if prose_written else int(current["prose_row_version"] or 0)
+    connection.execute(
+        "UPDATE assessment_findings SET claim_row_version = ?, claim_changed_axes = ?, "
+        "prose_row_version = ? WHERE id = ?",
+        (claim_version, changed, prose_version, finding_id),
+    )
 
 
 def _apply_relationship_change(
@@ -1593,6 +1649,7 @@ def _apply_relationship_change(
     finding: dict[str, Any] | Any,
     actor: str,
     relationship_change: dict[str, Any] | None,
+    dispatch_agent_id: str | None = None,
 ) -> dict[str, Any]:
     """Resolve a relationship write's verdict effect and audit a regrouping.
 
@@ -1647,6 +1704,7 @@ def _apply_relationship_change(
             metadata={
                 "relationship_change": relationship_change,
                 "change_policy": change.audit(outcome),
+                **({"dispatch_agent_id": dispatch_agent_id} if dispatch_agent_id else {}),
             },
             before_content=_finding_content_snapshot(finding_record),
             after_content=_finding_content_snapshot(updated),
@@ -2206,12 +2264,7 @@ def create_finding(
             incoming_workflow_status = _row_workflow_status(latest)
             incoming_verification_status = _row_verification_status(latest)
         if dispatch_agent_id is not None:
-            editor = connection.execute(
-                'SELECT id FROM assessment_dispatches WHERE engagement_id=? AND agent_id=?',
-                (engagement.id, dispatch_agent_id),
-            ).fetchone()
-            if editor is None:
-                raise HTTPException(status_code=400, detail='dispatch_agent_id must name a dispatch in this engagement')
+            dispatch_agent_id = _require_editing_dispatch(connection, engagement.id, dispatch_agent_id)
             transition_actor = dispatch_agent_id
             transition_metadata = {**(transition_metadata or {}), 'dispatch_agent_id': dispatch_agent_id}
         incoming_binding = _code_snapshot_binding(provenance, strict=True)
@@ -4314,6 +4367,7 @@ def relocate_finding(
     source_name: str,
     expected_row_version: int,
     provenance: dict[str, Any] | None = None,
+    dispatch_agent_id: str | None = None,
 ) -> dict[str, Any]:
     """Move a finding across the file/non-file canonical-location boundary.
 
@@ -4353,6 +4407,7 @@ def relocate_finding(
         ).fetchone()
         if int(existing["row_version"]) != expected_row_version:
             _raise_stale_finding_conflict()
+        dispatch_agent_id = _require_editing_dispatch(connection, engagement.id, dispatch_agent_id)
         _validate_authored_command_run_provenance(connection, engagement.id, provenance)
         incoming_provenance = _provenance_update_preserving_author(
             existing["provenance_json"], provenance, reject_rebind=True
@@ -4451,7 +4506,7 @@ def relocate_finding(
             connection,
             engagement_id=engagement.id,
             finding_id=int(row["id"]),
-            actor=source_name,
+            actor=dispatch_agent_id or source_name,
             action="location_relocated",
             before=before_state,
             after=_finding_state_snapshot(row),
@@ -4463,6 +4518,7 @@ def relocate_finding(
                 "to": canonical_location,
                 "verification_invalidated": verification_invalidated,
                 "change_policy": change.audit(outcome),
+                **({"dispatch_agent_id": dispatch_agent_id} if dispatch_agent_id else {}),
             },
             before_content=before_content,
             after_content=_finding_content_snapshot(row),
@@ -4722,6 +4778,7 @@ def merge_findings(
     source_name: str,
     expected_source_row_version: int | None = None,
     expected_target_row_version: int | None = None,
+    dispatch_agent_id: str | None = None,
 ) -> dict[str, Any]:
     engagement = _engagement_or_404(engagement_id)
     with _common.get_connection() as connection:
@@ -4731,6 +4788,11 @@ def merge_findings(
         # changed since it was loaded". The 409 stays for an asserted version
         # that differs.
         connection.execute("BEGIN IMMEDIATE")
+        # The merging dispatch edits the survivor's claim, so it is named on both
+        # transitions the way a patch names its editor.
+        dispatch_agent_id = _require_editing_dispatch(connection, engagement.id, dispatch_agent_id)
+        merge_actor = dispatch_agent_id or source_name
+        editor_metadata = {"dispatch_agent_id": dispatch_agent_id} if dispatch_agent_id else {}
         source = connection.execute(
             "SELECT * FROM assessment_findings WHERE engagement_id = ? AND slug = ?",
             (engagement.id, source_slug),
@@ -5175,14 +5237,14 @@ def merge_findings(
                 connection,
                 engagement_id=engagement.id,
                 finding_id=int(source["id"]),
-                actor=source_name,
+                actor=merge_actor,
                 action="workflow_merged",
                 before=source_before,
                 after=source_after,
                 reason_code="merge",
                 reason_text=reason,
                 artifact_ref="",
-                metadata={"target_slug": target_slug},
+                metadata={"target_slug": target_slug, **editor_metadata},
                 before_content=source_before_content,
                 after_content=source_after_content,
             )
@@ -5194,7 +5256,7 @@ def merge_findings(
                 connection,
                 engagement_id=engagement.id,
                 finding_id=int(target["id"]),
-                actor=source_name,
+                actor=merge_actor,
                 action=(
                     "claim_review_pending"
                     if outcome is finding_change_policy.Outcome.CLAIM_REVIEW
@@ -5205,11 +5267,13 @@ def merge_findings(
                 reason_code="merge",
                 reason_text=f"Merged {source_slug} into {target_slug}: {reason}",
                 artifact_ref="",
+                claim_axes=("merge",),
                 metadata={
                     "source_slug": source_slug,
                     "verification_invalidated": False,
                     "changed_axes": change.changed_axes,
                     "change_policy": change.audit(outcome),
+                    **editor_metadata,
                 },
                 before_content=target_before_content,
                 after_content=target_after_content,

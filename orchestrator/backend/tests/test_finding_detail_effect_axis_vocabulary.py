@@ -68,3 +68,10 @@ def test_the_proof_dependency_keys_are_all_writable() -> None:
         "PROOF_DEPENDENCY_DETAIL_KEYS protects detail keys no finding can hold: "
         + ", ".join(unwritable)
     )
+
+
+def test_every_prose_detail_key_is_a_declared_detail_key() -> None:
+    """A prose key outside the vocabulary could never be written, so a finding's
+    prose could never be refreshed through it."""
+    undeclared = sorted(finding_change_policy.PROSE_DETAIL_KEYS - set(FINDING_DETAIL_PROPERTIES))
+    assert not undeclared, undeclared

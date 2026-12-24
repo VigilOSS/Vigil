@@ -142,6 +142,7 @@ from assess.lib.config import load_config
 # prior private names to keep this module's call sites unchanged).
 from assess.lib.finding_render import (
     _fence_for,
+    cited_engagement_files,
     collect_internal_ids as _internal_ids,
     detail_value,
     details_object,
@@ -155,6 +156,7 @@ from assess.lib.finding_render import (
     shape_advisories,
     step_lines,
     string_list,
+    unshipped_citation_advisories,
 )
 from assess.lib.producer_identity import resolve_report_writer
 from assess.lib.scope import rate_caps_for_dir
@@ -865,6 +867,70 @@ def _repro_rehearsal_decisions(client) -> tuple[list[dict], str]:
     if not isinstance(rows, list):
         return [], "dispatch-decisions returned an unexpected response"
     return [row for row in rows if isinstance(row, dict)], ""
+
+
+# The CVSS score at which `agent/references/submission-format.md` asks for the
+# disclosure-deployment-shape-check audit memo before a submission ships.
+_SHAPE_CHECK_CVSS_FLOOR = 8.0
+_SHAPE_CHECK_SKILL = "agent/skills/disclosure-deployment-shape-check/SKILL.md"
+
+
+def _shape_check_memo_advisories(
+    client, slug: str, cvss_score: object, engagement_dir: str
+) -> tuple[list[str], str]:
+    """Advise when a CVSS >= 8.0 submission has no registered shape-check memo.
+
+    Returns (advisories, lookup_error). The memo is a structural fact (a file
+    registered to the finding), so its absence is reported exactly; whether the
+    audit passed is the memo's content, which the report-writer reads.
+    """
+    if isinstance(cvss_score, bool) or not isinstance(cvss_score, (int, float)):
+        return [], ""
+    if float(cvss_score) < _SHAPE_CHECK_CVSS_FLOOR:
+        return [], ""
+    memo = f"tools/analysis-state/disclosure-shape-check-{slug}.md"
+    register = f"`vigil assess artifact register {memo} --finding {slug}`"
+    if not (Path(engagement_dir).expanduser().resolve() / memo).is_file():
+        return [
+            f"CVSS {cvss_score} is at or above {_SHAPE_CHECK_CVSS_FLOOR} and no disclosure "
+            f"shape-check memo exists at {memo}. Run the disclosure-deployment-shape-check "
+            f"audit ({_SHAPE_CHECK_SKILL}), write its memo there and register it with "
+            f"{register} before this ships as a critical-severity disclosure."
+        ], ""
+    try:
+        rows = client.get(f"artifacts/search?{urlencode({'q': memo, 'finding': slug, 'limit': 1000})}")
+    except AssessError as exc:
+        return [], f"artifact index unavailable for the shape-check memo: {exc}"
+    registered = isinstance(rows, list) and any(
+        isinstance(row, dict)
+        and _nonempty(row.get("relative_path")) == memo
+        and _nonempty(row.get("related_finding_slug")) == slug
+        for row in rows
+    )
+    if registered:
+        return [], ""
+    return [
+        f"the disclosure shape-check memo {memo} exists but is not registered to this "
+        f"finding; register it with {register} so the submission's audit is on record."
+    ], ""
+
+
+def _attached_paths(client, attachment_ids: list[int]) -> tuple[set[str], list[str]]:
+    """Relative paths of the selected attachments, and any id that could not be read."""
+    paths: set[str] = set()
+    unread: list[str] = []
+    for artifact_id in attachment_ids:
+        try:
+            row = client.get(f"artifacts/{artifact_id}")
+        except AssessError as exc:
+            unread.append(f"{artifact_id} ({exc})")
+            continue
+        relative = _nonempty(row.get("relative_path")) if isinstance(row, dict) else ""
+        if relative:
+            paths.add(relative)
+        else:
+            unread.append(f"{artifact_id} (no relative_path)")
+    return paths, unread
 
 
 def _section(title: str, body: list[str]) -> list[str]:
@@ -1847,6 +1913,34 @@ def run(args) -> None:
                     slug,
                     repro_run_ids=detail_value(finding, "repro_runs", []),
                 )
+        # The disclosure shape-check's structural halves, advisory only: the audit
+        # memo a CVSS >= 8.0 submission owes, and the cited-but-unshipped diff.
+        memo_advisories, memo_error = _shape_check_memo_advisories(
+            client, slug, resolved["cvss_score"], engagement_dir
+        )
+        advisories += memo_advisories
+        if memo_error:
+            print(
+                f"WARN export submission: {memo_error}; the shape-check memo advisory is "
+                "not evaluated for this render",
+                file=sys.stderr,
+            )
+        attached, unread_attachments = _attached_paths(client, attachment_ids)
+        if unread_attachments:
+            print(
+                "WARN export submission: could not read attachment(s) "
+                f"{', '.join(unread_attachments)}; the cited-file advisory is not evaluated "
+                "for this render",
+                file=sys.stderr,
+            )
+        else:
+            advisories += unshipped_citation_advisories(
+                cited_engagement_files(
+                    authored_body.decode("utf-8") if authored_body is not None else scan_markdown,
+                    engagement_dir,
+                ),
+                attached,
+            )
         if not draft and hygiene_warnings:
             raise AssessError(
                 f"export submission: cannot render a FINAL {platform} submission for {slug!r} "

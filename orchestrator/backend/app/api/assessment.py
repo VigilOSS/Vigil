@@ -86,6 +86,7 @@ from ..services.state_manager.coverage import (
     request_variant_position,
 )
 from ..services.state_manager.coverage_readiness import surface_is_open
+from ..services.state_manager.work_buffer import release_work_items
 from ..services.state_manager.phase_readiness import phase_includes_depth
 # Client bindings are a dispatch-package concern that postdates the package's
 # ``__init__`` re-export list; imported from the submodule (as coverage,
@@ -328,6 +329,15 @@ class WorkItemUpdateRequest(BaseModel):
 
 class WorkItemResetStaleRequest(BaseModel):
     minutes: int = Field(default=30, ge=0, le=100000)
+
+
+class WorkItemReleaseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ids: list[int] = Field(min_length=1)
+    # The claimant ``fetch`` stamped on ``assigned_agent``. Required: a release
+    # that could match any claimant is ``reset-stale`` with sibling lanes in reach.
+    agent: str = Field(min_length=1, max_length=128)
 
 
 class WorkItemRetryErrorsRequest(BaseModel):
@@ -1160,6 +1170,9 @@ class MergeFindingsRequest(BaseModel):
     source_name: str = Field(default="operator", min_length=1, max_length=128)
     expected_source_row_version: int | None = Field(default=None, ge=1)
     expected_target_row_version: int | None = Field(default=None, ge=1)
+    # The merging dispatch, validated and named on both transitions so claim
+    # review and corroboration can exclude the lane that edited the survivor.
+    dispatch_agent_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 def _reject_invalid_submission_status(value: str | None) -> None:
@@ -3751,6 +3764,14 @@ async def work_items_update(engagement_key: str, request: WorkItemUpdateRequest)
     )
 
 
+@router.post("/work-items/release")
+async def work_items_release(engagement_key: str, request: WorkItemReleaseRequest) -> dict[str, Any]:
+    engagement = await _offload(get_engagement_or_404, engagement_key)
+    return await _offload(
+        release_work_items, engagement.id, ids=request.ids, agent=request.agent.strip()
+    )
+
+
 @router.post("/work-items/reset-stale")
 async def work_items_reset_stale(engagement_key: str, request: WorkItemResetStaleRequest) -> dict[str, Any]:
     engagement = await _offload(get_engagement_or_404, engagement_key)
@@ -4493,13 +4514,14 @@ async def merge_findings_endpoint(engagement_key: str, request: MergeFindingsReq
         source_name=request.source_name,
         expected_source_row_version=request.expected_source_row_version,
         expected_target_row_version=request.expected_target_row_version,
+        dispatch_agent_id=request.dispatch_agent_id,
     )
     await _offload(
         _audit_assessment_mutation,
         engagement.id,
         title="merge-findings",
         action=f"{request.source_slug} -> {request.target_slug}",
-        actor_name=request.source_name,
+        actor_name=request.dispatch_agent_id or request.source_name,
         result=request.reason or "",
         metadata={"source_slug": request.source_slug, "target_slug": request.target_slug},
     )
@@ -4630,7 +4652,7 @@ async def set_finding_root_cause(
         engagement.id,
         title="finding-link",
         action=f"finding={finding_slug} root_cause={request.root_cause_slug}",
-        actor_name=request.source_name,
+        actor_name=str(request.provenance.get("agent_id") or request.source_name),
         result=request.root_cause_effect,
         metadata={"finding_slug": finding_slug, "root_cause_slug": request.root_cause_slug},
     )
@@ -4653,6 +4675,9 @@ class FindingRelocateRequest(BaseModel):
     source_name: str = Field(default="operator", min_length=1, max_length=128)
     expected_row_version: int = Field(ge=1)
     provenance: FindingProvenance = Field(default_factory=FindingProvenance)
+    # The relocating dispatch. ``provenance.agent_id`` is the immutable author
+    # here (a different value is refused as a rebind), so the editor is its own field.
+    dispatch_agent_id: str | None = Field(default=None, min_length=1, max_length=128)
 
     @field_validator("canonical_location")
     @classmethod
@@ -4714,13 +4739,14 @@ async def relocate_finding(
         source_name=request.source_name,
         expected_row_version=request.expected_row_version,
         provenance=request.provenance.model_dump(exclude_none=True),
+        dispatch_agent_id=request.dispatch_agent_id,
     )
     await _offload(
         _audit_assessment_mutation,
         engagement.id,
         title="finding-relocate",
         action=f"finding={finding_slug} to={request.canonical_location}",
-        actor_name=request.source_name,
+        actor_name=request.dispatch_agent_id or request.source_name,
         result=request.reason_text,
         metadata={"finding_slug": finding_slug},
     )
@@ -4729,15 +4755,24 @@ async def relocate_finding(
 
 
 @router.delete("/findings/{finding_slug}/root-cause")
-async def clear_finding_root_cause(engagement_key: str, finding_slug: str) -> dict[str, Any]:
+async def clear_finding_root_cause(
+    engagement_key: str,
+    finding_slug: str,
+    dispatch_agent_id: str | None = Query(default=None, min_length=1, max_length=128),
+) -> dict[str, Any]:
     engagement = await _offload(get_engagement_or_404, engagement_key)
-    record = await _offload(state_manager.clear_root_cause_link, engagement.id, finding_slug=finding_slug)
+    record = await _offload(
+        state_manager.clear_root_cause_link,
+        engagement.id,
+        finding_slug=finding_slug,
+        dispatch_agent_id=dispatch_agent_id,
+    )
     await _offload(
         _audit_assessment_mutation,
         engagement.id,
         title="unlink-finding",
         action=f"finding={finding_slug} root_cause=clear",
-        actor_name="operator",
+        actor_name=dispatch_agent_id or "operator",
         result=str(record.get("cleared", 0)),
         metadata={"finding_slug": finding_slug},
     )
@@ -4773,7 +4808,7 @@ async def create_finding_link(
         engagement.id,
         title="finding-link",
         action=f"finding={finding_slug} link={request.link_kind}:{request.target_kind}:{request.target_ref}",
-        actor_name="operator",
+        actor_name=str(request.provenance.get("agent_id") or "operator"),
         result="linked",
         metadata={"finding_slug": finding_slug, "link_id": record.get("id")},
     )
@@ -4797,7 +4832,7 @@ async def update_finding_link(
         engagement.id,
         title="finding-link-update",
         action=f"finding={finding_slug} link_id={link_id}",
-        actor_name="operator",
+        actor_name=str((request.provenance or {}).get("agent_id") or "operator"),
         result="retired" if request.retired else "updated",
         metadata={"finding_slug": finding_slug, "link_id": link_id},
     )

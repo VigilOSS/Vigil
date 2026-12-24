@@ -385,6 +385,41 @@ def test_fetch_by_type_and_done(client, isolate_settings):
     assert counts.get("pending") == 1
 
 
+def test_release_returns_only_the_callers_own_claims_to_pending(client, isolate_settings):
+    """A lane releasing its claims never knocks a sibling lane's claims back to pending."""
+    _seed(client, isolate_settings)
+    for path in ("one", "two", "three"):
+        _observe(client, url=f"https://app.example/api/{path}", case_type="api")
+    mine = client.post(f"{BASE}/work-items/fetch",
+                       json={"type": "api", "limit": 2, "agent": "vuln-1"}).json()["claimed"]
+    theirs = client.post(f"{BASE}/work-items/fetch",
+                         json={"type": "api", "limit": 1, "agent": "vuln-2"}).json()["claimed"]
+    mine_ids = [row["id"] for row in mine]
+    sibling_id = theirs[0]["id"]
+
+    released = client.post(f"{BASE}/work-items/release",
+                           json={"ids": [*mine_ids, sibling_id, 999999], "agent": "vuln-1"})
+
+    assert released.status_code == 200, released.text
+    body = released.json()
+    assert body["affected"] == 2
+    assert sorted(body["ids"]) == sorted(mine_ids)
+    assert body["not_released"] == [
+        {"id": sibling_id, "status": "processing", "assigned_agent": "vuln-2"}
+    ]
+    assert body["missing"] == [999999]
+    rows = {row["id"]: row for row in client.get(f"{BASE}/work-items").json()}
+    assert all(rows[i]["status"] == "pending" and rows[i]["assigned_agent"] is None for i in mine_ids)
+    assert rows[sibling_id]["status"] == "processing"
+    assert rows[sibling_id]["assigned_agent"] == "vuln-2"
+
+
+def test_release_requires_ids_and_the_claiming_agent(client, isolate_settings):
+    _seed(client, isolate_settings)
+    assert client.post(f"{BASE}/work-items/release", json={"ids": [], "agent": "vuln-1"}).status_code == 422
+    assert client.post(f"{BASE}/work-items/release", json={"ids": [1], "agent": ""}).status_code == 422
+
+
 def test_defer_cluster_and_reset_stale_and_retry(client, isolate_settings):
     _seed(client, isolate_settings)
     _observe(client, url="https://app.example/api/lo", case_type="api", cluster_key="gf:noise")

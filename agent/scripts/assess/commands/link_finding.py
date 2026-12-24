@@ -4,8 +4,10 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from urllib.parse import quote
 
 from assess.lib.client import (
+    AssessError,
     AssessmentClient,
     require_finding_write_response,
     require_write_result,
@@ -90,6 +92,17 @@ def register(subparsers) -> None:
         help=argparse.SUPPRESS,
     )
     p.add_argument("--source-name", default="operator")
+    p.add_argument(
+        "--agent-id",
+        dest="dispatch_agent_id",
+        default=None,
+        help=(
+            "Registered dispatch making this link write (e.g. VERIFY-1), copied from your "
+            "Runtime Identity block. Stored as the link's provenance.agent_id (on --intel, "
+            "on the finding transition) so a root-cause claim review it raises excludes "
+            "this lane from ruling on it. Must name a dispatch in this engagement."
+        ),
+    )
     p.add_argument("--provenance-inline", help="Inline JSON object merged into link provenance")
     p.add_argument("--clear-root-cause", action="store_true", help="Remove the root-cause link from this finding")
     p.add_argument(
@@ -100,8 +113,10 @@ def register(subparsers) -> None:
         help=(
             "Intel row id to attach to this finding "
             "(`details.related_intel_ids[]`). May be specified multiple times. "
-            "Merges with any existing related_intel_ids on the finding — "
-            "duplicates are dropped, order is preserved."
+            "Each id is resolved first and refused when it names no intel row; an id "
+            "several intel types share is stored with every row it could mean named on "
+            "stderr. Merges with any existing related_intel_ids on the finding "
+            "(duplicates dropped, order preserved), against the row version just read."
         ),
     )
     # Generic typed-link mode (POST /findings/{slug}/links). The backend accepts
@@ -151,51 +166,93 @@ def register(subparsers) -> None:
     p.set_defaults(func=run)
 
 
-def _link_intel(client, finding_slug: str, raw_intel_ids: list[str], note: str) -> dict:
-    """Merge ``--intel`` values into ``details.related_intel_ids[]`` on the finding.
+def _resolve_intel_ids(client, raw_intel_ids: list[str]) -> list[int]:
+    """Resolve each ``--intel`` value to an intel row, refusing ids that name none.
 
-    Reads the existing finding to preserve any prior intel ids; PATCHes back
-    with the union (dedupe-preserve-order). Intel ids are coerced to ints
-    when they parse cleanly; otherwise kept as-is so callers can pass either
-    int rows (the common case) or string keys (legacy intel sources).
+    The ten intel tables number their rows independently, so a bare id is checked
+    against the engagement's intel index before it is stored: a missing, dangling
+    or non-numeric id would otherwise sit in ``related_intel_ids`` pointing at
+    nothing. An id several tables share is stored (the field holds bare ids and
+    every reader resolves them the same way), and the rows it could mean are named.
     """
-    cleaned: list[object] = []
-    for raw in raw_intel_ids:
-        if raw is None:
-            continue
-        text = str(raw).strip()
-        if not text:
-            continue
-        try:
-            cleaned.append(int(text))
-        except ValueError:
-            cleaned.append(text)
+    cleaned = [str(raw).strip() for raw in raw_intel_ids if raw is not None and str(raw).strip()]
     if not cleaned:
-        raise ValueError("finding link --intel requires at least one non-empty id")
+        raise ValueError("--intel requires at least one non-empty id")
+    query = "&".join(f"ids={quote(value, safe='')}" for value in dict.fromkeys(cleaned))
+    resolved = client.get(f"intel/resolve?{query}")
+    if not isinstance(resolved, list):
+        raise ValueError("--intel: the intel resolver did not return a list of resolutions")
+    by_id = {str(entry.get("requested_id")): entry for entry in resolved if isinstance(entry, dict)}
+    unresolved: list[str] = []
+    ids: list[int] = []
+    for value in cleaned:
+        entry = by_id.get(value) or by_id.get(str(int(value)) if value.isdigit() else value) or {}
+        resolution = str(entry.get("resolution") or "missing")
+        if resolution not in {"resolved", "ambiguous"}:
+            unresolved.append(f"{value} ({resolution})")
+            continue
+        if resolution == "ambiguous":
+            rows = ", ".join(
+                f"{match.get('entity_type')} {match.get('id')} {match.get('title') or ''}".rstrip()
+                for match in entry.get("matches") or []
+                if isinstance(match, dict)
+            )
+            print(
+                f"finding link --intel: id {value} names several intel rows ({rows}); it is "
+                "stored as the bare id, and readers list every row it could mean.",
+                file=sys.stderr,
+            )
+        ids.append(int(value))
+    if unresolved:
+        raise ValueError(
+            "--intel: no intel row for "
+            + ", ".join(unresolved)
+            + "; nothing was linked. Find the row id with `vigil assess intel list --q <text>` "
+            "or record it first with `vigil assess intel record <type> <file.json>`."
+        )
+    return ids
 
-    existing = client.get(f"findings/{finding_slug}")
+
+def _link_intel(
+    client,
+    finding_slug: str,
+    intel_ids: list[int],
+    note: str,
+    *,
+    dispatch_agent_id: str | None = None,
+) -> dict:
+    """Merge resolved intel ids into ``details.related_intel_ids[]`` on the finding.
+
+    Reads the finding to preserve its prior ids, then PATCHes the union
+    (dedupe-preserve-order) with the row version it read, so a concurrent write
+    to the finding is a conflict instead of a silently dropped id.
+    """
+    existing = client.get(f"findings/{quote(finding_slug, safe='')}")
     if not isinstance(existing, dict):
         raise ValueError(f"finding link --intel: finding {finding_slug} not found")
-    details = existing.get("details") if isinstance(existing.get("details"), dict) else None
-    if not isinstance(details, dict):
-        details = {}
-    prior_raw = details.get("related_intel_ids") if isinstance(details, dict) else None
+    details = existing.get("details") if isinstance(existing.get("details"), dict) else {}
+    prior_raw = details.get("related_intel_ids")
     prior_list = list(prior_raw) if isinstance(prior_raw, list) else []
 
     merged: list[object] = []
     seen: set[str] = set()
-    for value in [*prior_list, *cleaned]:
+    for value in [*prior_list, *intel_ids]:
         key = json.dumps(value, sort_keys=True, default=str)
         if key in seen:
             continue
         seen.add(key)
         merged.append(value)
 
-    payload = {"details": {"related_intel_ids": merged}}
+    payload: dict[str, object] = {"details": {"related_intel_ids": merged}}
+    row_version = existing.get("row_version")
+    if isinstance(row_version, int) and not isinstance(row_version, bool) and row_version >= 1:
+        payload["expected_row_version"] = row_version
     if note:
         payload["reason_text"] = note
+    if dispatch_agent_id:
+        payload["dispatch_agent_id"] = dispatch_agent_id
     return require_finding_write_response(
-        client.patch(f"findings/{finding_slug}", payload),
+        client.patch(f"findings/{quote(finding_slug, safe='')}", payload),
         finding_slug=finding_slug,
         operation="link finding intel",
     )
@@ -321,6 +378,16 @@ def run(args) -> None:
     if not isinstance(provenance, dict):
         print("provenance JSON must be an object", file=sys.stderr)
         sys.exit(1)
+    dispatch_agent_id = (getattr(args, "dispatch_agent_id", None) or "").strip() or None
+    if dispatch_agent_id:
+        authored_agent = str(provenance.get("agent_id") or "").strip()
+        if authored_agent and authored_agent != dispatch_agent_id:
+            fail(
+                "finding link",
+                f"--agent-id {dispatch_agent_id!r} contradicts --provenance-inline "
+                f"agent_id {authored_agent!r}; drop one of them.",
+            )
+        provenance["agent_id"] = dispatch_agent_id
 
     # The selected mode's payload does not depend on the slug, so build it once and
     # apply it to every listed slug. Batch = link many siblings to one --root-cause
@@ -351,7 +418,7 @@ def run(args) -> None:
             link_update_payload["target_ref"] = args.target_ref
         if args.reason_text is not None:
             link_update_payload["notes"] = args.reason_text
-        if args.provenance_inline is not None:
+        if args.provenance_inline is not None or dispatch_agent_id:
             link_update_payload["provenance"] = provenance
         if getattr(args, "retire", False):
             link_update_payload["retired"] = True
@@ -369,14 +436,20 @@ def run(args) -> None:
     results: list = []
     failed = 0
     with AssessmentClient(cfg.base_url, cfg.engagement_key) as client:
+        if intel_ids:
+            try:
+                resolved_intel_ids = _resolve_intel_ids(client, intel_ids)
+            except (AssessError, ValueError) as exc:
+                fail("finding link", str(exc))
         for slug in slugs:
             try:
                 if intel_ids:
                     result = _link_intel(
                         client,
                         slug,
-                        intel_ids,
+                        resolved_intel_ids,
                         args.reason_text or "",
+                        dispatch_agent_id=dispatch_agent_id,
                     )
                 elif link_update_selected:
                     result = require_write_result(
@@ -394,8 +467,13 @@ def run(args) -> None:
                         payload=generic_payload,
                     )
                 elif args.clear_root_cause:
+                    clear_query = (
+                        f"?dispatch_agent_id={quote(dispatch_agent_id, safe='')}"
+                        if dispatch_agent_id
+                        else ""
+                    )
                     result = require_write_result(
-                        client.delete(f"findings/{slug}/root-cause"),
+                        client.delete(f"findings/{slug}/root-cause{clear_query}"),
                         operation=f"clear root cause for {slug}",
                         expected={"finding_slug": slug},
                         nonnegative_counts=("cleared",),

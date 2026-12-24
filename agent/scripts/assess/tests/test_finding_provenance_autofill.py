@@ -533,3 +533,226 @@ def test_a_stale_binding_is_never_derived_for_the_verifier(
     assert "--provenance-inline" in stderr
     assert "fresh proof receipts" in stderr
     assert posted == []
+
+
+# ── 4. a terminal code verdict names the dispatch it attests ─────────────────
+
+_KILL_CHECK = {
+    "method": "Trace the guarded source path",
+    "expected_result": "attacker input reaches the copy",
+    "observed_result": "every path clamps the length before the copy",
+    "falsified_claim": "attacker input reaches the copy",
+    "completed": True,
+    "proof_receipt_ids": [17],
+}
+
+
+def _code_finding_backend(monkeypatch) -> _Backend:
+    backend = _Backend(
+        finding={
+            "slug": "CH-001",
+            "canonical_location": "file:src/parser.c:41",
+            "provenance": {"agent_id": "CH-1", "code_snapshot": {"repo_id": 7}},
+        }
+    )
+    backend.install(monkeypatch)
+    return backend
+
+
+def _kill(engagement, *flags: str) -> None:
+    check = engagement / "kill-check.json"
+    check.write_text(json.dumps(_KILL_CHECK), encoding="utf-8")
+    cli.main(
+        [
+            "--engagement-dir", str(engagement), "finding", "verify", "CH-001",
+            "--status", "false_positive", "--counter-check-file", str(check),
+            "--reason", "The length is clamped before the copy.", *flags,
+        ]
+    )
+
+
+def test_a_terminal_code_verdict_without_an_attesting_identity_is_refused(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """Without --agent-id the stored attestation names no dispatch, so the
+    verdict would land only to come back as a report blocker."""
+    engagement = _engagement(tmp_path)
+    backend = _code_finding_backend(monkeypatch)
+
+    with pytest.raises(SystemExit) as exc:
+        _kill(engagement)
+
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "--agent-id" in err and "CH-001" in err
+    assert [e for e, _ in backend.posts if e.endswith("/verify")] == []
+
+
+def test_a_payload_file_terminal_code_verdict_without_an_identity_is_refused(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    engagement = _engagement(tmp_path)
+    backend = _code_finding_backend(monkeypatch)
+    path = engagement / "verify.json"
+    path.write_text(
+        json.dumps(
+            {
+                "verification_status": "false_positive",
+                "reason_text": "The length is clamped before the copy.",
+                "counter_check": _KILL_CHECK,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SystemExit):
+        cli.main(
+            ["--engagement-dir", str(engagement), "finding", "verify", "CH-001",
+             "--payload-file", str(path)]
+        )
+
+    assert "--agent-id" in capsys.readouterr().err
+    assert [e for e, _ in backend.posts if e.endswith("/verify")] == []
+
+
+def test_a_terminal_code_verdict_with_the_verifier_dispatch_is_sent(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    engagement = _engagement(tmp_path)
+    backend = _code_finding_backend(monkeypatch)
+
+    _kill(engagement, "--agent-id", "VF-1")
+
+    assert backend.payload_for("findings/CH-001/verify")["provenance"]["agent_id"] == "VF-1"
+
+
+def test_an_authored_command_run_attests_a_terminal_code_verdict(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    engagement = _engagement(tmp_path)
+    backend = _code_finding_backend(monkeypatch)
+
+    _kill(engagement, "--provenance-inline", json.dumps({"command_run_id": 88}))
+
+    provenance = backend.payload_for("findings/CH-001/verify")["provenance"]
+    assert provenance["command_run_id"] == 88
+
+
+def test_an_operator_authority_code_verdict_needs_no_dispatch(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    engagement = _engagement(tmp_path)
+    backend = _code_finding_backend(monkeypatch)
+
+    cli.main(
+        [
+            "--engagement-dir", str(engagement), "finding", "verify", "CH-001",
+            "--status", "false_positive", "--operator-authority", "--intel-id", "42",
+            "--reason", "The vendor statement settles the deployed length check.",
+        ]
+    )
+
+    assert backend.payload_for("findings/CH-001/verify")["operator_authority"] is True
+
+
+def test_a_non_terminal_code_status_without_an_identity_warns_and_is_sent(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    engagement = _engagement(tmp_path)
+    backend = _code_finding_backend(monkeypatch)
+
+    cli.main(
+        [
+            "--engagement-dir", str(engagement), "finding", "verify", "CH-001",
+            "--status", "disputed", "--reason", "The trigger path is contested.",
+        ]
+    )
+
+    assert "provenance" in backend.payload_for("findings/CH-001/verify")
+    err = capsys.readouterr().err
+    assert "WARN" in err and "--agent-id" in err and "unattested" in err
+
+
+# ── 5. relocation into a file: location derives the binding ──────────────────
+
+
+class _RelocateBackend(_Backend):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.puts: list[tuple[str, dict]] = []
+
+    def put(self, endpoint: str, payload: dict):
+        self.puts.append((endpoint, payload))
+        return {
+            "finding": {"slug": endpoint.split("/")[1], "title": "Unchecked parser length"},
+            "transition": {"action": "location_relocated"},
+        }
+
+    def install(self, monkeypatch) -> None:
+        super().install(monkeypatch)
+        monkeypatch.setattr(AssessmentClient, "put", self.put)
+
+
+def _relocate(engagement, *flags: str) -> None:
+    cli.main(
+        [
+            "--engagement-dir", str(engagement), "finding", "relocate", "VA-001",
+            "--canonical-location", "file:src/parser.c:41",
+            "--reason", "The runtime proof traced the defect into the parser.",
+            "--expected-row-version", "3", *flags,
+        ]
+    )
+
+
+def test_relocating_into_a_file_location_derives_the_binding(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    engagement = _engagement(tmp_path)
+    backend = _RelocateBackend(
+        finding={"slug": "VA-001", "canonical_location": "https://target.example/upload",
+                 "provenance": {"agent_id": "VA-RUN-1"}}
+    )
+    backend.install(monkeypatch)
+
+    _relocate(engagement)
+
+    (_, payload), = backend.puts
+    assert payload["provenance"]["code_snapshot"] == {
+        "repo_id": 7,
+        "repo_generation": 3,
+        "source_manifest_digest": _DIGEST,
+    }
+    assert "code_snapshot" in capsys.readouterr().err
+
+
+def test_relocation_keeps_an_authored_binding(tmp_path, monkeypatch, capsys) -> None:
+    engagement = _engagement(tmp_path)
+    backend = _RelocateBackend(
+        finding={"slug": "VA-001", "canonical_location": "https://target.example/upload",
+                 "provenance": {}}
+    )
+    backend.install(monkeypatch)
+    authored = {"repo_id": 7, "repo_generation": 2, "source_manifest_digest": _NEXT_DIGEST}
+
+    _relocate(engagement, "--provenance-inline", json.dumps({"code_snapshot": authored}))
+
+    (_, payload), = backend.puts
+    assert payload["provenance"]["code_snapshot"] == authored
+
+
+def test_relocation_between_file_locations_reuses_the_stored_binding(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """A stored binding is the finding's own record; rebinding stays deliberate."""
+    engagement = _engagement(tmp_path)
+    backend = _RelocateBackend(
+        finding={"slug": "VA-001", "canonical_location": "file:src/parser.c:12",
+                 "provenance": {"code_snapshot": {"repo_id": 7, "repo_generation": 2,
+                                                  "source_manifest_digest": _NEXT_DIGEST}}}
+    )
+    backend.install(monkeypatch)
+
+    _relocate(engagement)
+
+    (_, payload), = backend.puts
+    assert "provenance" not in payload

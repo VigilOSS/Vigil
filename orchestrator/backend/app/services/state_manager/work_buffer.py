@@ -1097,6 +1097,60 @@ def reset_stale_work_items(engagement_id: int, *, minutes: int) -> dict[str, Any
     return {"affected": int(before), "minutes": int(minutes)}
 
 
+def release_work_items(engagement_id: int, *, ids: list[int], agent: str) -> dict[str, Any]:
+    """Return the named claims of ONE agent to pending, and say why others stayed.
+
+    ``reset-stale`` releases every stale ``processing`` row in the engagement,
+    sibling lanes' claims included. This is the scoped inverse of a ``fetch``: a
+    row is released only when it is in ``ids``, still ``processing``, and
+    claimed by ``agent`` (the name the fetch stamped on ``assigned_agent``).
+    Every other named row is reported with its status and claimant, and ids
+    that name no row are reported as missing, so nothing is skipped silently.
+    """
+    engagement = _engagement_or_404(engagement_id)
+    valid = list(dict.fromkeys(_int_ids(ids)))
+    released: list[int] = []
+    not_released: list[dict[str, Any]] = []
+    found: set[int] = set()
+    with _common.get_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        for start in range(0, len(valid), _SQL_ID_CHUNK):
+            chunk = valid[start:start + _SQL_ID_CHUNK]
+            placeholders = ",".join("?" * len(chunk))
+            rows = connection.execute(
+                "SELECT id, status, assigned_agent FROM assessment_work_items "
+                f"WHERE engagement_id = ? AND id IN ({placeholders}) ORDER BY id",
+                (engagement.id, *chunk),
+            ).fetchall()
+            for row in rows:
+                found.add(int(row["id"]))
+                if row["status"] == "processing" and row["assigned_agent"] == agent:
+                    released.append(int(row["id"]))
+                else:
+                    not_released.append({
+                        "id": int(row["id"]),
+                        "status": row["status"],
+                        "assigned_agent": row["assigned_agent"],
+                    })
+        for start in range(0, len(released), _SQL_ID_CHUNK):
+            chunk = released[start:start + _SQL_ID_CHUNK]
+            placeholders = ",".join("?" * len(chunk))
+            connection.execute(
+                "UPDATE assessment_work_items SET status = 'pending', assigned_agent = NULL, "
+                "consumed_at = NULL, updated_at = CURRENT_TIMESTAMP "
+                "WHERE engagement_id = ? AND status = 'processing' AND assigned_agent = ? "
+                f"AND id IN ({placeholders})",
+                (engagement.id, agent, *chunk),
+            )
+    return {
+        "affected": len(released),
+        "ids": released,
+        "agent": agent,
+        "not_released": not_released,
+        "missing": [item_id for item_id in valid if item_id not in found],
+    }
+
+
 # Fields the classify-work maintenance command may force-write on an existing
 # row by id. Unlike the ingest UPSERT, this is a plain by-id UPDATE — it does
 # NOT protect ``manual`` rows and CAN flip lifecycle status / retype / rewrite

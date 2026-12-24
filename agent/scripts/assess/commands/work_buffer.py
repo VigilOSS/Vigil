@@ -60,7 +60,14 @@ _ACTION_HELP: dict[str, str] = {
     ),
     "reset-stale": (
         "Usage: vigil assess work-buffer reset-stale <minutes>\n\n"
-        "Return stale processing rows to pending.\n"
+        "Return every stale processing row in the engagement to pending, other "
+        "lanes' claims included. To hand back only your own claims, use release.\n"
+    ),
+    "release": (
+        "Usage: vigil assess work-buffer release <id> [<id> ...] --agent NAME\n\n"
+        "Return your own claimed rows to pending: only ids still processing and "
+        "claimed by NAME (the agent your fetch used) move. Every other named row "
+        "is reported with its status and claimant; no sibling claim is touched.\n"
     ),
     "retry-errors": (
         "Usage: vigil assess work-buffer retry-errors [max_retries]\n\n"
@@ -153,7 +160,13 @@ def register(subparsers) -> None:
     p.add_argument("--path", default="", help="Optional app-unit path-prefix narrowing.")
     p.add_argument("--class", dest="work_class", default="", help="Optional work-item type narrowing.")
     p.add_argument("--limit", dest="unit_limit", type=int, default=None, help="Explicit fetch-by-unit batch size.")
-    p.add_argument("--agent", dest="unit_agent", default="auto", help="fetch-by-unit routed agent (default auto).")
+    p.add_argument(
+        "--agent",
+        dest="unit_agent",
+        default="auto",
+        help="fetch-by-unit routed agent (default auto); for release, the agent name the "
+             "claiming fetch used (required, never auto).",
+    )
     # reclassify (folded-in classify-work) flags.
     p.add_argument("--batch", type=int, default=500, help="(reclassify) Rows to POST per update batch (default: 500).")
     p.add_argument("--reclassify-all", dest="reclassify_all", action="store_true",
@@ -192,7 +205,25 @@ def register(subparsers) -> None:
     p.set_defaults(func=run)
 
 
+def _run_release(args) -> None:
+    agent = (getattr(args, "unit_agent", "") or "").strip()
+    if not args.extra or not agent or agent == "auto":
+        print(
+            "Usage: vigil assess work-buffer release <id> [<id> ...] --agent NAME\n"
+            "  release needs the claimed ids and the agent name the fetch claimed them "
+            "with (the rows' assigned_agent); 'auto' names no claimant.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    cfg = dispatch.load_config(getattr(args, "engagement_dir", None))
+    with dispatch.AssessmentClient(cfg.base_url, cfg.engagement_key) as client:
+        dispatch.work_items._release(client, args.extra, agent)  # noqa: SLF001 - wrapper over the dispatch surface.
+
+
 def run(args) -> None:
+    if args.action == "release":
+        _run_release(args)
+        return
     if args.action == "clusters":
         # Folded-in list-clusters: delegate to the standalone renderer with a
         # clusters-scoped namespace (its own --limit/--status/--host semantics).

@@ -4,6 +4,7 @@ Slug allocate → normalize defaults → schema validate → POST → emit event
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
@@ -105,6 +106,19 @@ def register(subparsers) -> None:
              "authored provenance.code_snapshot still wins and must name the same repository.",
     )
     p.add_argument(
+        "--surface-id",
+        dest="surface_ids",
+        type=_positive_surface_id,
+        action="append",
+        default=None,
+        metavar="SURFACE_ID",
+        help="Attack surface this finding concerns (repeatable): recorded as a `related` "
+             "surface link. Report readiness blocks on an open surface only when a reportable "
+             "finding is linked to it this way (or through its request_variant_id), never "
+             "because the two share a host. Ids come from `vigil assess fetch surfaces "
+             "--paginate`.",
+    )
+    p.add_argument(
         "--evidence-type",
         dest="evidence_type",
         default="",
@@ -199,6 +213,39 @@ def _require_atomic_candidate_response(
             "backend response did not preserve the requested candidate provenance"
         )
     return response
+
+
+def _positive_surface_id(value: str) -> int:
+    try:
+        surface_id = int(value)
+    except ValueError:
+        surface_id = 0
+    if surface_id < 1:
+        raise argparse.ArgumentTypeError(f"--surface-id must be a positive surface id, got {value!r}")
+    return surface_id
+
+
+def _add_surface_links(payload: dict, surface_ids: list[int] | None) -> None:
+    """Append one ``related`` surface link per ``--surface-id`` the payload lacks."""
+    if not surface_ids:
+        return
+    links = payload.setdefault("links", [])
+    present = {payload.get("surface_id")} | {
+        link.get("target_id")
+        for link in links
+        if isinstance(link, dict) and link.get("target_kind") == "surface"
+    }
+    for surface_id in dict.fromkeys(surface_ids):
+        if surface_id in present:
+            continue
+        links.append({
+            "link_kind": "related",
+            "target_kind": "surface",
+            "target_id": surface_id,
+            "target_ref": "",
+            "notes": "",
+            "provenance": {},
+        })
 
 
 def _refuse_non_initial_verification_status(payload: dict) -> None:
@@ -844,6 +891,7 @@ def run(args) -> None:
             evidence_type=(getattr(args, "evidence_type", "") or "").strip(),
             existing=existing_update,
         )
+        _add_surface_links(payload, getattr(args, "surface_ids", None))
         _fill_derivable_provenance(
             payload,
             base_url=cfg.base_url,

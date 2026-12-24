@@ -823,6 +823,49 @@ def shape_advisories(
     return advisories
 
 
+# A path-shaped token: directory segments and a file name with an extension. The
+# lookbehind keeps it from starting inside a URL (``://host/...``), an email, or
+# a longer path; only tokens naming a real file under the engagement count.
+_CITED_PATH_RE = re.compile(r"(?<![\w/.:@-])((?:[\w.-]+/)+[\w.-]+\.[A-Za-z0-9]+)")
+
+
+def cited_engagement_files(text: str, engagement_dir: str, *, separator_ordinal: int = 2) -> list[str]:
+    """Engagement files the PASTEABLE body cites by relative path, in citation order.
+
+    A token counts only when it resolves to an existing file inside the
+    engagement directory, so a URL path or a target-side filename that happens to
+    look like a path is never reported. The never-paste OPERATOR DETAILS block is
+    excluded, as for :func:`hygiene_warnings`.
+    """
+    body = pasteable_body(text, separator_ordinal=separator_ordinal)
+    root = Path(engagement_dir).expanduser().resolve()
+    cited: list[str] = []
+    for match in _CITED_PATH_RE.finditer(body):
+        try:
+            resolved = (root / match.group(1)).resolve()
+        except (OSError, ValueError):
+            continue
+        if not resolved.is_relative_to(root) or not resolved.is_file():
+            continue
+        relative = resolved.relative_to(root).as_posix()
+        if relative not in cited:
+            cited.append(relative)
+    return cited
+
+
+def unshipped_citation_advisories(cited: list[str], attached: set[str]) -> list[str]:
+    """The disclosure shape-check bundle diff: cited engagement files no attachment ships."""
+    missing = [path for path in cited if path not in attached]
+    if not missing:
+        return []
+    return [
+        f"the pasteable body cites {len(missing)} engagement file(s) that no --attachment-id "
+        f"ships: {', '.join(missing)}. A reader cannot open a file that is not in the bundle; "
+        "attach each one (register it, then pass `--attachment-id <artifact id>` on the final "
+        "export) or rewrite the citation to what ships."
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Reproduction-rehearsal advisory — decision-row state, not document text
 # ---------------------------------------------------------------------------

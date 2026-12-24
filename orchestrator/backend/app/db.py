@@ -2446,6 +2446,9 @@ def _create_assessment_finding_tables(connection: sqlite3.Connection) -> None:
                 merged_into_finding_id INTEGER,
                 last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 row_version INTEGER NOT NULL DEFAULT 1,
+                claim_row_version INTEGER NOT NULL DEFAULT 0,
+                claim_changed_axes TEXT NOT NULL DEFAULT '',
+                prose_row_version INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(engagement_id, slug),
@@ -3687,6 +3690,13 @@ def _apply_additive_migrations(connection: sqlite3.Connection) -> None:
         "last_seen_at": "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP",
         "row_version": "INTEGER NOT NULL DEFAULT 1",
         "evidence_artifact_id": "INTEGER REFERENCES assessment_artifacts(id) ON DELETE SET NULL",
+        # Prose currency (finding_change_policy.prose_predates_claim_change): the
+        # row_version of the last severity / location / merge change and the axes
+        # it moved, and the row_version of the last summary or claim-prose write.
+        # Legacy rows backfill to 0/0, which reads as current.
+        "claim_row_version": "INTEGER NOT NULL DEFAULT 0",
+        "claim_changed_axes": "TEXT NOT NULL DEFAULT ''",
+        "prose_row_version": "INTEGER NOT NULL DEFAULT 0",
     }
     for column_name, definition in finding_column_defaults.items():
         if column_name not in finding_columns:

@@ -15,16 +15,30 @@ def register(subparsers) -> None:
     p.add_argument("reason", help="Reason for the merge")
     p.add_argument("--expected-source-row-version", type=int)
     p.add_argument("--expected-target-row-version", type=int)
+    p.add_argument(
+        "--agent-id",
+        dest="dispatch_agent_id",
+        default=None,
+        help=(
+            "Registered dispatch performing the merge (e.g. VERIFY-1), copied from your "
+            "Runtime Identity block. Recorded on both findings' transitions so the merging "
+            "lane is excluded from reviewing the claim it edited; the survivor's author is "
+            "preserved. Omit when the operator merges."
+        ),
+    )
     p.set_defaults(func=run)
 
 
 def run(args) -> None:
     cfg = load_config(args.engagement_dir)
+    dispatch_agent_id = (getattr(args, "dispatch_agent_id", None) or "").strip() or None
+    actor = dispatch_agent_id or "operator"
     payload = {
         "source_slug": args.source_slug,
         "target_slug": args.target_slug,
         "reason": args.reason,
-        "source_name": "operator",
+        "source_name": actor,
+        "dispatch_agent_id": dispatch_agent_id,
         "expected_source_row_version": getattr(args, "expected_source_row_version", None),
         "expected_target_row_version": getattr(args, "expected_target_row_version", None),
     }
@@ -43,7 +57,7 @@ def run(args) -> None:
             "event_type": "finding.merged",
             "phase": os.environ.get("ORCHESTRATOR_PHASE", "unknown"),
             "task_name": args.source_slug,
-            "agent_name": "operator",
+            "agent_name": actor,
             "summary": f"Merged {args.source_slug} into {args.target_slug}: {args.reason}",
         })
 

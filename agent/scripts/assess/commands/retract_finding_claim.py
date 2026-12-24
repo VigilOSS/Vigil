@@ -39,6 +39,16 @@ def register(subparsers) -> None:
         default="operator",
         help="Actor authoring the correction history entry (default: operator)",
     )
+    parser.add_argument(
+        "--agent-id",
+        dest="dispatch_agent_id",
+        default=None,
+        help=(
+            "Registered dispatch retracting the claim (e.g. VERIFY-1), copied from your "
+            "Runtime Identity block. Recorded on the transition so independent reviews "
+            "exclude the editor; the finding's author is preserved."
+        ),
+    )
     parser.set_defaults(func=run)
 
 
@@ -154,6 +164,9 @@ def run(args) -> None:
             "source_name": source_name,
             "expected_row_version": row_version,
         }
+        dispatch_agent_id = (getattr(args, "dispatch_agent_id", None) or "").strip()
+        if dispatch_agent_id:
+            payload["dispatch_agent_id"] = dispatch_agent_id
         response = require_finding_write_response(
             client.patch(f"findings/{slug}", payload),
             finding_slug=canonical_slug,

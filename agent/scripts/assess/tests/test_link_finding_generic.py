@@ -52,7 +52,13 @@ class _FakeClient(StubClient):
     def delete(self, endpoint: str) -> dict:
         return {"finding_slug": endpoint.split("/")[1], "cleared": 1}
 
-    def get(self, endpoint: str) -> dict:
+    def get(self, endpoint: str):
+        if endpoint.startswith("intel/resolve?"):
+            return [
+                {"requested_id": int(part.split("=", 1)[1]), "resolution": "resolved",
+                 "matches": [{"id": int(part.split("=", 1)[1]), "entity_type": "note"}]}
+                for part in endpoint.split("?", 1)[1].split("&")
+            ]
         return {"slug": endpoint.split("/")[1], "details": {}}
 
 

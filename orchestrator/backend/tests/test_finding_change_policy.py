@@ -347,6 +347,33 @@ def test_title_edit_raises_no_claim_review_blocker(client, isolate_settings):
 
 
 @pytest.mark.parametrize(
+    "details",
+    [
+        pytest.param(
+            {"containment_status": "contained", "containment_action": "revoke_session",
+             "containment_command_run_id": None},
+            id="containment",
+        ),
+        pytest.param({"tier": "L3", "tier_notes": "Independent verification pass."}, id="tier"),
+    ],
+)
+def test_response_state_annotations_keep_the_verdict(client, isolate_settings, details):
+    """Containment and triage-tier annotations describe the response, not the claim.
+
+    Containment is owed on a confirmed high finding, so recording it must not raise
+    the claim review that blocks the report it is owed for.
+    """
+    _confirmed(client, isolate_settings, "VA-328")
+
+    annotated = client.patch(f"{BASE}/findings/VA-328", json={"details": details})
+
+    assert annotated.status_code == 200, annotated.text
+    assert annotated.json()["verification_effect"] == "keep"
+    assert _audit(client, "VA-328")["claim_review_pending"] is False
+    assert "finding_claim_review_pending" not in _blocker_kinds(client, "VA-328")
+
+
+@pytest.mark.parametrize(
     "patch",
     [
         pytest.param({"severity": "critical"}, id="severity"),
@@ -562,6 +589,56 @@ def test_legacy_equivalence_decision_survives_the_digest_version(client, isolate
 
     assert _audit(client, "VA-350")["claim_review_pending"] is False
     assert "finding_claim_review_pending" not in _blocker_kinds(client, "VA-350")
+
+
+def _v2_claim_sha256(row: dict) -> str:
+    """The version-2 digest: claim columns plus every detail key that was not keep
+    before the incident-response annotations became keep."""
+    keep = {
+        "remediation", "references", "correction_history", "replies", "withdrawal_reason",
+        "ghsa", "notes_provenance", "attempts_summary", "related_intel_ids", "discovered_by",
+        "kill_reason", "kill_check", "block_reason", "unblock_requirements",
+    }
+    claim = {
+        "summary": row["summary"], "severity": row["severity"],
+        "defect_family": row["defect_family"], "root_cause_key": row["root_cause_key"],
+        "auth_context": row["auth_context"], "canonical_location": row["canonical_location"],
+        "details": {k: v for k, v in row["details"].items() if k not in keep},
+        "digest_version": 2,
+    }
+    encoded = json.dumps(claim, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def test_a_version_2_decision_over_a_containment_annotation_stays_current(
+    client, isolate_settings
+):
+    """Making containment keep must not reopen a review a verifier already settled."""
+    from app import db
+
+    _confirmed(client, isolate_settings, "VA-353")
+    assert client.patch(f"{BASE}/findings/VA-353", json={
+        "summary": "Object authorization is missing for Acme invoices.",
+        "details": {"containment_status": "contained"}}).status_code == 200
+    audit = _audit(client, "VA-353")
+    assert audit["claim_review_pending"] is True
+    row = client.get(f"{BASE}/findings/VA-353").json()
+    with db.get_connection() as connection:
+        engagement_id = connection.execute(
+            "SELECT engagement_id FROM assessment_findings WHERE slug = 'VA-353'"
+        ).fetchone()[0]
+        connection.execute(
+            "INSERT INTO assessment_dispatch_decisions (engagement_id, kind, payload_json, created_at) "
+            "VALUES (?, 'claim_equivalence', ?, '2026-10-01T00:00:00Z')",
+            (engagement_id, json.dumps({
+                "finding_slug": "VA-353", "verdict": "equivalent",
+                "claim_transition_id": audit["claim_transition_id"],
+                "new_claim_sha256": _v2_claim_sha256(row), "claim_digest_version": 2,
+                "verifier_dispatch_agent_id": "VERIFY-B", "reason": "same claim",
+            })),
+        )
+
+    assert _audit(client, "VA-353")["claim_review_pending"] is False
 
 
 def test_new_equivalence_decision_records_its_digest_version(client, isolate_settings):

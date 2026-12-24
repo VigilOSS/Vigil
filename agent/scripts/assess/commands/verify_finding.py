@@ -515,6 +515,45 @@ def _request_for_slug(
     return request
 
 
+def _require_attesting_identity(request: dict, slug: str) -> None:
+    """Refuse a terminal code verdict whose binding would attest nothing.
+
+    A write that carries ``provenance.code_snapshot`` gets a fresh
+    ``code_snapshot_attestation`` built from that write's own
+    ``provenance.agent_id`` / ``provenance.command_run_id``. With neither, the
+    stored attestation reads ``unattested`` and report readiness blocks the
+    finding (``finding_code_snapshot_unattested``) after the verdict already
+    landed. A terminal verdict is refused here instead; an open status is sent
+    with a warning, since it reaches no report. An operator-authority verdict
+    rests on the operator's evidence rather than a dispatch, so it is exempt.
+    """
+    provenance = request.get("provenance")
+    if not isinstance(provenance, dict) or not provenance.get("code_snapshot"):
+        return
+    if request.get("operator_authority"):
+        return
+    if str(provenance.get("agent_id") or "").strip() or provenance.get("command_run_id") is not None:
+        return
+    status = request.get("verification_status")
+    consequence = (
+        "its code_snapshot attestation would name no dispatch or command run and read "
+        "'unattested', which blocks the report (finding_code_snapshot_unattested)"
+    )
+    if status in _TERMINAL_STATUSES:
+        raise AssessError(
+            f"finding verify: REFUSED — {slug} is a code finding and this {status} verdict "
+            f"carries no --agent-id, so {consequence}. Re-run with "
+            "`--agent-id <your dispatch id>` from your Runtime Identity block (with "
+            "--payload-file, the flag fills provenance.agent_id). An operator recording "
+            "out-of-snapshot evidence uses --operator-authority --intel-id <id> instead."
+        )
+    print(
+        f"finding verify: {slug}: WARN — no --agent-id, so {consequence} until a verdict "
+        "from the reviewing dispatch replaces it. Pass `--agent-id <your dispatch id>`.",
+        file=sys.stderr,
+    )
+
+
 def _require_next_test_pairing(payload: dict) -> None:
     """A runtime-proof park carries its plan; no other verdict may carry one."""
     parked = payload.get("verification_status") == "pending_runtime_proof"
@@ -881,6 +920,7 @@ def run(args) -> None:
                     slug,
                     repo_id=getattr(args, "code_repo_id", None),
                 )
+                _require_attesting_identity(request, slug)
                 result = require_finding_write_response(
                     client.post(f"findings/{slug}/verify", request),
                     finding_slug=slug,
