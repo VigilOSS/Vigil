@@ -5,6 +5,67 @@ versioning follows [Semantic Versioning][semver].
 
 Durable design decisions live in [`docs/adr/`](docs/adr/).
 
+## [2.17.0] - 2026-12-24
+
+### Added
+
+- `vigil assess agent packet <id>` checks a dispatch's packet and standing brief against the recorded digests
+  and refuses on any mismatch. The launch message names the dispatch id and says to run it first.
+- `vigil assess kali stop <run>` stops one running kali command and its own process tree, including a
+  child that outlives its root.
+- `vigil assess fuzz` runs fuzz builds and campaigns through a shipped driver that checks containment, source
+  identity, the sealed snapshot and the built binary, so fuzz engineers no longer write that driver themselves.
+- `vigil assess code-index show <path>` prints one file's structural index entry.
+- `vigil assess work-buffer release <ids> --agent NAME` frees only the claims that agent holds.
+- `vigil assess log --replay` records activity rows that a client hook could not deliver. Every client hook
+  now spools such rows instead of dropping them, and `vigil client-check` and the resume brief report them.
+- `finding record --surface-id` links a finding to the surfaces it covers.
+- `agent start --finding-slugs frozen` on a code-variant-hunter freezes the repository's current Phase 2
+  root set, read from `code/variant-parents`.
+
+### Changed
+
+- A successful `transition-phase` prints what comes next: the phase tracker, the doc for the new phase, counts,
+  a review recommendation and the stage gaps it leaves behind, as advisories.
+- `check-phase-readiness` exits non-zero only when `transition-phase` to that phase would refuse, unless
+  `--strict`; its preview checks the gate of every phase the move skips.
+- `agent start` refuses code-track and lease-bearing dispatches whose phase cannot be resolved, code roles
+  without a current threat model, and unknown credential ids. The packet carries role defaults, the constraints
+  bundle to load, each skill's technique tag and, for a lane given its fetch JSON, the lease keepalive command;
+  receipts carry the defaults applied and a running-agent count.
+- A discovered surface blocks the report only when a finding is linked to it. Surfaces that only share a host
+  with a finding are listed as an advisory.
+- Blue `transition-phase report` names findings with no review verdict as an advisory, and a
+  `no_containment_required` row clears only the findings it names (an unnamed row only when one finding is in
+  scope).
+- Blind-triage verdicts stay current until the rubric version changes. Code `complete` reads blind-triage
+  verdicts and no longer flags false-positive findings.
+- Code-track readiness blockers list the items they count and the command that clears them. The backend
+  computes `analysis_priority` when the architect omits it, and `code-dispatch queue` items may omit
+  `priority` (the file's stored value is used). `code-index sync` reports structural indexes built
+  by earlier versions as needing a rebuild.
+- Kali verbs default `--timeout` to 300 seconds. Kali notes an identical earlier run on the same host without
+  refusing it. host-exec refuses an `--intent` longer than 200 characters instead of cutting it, and blue
+  engagements validate host-exec technique tags.
+- Every cut output says what it left out and how to read the rest: list-skills (`--grep`), list-references,
+  the resume brief (`--all-cells`), activity reads, kali job and command-run output, logs and handoff renders.
+- After compaction, client hooks verify the operator mode themselves and state which engagement files exist.
+  Tool hooks fail open on transient errors; STOP is kept for binding and identity failures. Every client logs
+  the same tool set.
+- Finding merge, relocate, link and retract take `--agent-id`. Containment and tier details no longer trigger
+  claim review. Report readiness notes findings whose prose predates a claim change.
+- Prompts describe what the CLI now prints and enforces, and replace step-by-step rituals with goals and a
+  done-check. Low-value analyst findings are parked as drafts instead of dropped.
+
+### Fixed
+
+- `fetch activity-entries` no longer claims a page holds every remaining match.
+- The dns-discovery stall kill stops only its own run.
+- A kali job stopped by its deadline is recorded as timed out.
+- `kali tool-help` exits non-zero for a missing binary, and `auth status --probe` usage errors exit non-zero.
+- Codex compaction text no longer says no operator mode is selected, and Claude `-c` counts as a resume.
+- An unknown CLI action with several near matches names a runnable `--help` command for each.
+
 ## [2.16.0] - 2026-12-23
 
 ### Added
