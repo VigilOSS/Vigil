@@ -4600,3 +4600,37 @@ def test_finalize_survives_an_output_file_it_cannot_read(client, isolate_setting
         }
     assert not bool(rows[f"scans/kali/{run_uuid}.out"]["present"])
     assert bool(rows[f"scans/kali/{run_uuid}.err"]["present"])
+
+
+def test_pre_exec_row_names_the_latest_identical_finished_run_on_that_host(client, isolate_settings):
+    """The harness, not the agent, checks whether this exact command already ran
+    against this host, at any time in the engagement. It is a fact on the
+    response for the CLI to print; the new row is inserted either way."""
+    _write_engagement(isolate_settings["engagements_dir"])
+    command = "curl -i https://app.example.com/account"
+    argv = ["curl", "-i", "https://app.example.com/account"]
+    first = _post(client, _base_payload(
+        command=command, argv=argv, target_host="app.example.com", return_code=7,
+    ))
+    assert first.status_code == 201, first.text
+    first_row = first.json()
+
+    again = _post(client, _base_payload(
+        command=command, argv=argv, target_host="app.example.com", status="running",
+    ))
+    assert again.status_code == 201, again.text
+    prior = again.json()["prior_identical_run"]
+    assert prior["id"] == first_row["id"]
+    assert prior["return_code"] == 7
+    assert prior["status"] == first_row["status"]
+    assert prior["created_at"] and prior["agent_name"] == "recon-specialist"
+
+    elsewhere = _post(client, _base_payload(
+        command=command, argv=argv, target_host="api.example.com", status="running",
+    ))
+    assert elsewhere.json().get("prior_identical_run") is None
+    different = _post(client, _base_payload(
+        command=command + "?id=2", argv=[*argv[:-1], argv[-1] + "?id=2"],
+        target_host="app.example.com", status="running",
+    ))
+    assert different.json().get("prior_identical_run") is None

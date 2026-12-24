@@ -1,4 +1,4 @@
-"""Repeated advisories print once per run and say they will not repeat.
+"""Repeated advisories print once per run until their reading changes.
 
 The target-concurrency advisory printed before every recon stage, and the
 "attribution headers could not be injected" warning printed for every run of
@@ -48,7 +48,6 @@ def test_concurrency_advisory_prints_once_per_run_until_the_reading_changes(caps
 
     assert first.count("target concurrency advisory:") == 1
     assert "5774 foreign-lane" in first
-    assert "not repeated for the rest of this run unless the reading changes" in first
     assert changed.count("target concurrency advisory:") == 1
     assert "5775 foreign-lane" in changed and "latest 10s ago" in changed
 
@@ -59,7 +58,6 @@ def test_without_a_run_scope_every_call_still_prints(capsys):
     _advise(client)
     err = capsys.readouterr().err
     assert err.count("target concurrency advisory:") == 2
-    assert "not repeated" not in err
 
 
 def test_child_processes_inherit_what_the_run_already_printed():

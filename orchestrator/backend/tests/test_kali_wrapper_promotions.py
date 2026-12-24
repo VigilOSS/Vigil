@@ -725,15 +725,15 @@ def test_nuclei_preflight_counts_selected_templates_against_the_rate_limit(
     assert scan["kwargs"]["timeout"] == 600     # estimate -> warn-only
 
 
-def test_nuclei_preflight_says_when_the_sweep_fits(monkeypatch, capsys, tmp_path):
+def test_nuclei_preflight_stays_quiet_when_a_counted_sweep_fits(monkeypatch, capsys, tmp_path):
     listfile = _host_list(tmp_path, 5)
-    _capture_nuclei_runs(monkeypatch, tmp_path, template_lines=["http/a.yaml", "http/b.yaml"])
+    runs = _capture_nuclei_runs(monkeypatch, tmp_path, template_lines=["http/a.yaml", "http/b.yaml"])
     _import("assess.cli").main(
         ["kali", "nuclei", "-l", str(listfile), "-t", "http/", *_audit(600)]
     )
     err = capsys.readouterr().err
-    assert "WARN" not in err
-    assert "2 selected templates" in err
+    assert len(runs) == 2  # the template count ran, then the sweep
+    assert "pre-flight floor" not in err and "WARN" not in err
 
 
 def test_nuclei_preflight_without_a_template_count_says_so(monkeypatch, capsys, tmp_path):

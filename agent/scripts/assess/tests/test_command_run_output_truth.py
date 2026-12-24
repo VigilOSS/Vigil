@@ -401,3 +401,162 @@ def test_async_job_finalize_warns_when_run_uuid_cannot_be_resolved(capsys) -> No
         "warning: could not finalize parent command run id=11: "
         "job record has neither run_uuid nor stdout_path\n"
     )
+
+
+# --------------------------------------------------------------------------- #
+# One truncation marker: what was cut (count), where the whole output is
+# (path), and how to read any range of it.
+# --------------------------------------------------------------------------- #
+
+
+def _big_spill(path: Path, size: int = 200_000) -> bytes:
+    data = b"".join(f"line {i:07d}\n".encode() for i in range(size // 13 + 1))[:size]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return data
+
+
+def test_kali_preview_marker_names_count_path_and_range_read(tmp_path) -> None:
+    from assess.lib import kali_output
+
+    path = tmp_path / "scans" / "kali" / "run.out"
+    data = _big_spill(path)
+
+    preview = kali_output._read_safely(path, run_id=77)
+
+    omitted = len(data) - kali_output.PREVIEW_MAX_BYTES
+    assert f"truncated {omitted} of {len(data)} bytes" in preview
+    assert str(path) in preview
+    assert "vigil assess command-run get 77 --live --offset" in preview
+
+
+def test_host_exec_preview_marker_names_count_and_path(tmp_path) -> None:
+    from assess.commands import host_exec
+
+    path = tmp_path / "scans" / "host-exec" / "run.out"
+    data = _big_spill(path)
+    with path.open("rb") as handle:
+        preview = host_exec._bounded_descriptor_preview(handle, path, run_id=78)
+
+    assert len(preview.encode()) <= host_exec._OUTPUT_PREVIEW_BYTES
+    head, rest = preview.split("\n[truncated ", 1)
+    marker, tail = rest.split("]\n", 1)
+    kept = len(head.encode()) + len(tail.encode())
+    assert marker.startswith(f"{len(data) - kept} of {len(data)} bytes")
+    assert data.startswith(head.encode()) and data.endswith(tail.encode())
+    assert str(path) in marker
+    assert "command-run get 78 --live --offset" in marker
+
+
+def test_job_preview_is_head_and_tail_with_a_marker(tmp_path) -> None:
+    from assess.lib import kali_jobs
+
+    path = tmp_path / "scans" / "kali" / "jobs" / "j.out"
+    data = _big_spill(path)
+
+    preview = kali_jobs._read_job_preview(str(path), run_id=79)
+
+    assert preview.startswith(data[:100].decode())
+    assert preview.endswith(data[-100:].decode())
+    assert f"of {len(data)} bytes" in preview and str(path) in preview
+
+
+def test_command_run_get_live_reads_a_range_and_marks_what_it_left_out(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    from assess.commands import get_command_run
+
+    path = tmp_path / "scans" / "kali" / "run.out"
+    data = _big_spill(path)
+    row = {"id": 80, "stdout_path": str(path), "stderr_path": None}
+
+    class _Client(StubClient):
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get(self, endpoint):
+            return dict(row)
+
+    monkeypatch.setattr(get_command_run, "AssessmentClient", _Client)
+    monkeypatch.setattr(
+        get_command_run,
+        "load_config",
+        lambda _d: SimpleNamespace(base_url="http://x", engagement_key="e", engagement_dir=str(tmp_path)),
+    )
+
+    def _get(**extra):
+        args = SimpleNamespace(command_run_id=80, engagement_dir=str(tmp_path), live=True, **extra)
+        get_command_run.run(args)
+        return json.loads(capsys.readouterr().out)["live_output"]["stdout"]
+
+    tail = _get(offset=None, max_bytes=1000)
+    assert tail.endswith(data[-1000:].decode())
+    assert f"{len(data) - 1000} earlier bytes" in tail
+    assert "--offset" in tail
+
+    middle = _get(offset=5000, max_bytes=100)
+    assert data[5000:5100].decode() in middle
+    assert "5000 earlier bytes" in middle
+    assert f"{len(data) - 5100} later bytes" in middle
+
+
+def test_command_run_get_range_flags_need_live() -> None:
+    import argparse
+
+    from assess.commands import get_command_run
+
+    parser = argparse.ArgumentParser()
+    get_command_run.register(parser.add_subparsers())
+    args = parser.parse_args(["get", "5", "--offset", "10"])
+    with pytest.raises(AssessError, match="--live"):
+        get_command_run.run(SimpleNamespace(**{**vars(args), "engagement_dir": None}))
+
+
+def test_kali_run_names_an_earlier_identical_run_before_it_runs(monkeypatch, engagement, capsys):
+    kali, _kr, client = _wire_kali(monkeypatch, engagement, docker_desktop=False)
+    prior = {"id": 3, "status": "completed", "return_code": 0,
+             "created_at": "2026-08-24 09:00:00", "agent_name": "acme-va-2"}
+    monkeypatch.setattr(
+        client, "post",
+        lambda endpoint, payload: {"id": 7, "superseded_by_id": None,
+                                   "target_host": "api.example.com",
+                                   "prior_identical_run": prior},
+    )
+    monkeypatch.setattr(kali.subprocess, "Popen", lambda argv, **kw: _Proc(0))
+
+    result = kali.kali_exec(
+        ["curl", "-sS", "https://api.example.com/v1/users"],
+        technique="RECON", intent="enumerate users", probe_kind="baseline",
+        phase="recon", timeout=30, engagement_dir=engagement, tool_name="curl",
+    )
+
+    assert result.status == "completed"  # advisory only: the run went ahead
+    err = capsys.readouterr().err
+    assert "already ran against api.example.com as command run 3" in err
+
+
+def test_kali_run_stopped_by_kali_stop_is_recorded_killed(monkeypatch, engagement):
+    kali, _kr, client = _wire_kali(monkeypatch, engagement, docker_desktop=False)
+
+    def fake_popen(argv, **kwargs):
+        spill = Path(kwargs["stdout"].name)
+        kali.run_stop_marker(spill).write_text("stopped", encoding="utf-8")
+        return _Proc(143)
+
+    monkeypatch.setattr(kali.subprocess, "Popen", fake_popen)
+
+    result = kali.kali_exec(
+        ["curl", "-sS", "https://api.example.com/v1/users"],
+        technique="RECON", intent="enumerate users", probe_kind="baseline",
+        phase="recon", timeout=30, engagement_dir=engagement, tool_name="curl",
+    )
+
+    assert result.status == "killed"
+    assert client.patches[-1][1]["status"] == "killed"
+    assert client.patches[-1][1]["return_code"] == 143

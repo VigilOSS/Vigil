@@ -13,6 +13,9 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import shutil
+import subprocess
+import time
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -331,9 +334,10 @@ def test_host_kill_no_descendants_is_noop(monkeypatch):
     assert killed == []
 
 
-def test_container_kill_uses_docker_exec_pkill(monkeypatch):
-    """Container route is the runtime container (Vigil's own single-tenant box),
-    so the scoped docker-exec pkill is retained unchanged."""
+def test_container_kill_signals_only_this_runs_process_tree(monkeypatch):
+    """The runtime container is shared by parallel lanes and engagements, so the
+    stall kill targets the process tree under this run's own recorded PID and
+    never a binary name another lane's brute also matches."""
     monkeypatch.setattr(
         "assess.lib.client.default_runtime_container", lambda: "vigil"
     )
@@ -341,13 +345,66 @@ def test_container_kill_uses_docker_exec_pkill(monkeypatch):
 
     def fake_run(argv, **kwargs):
         calls.append(list(argv))
-        return SimpleNamespace(stdout="", returncode=0)
+        if argv[:4] == ["docker", "exec", "vigil", "cat"]:
+            assert argv[4] == "/tmp/vigil-pid-brute123.pid"
+            return SimpleNamespace(stdout="4242\n", stderr="", returncode=0)
+        return SimpleNamespace(stdout="", stderr="", returncode=0)
 
-    monkeypatch.setattr(dd.subprocess, "run", fake_run)
-    dd._kill_brute_processes("container")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert dd._kill_brute_processes("container", run_uuid="brute123") is None
 
-    assert ["docker", "exec", "vigil", "pkill", "-9", "-f", "massdns"] in calls
-    assert ["docker", "exec", "vigil", "pkill", "-9", "-f", "puredns"] in calls
+    signal_calls = [c for c in calls if "sh" in c and "-c" in c]
+    assert signal_calls and signal_calls[-1][-2:] == ["4242", "KILL"]
+    assert not any("pkill" in token for call in calls for token in call)
+
+
+def test_container_kill_without_the_pid_file_signals_nothing_and_says_so(monkeypatch):
+    monkeypatch.setattr(
+        "assess.lib.client.default_runtime_container", lambda: "vigil"
+    )
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        return SimpleNamespace(stdout="", stderr="cat: no such file", returncode=1)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    reason = dd._kill_brute_processes("container", run_uuid="brute123")
+
+    assert reason and "/tmp/vigil-pid-brute123.pid" in reason
+    assert all(call[3] == "cat" for call in calls)
+
+
+@pytest.mark.skipif(shutil.which("pgrep") is None, reason="needs pgrep")
+def test_tree_signal_script_reaches_every_descendant_and_nothing_else(tmp_path):
+    """Run the in-container signal script on the host sh: the root and its whole
+    tree die, a sibling process outside the tree survives."""
+    from assess.lib.kali_runtime_exec import _TREE_SIGNAL_SCRIPT
+
+    tree = subprocess.Popen(  # noqa: S603,S607
+        ["sh", "-c", "sleep 60 & sh -c 'sleep 60 & wait' & wait"]
+    )
+    sibling = subprocess.Popen(["sleep", "60"])  # noqa: S603,S607
+    try:
+        time.sleep(0.5)
+        kids = subprocess.run(  # noqa: S603,S607
+            ["pgrep", "-P", str(tree.pid)], capture_output=True, text=True
+        ).stdout.split()
+        assert kids, "the test tree did not start"
+        subprocess.run(  # noqa: S603,S607
+            ["sh", "-c", _TREE_SIGNAL_SCRIPT, "sh", str(tree.pid), "KILL"], check=True
+        )
+        tree.wait(timeout=5)
+        time.sleep(0.2)
+        for kid in kids:
+            alive = subprocess.run(["kill", "-0", kid], capture_output=True)  # noqa: S603,S607
+            assert alive.returncode != 0, f"descendant {kid} survived"
+        assert sibling.poll() is None, "a process outside the tree was signalled"
+    finally:
+        sibling.kill()
+        sibling.wait(timeout=5)
+        if tree.poll() is None:
+            tree.kill()
 
 
 # --------------------------------------------------------------------------- #

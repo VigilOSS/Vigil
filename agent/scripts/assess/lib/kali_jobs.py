@@ -18,12 +18,18 @@ from typing import Any
 from .client import AssessError, AssessmentClient, default_runtime_container
 from .config import Config, load_config
 from .kali_audit import _patch_finalize, _post_pre_exec_row, _resolve_engagement_dir
-from .kali_output import _scope_version
-from .execution_recency import emit_foreign_lane_recency
+from .kali_output import (
+    _read_safely,
+    _scope_version,
+    range_omission_lines,
+    read_output_range,
+)
+from .execution_recency import emit_foreign_lane_recency, emit_prior_identical_run
 from .kali_tool_naming import _derive_tool_name
 from .kali_runtime_exec import (
     _cat_container_pid_file,
     _check_container_running,
+    _container_pid_alive,
     _container_running,
     _docker_probe,
     _engagement_env_args,
@@ -126,13 +132,40 @@ def _stop_requested(record: dict[str, Any]) -> bool:
     return marker is not None and marker.is_file()
 
 
+def _deadline_marker_path(exit_path: str) -> str:
+    """``<dir>/<uuid>.deadline``: written by the watchdog just before it
+    signals the tool, beside the exit marker on the same bind mount."""
+    stem = exit_path[: -len(".exit")] if exit_path.endswith(".exit") else exit_path
+    return f"{stem}.deadline"
+
+
+def deadline_exceeded(record: dict[str, Any]) -> bool:
+    """True when the job's deadline watchdog killed it (``--timeout`` elapsed).
+
+    The job itself still reads ``failed`` (the backend job lifecycle has no
+    timeout status); its paired command-run reads ``timed_out``."""
+    stdout_path = record.get("stdout_path")
+    if not stdout_path:
+        return False
+    return Path(str(stdout_path)).with_suffix(".deadline").is_file()
+
+
+def _with_deadline_truth(record: dict[str, Any]) -> dict[str, Any]:
+    """Name a deadline kill on the record a reader prints, so a ``failed`` job
+    killed at its ``--timeout`` is not read as the tool's own failure."""
+    if str(record.get("status") or "") == "failed" and deadline_exceeded(record):
+        return {**record, "deadline_exceeded": True}
+    return record
+
+
 def job_status_from_marker(record: dict[str, Any], rc: int) -> str:
     """Terminal job status for a published exit code.
 
     ``killed`` when a stop was requested before the job published its exit
     marker (the exit code is still recorded as the tool's real one); otherwise
-    the job ended on its own: ``completed`` on 0, ``failed`` on anything else
-    (a deadline-watchdog kill included)."""
+    the job ended on its own: ``completed`` on 0, ``failed`` on anything else.
+    A deadline-watchdog kill is ``failed`` too; :func:`deadline_exceeded` tells
+    it apart, and the paired command-run is finalized ``timed_out``."""
     if _stop_requested(record):
         return "killed"
     return "completed" if rc == 0 else "failed"
@@ -148,14 +181,12 @@ def _await_exit_marker(record: dict[str, Any], *, timeout_seconds: float = 1.0) 
         time.sleep(0.05)
 
 
-def _read_job_preview(path_value: Any, *, limit: int = 16_384) -> str:
+def _read_job_preview(path_value: Any, *, limit: int = 16_384, run_id: Any = None) -> str:
+    """Head and tail of a job spill within ``limit`` bytes, with the shared
+    truncation marker when anything was cut."""
     if not path_value:
         return ""
-    try:
-        data = Path(str(path_value)).read_bytes()
-    except OSError:
-        return ""
-    return data[-limit:].decode("utf-8", errors="replace")
+    return _read_safely(Path(str(path_value)), max_bytes=limit, run_id=run_id)
 
 
 def _job_duration_ms(record: dict[str, Any], ended_at_iso: str) -> int:
@@ -200,20 +231,23 @@ def finalize_parent_command_run(
         )
         return
     ended = ended_at_iso or str(record.get("ended_at") or "").strip() or _utcnow_iso()
-    stdout_preview = _read_job_preview(record.get("stdout_path"))
-    stderr_preview = _read_job_preview(record.get("stderr_path"))
+    stdout_preview = _read_job_preview(record.get("stdout_path"), run_id=parent_id)
+    stderr_preview = _read_job_preview(record.get("stderr_path"), run_id=parent_id)
+    # A job the deadline watchdog killed is `failed` as a job, but its command
+    # run timed out: record that, so the audit row is not read as a tool failure.
+    timed_out = status_value == "failed" and deadline_exceeded(record)
     try:
         _patch_finalize(
             client,
             run_id=int(parent_id),
             run_uuid=resolved_run_uuid,
-            status=status_value,
+            status="timed_out" if timed_out else status_value,
             return_code=return_code,
             ended_at_iso=ended,
             duration_ms=_job_duration_ms(record, ended),
             stdout_preview=stdout_preview,
             stderr_preview=stderr_preview,
-            timed_out=False,
+            timed_out=timed_out,
             partial_results=bool(stdout_preview or stderr_preview)
             and status_value != "completed",
             peak_rss_bytes=None,
@@ -223,7 +257,7 @@ def finalize_parent_command_run(
             # (``start_job`` writes one ``_job_paths`` pair to both rows), so
             # the audit row records the byte count and digest of the spill it
             # names rather than keeping the pre-exec placeholders. The previews
-            # read above are head+tail truncations and cannot supply them.
+            # read above are marked head+tail cuts and cannot supply them.
             stdout_path=record.get("stdout_path"),
             stderr_path=record.get("stderr_path"),
         )
@@ -249,7 +283,7 @@ def _finalize_if_marker_present(
             status_value=status_val,
             return_code=record.get("exit_code"),
         )
-        return record
+        return _with_deadline_truth(record)
     rc = _read_exit_marker(record)
     if rc is None:
         return record
@@ -270,7 +304,7 @@ def _finalize_if_marker_present(
             return_code=rc,
             ended_at_iso=str(finalized.get("ended_at") or "") or None,
         )
-        return finalized
+        return _with_deadline_truth({**record, **finalized})
     except AssessError:
         return record
 
@@ -325,7 +359,7 @@ def _coerce_timeout_budget(value: Any) -> int | None:
     return budget if budget > 0 else None
 
 
-def _deadline_watchdog(budget_seconds: int) -> str:
+def _deadline_watchdog(budget_seconds: int, deadline_path: str) -> str:
     """Background poll-loop watchdog shell that enforces a hard deadline on the
     in-container TOOL pid (``$__child``).
 
@@ -338,13 +372,17 @@ def _deadline_watchdog(budget_seconds: int) -> str:
     It signals exactly ``$__child`` (the recorded tool pid), the same exact-PID
     target ``job_stop`` uses, so the deadline kill and an operator stop converge
     on identical semantics. ``$__watch`` records the watchdog pid so the wrapper
-    can reap it once the tool is gone."""
+    can reap it once the tool is gone. Before the SIGTERM it writes
+    ``deadline_path`` so every marker reader can tell a deadline kill from the
+    tool's own failure (:func:`deadline_exceeded`)."""
     grace = _JOB_KILL_GRACE_SECONDS
     return (
         "( __i=0; "
         f'while [ "$__i" -lt {int(budget_seconds)} ]; do '
         'kill -0 "$__child" 2>/dev/null || exit 0; sleep 1; __i=$((__i+1)); done; '
-        'kill -0 "$__child" 2>/dev/null && kill -TERM "$__child" 2>/dev/null; '
+        'kill -0 "$__child" 2>/dev/null && '
+        f"{{ printf '%s' {int(budget_seconds)} > {shlex.quote(deadline_path)}; "
+        'kill -TERM "$__child" 2>/dev/null; }; '
         "__i=0; "
         f'while [ "$__i" -lt {int(grace)} ]; do '
         'kill -0 "$__child" 2>/dev/null || exit 0; sleep 1; __i=$((__i+1)); done; '
@@ -388,7 +426,9 @@ def _build_job_wrapper(
     escalates to SIGKILL after the grace, so a hung run (e.g. nuclei stuck on
     template load, 0-byte output for hours) is killed AT the deadline and self-
     finalizes via the marker (the kill wait-status, which the lazy finalizer maps
-    to ``failed``) instead of surviving until a manual sweep-orphans. The
+    to a ``failed`` job and a ``timed_out`` command-run, read from the
+    ``.deadline`` marker the watchdog writes) instead of surviving until a manual
+    sweep-orphans. The
     marker is published BEFORE the watchdog is reaped so the disposition lands
     promptly; the trailing ``wait`` then reaps the watchdog so it never lingers.
 
@@ -415,7 +455,7 @@ def _build_job_wrapper(
     if budget is None:
         return f"{spawn}wait \"$__child\"; __rc=$?; {publish}"
     return (
-        f"{spawn}{_deadline_watchdog(budget)} "
+        f"{spawn}{_deadline_watchdog(budget, _deadline_marker_path(exit_path))} "
         f"wait \"$__child\"; __rc=$?; "
         f"{publish}; wait \"$__watch\" 2>/dev/null"
     )
@@ -483,6 +523,7 @@ def start_job(
             execution_policy=execution_policy,
         )
         command_run_id = int(command_row["id"])
+        emit_prior_identical_run(command_row)
         if (execution_policy or {}).get("target_facing"):
             emit_foreign_lane_recency(
                 client,
@@ -651,7 +692,20 @@ def job_list(
         client.close()
 
 
-def job_tail(job_id: int, *, follow: bool = False, config: Config | None = None) -> None:
+JOB_TAIL_DEFAULT_BYTES = 65_536
+
+
+def job_tail(
+    job_id: int,
+    *,
+    follow: bool = False,
+    offset: int | None = None,
+    max_bytes: int = JOB_TAIL_DEFAULT_BYTES,
+    config: Config | None = None,
+) -> None:
+    """Print the job's stdout: its last ``max_bytes``, or ``max_bytes`` from
+    ``offset``. What the read left out is named on stderr with the byte range
+    and the flags that read it, so stdout stays the file's own bytes."""
     cfg = config or load_config(None)
     record = job_status(job_id, config=cfg)
     stdout_path = record.get("stdout_path") or ""
@@ -663,10 +717,26 @@ def job_tail(job_id: int, *, follow: bool = False, config: Config | None = None)
             subprocess.run(["tail", "-f", str(path)], check=False)
         except FileNotFoundError as exc:
             raise AssessError(f"tail not available: {exc}") from exc
-    else:
-        if not path.is_file():
-            raise AssessError(f"stdout file not found: {path}")
-        sys.stdout.write(path.read_text(encoding="utf-8", errors="replace"))
+        return
+    if not path.is_file():
+        raise AssessError(f"stdout file not found: {path}")
+    if max_bytes <= 0:
+        raise AssessError("--max-bytes must be > 0")
+    try:
+        data, start, size = read_output_range(path, offset=offset, max_bytes=max_bytes)
+    except OSError as exc:
+        raise AssessError(f"could not read {path}: {exc}") from exc
+    sys.stdout.write(data.decode("utf-8", errors="replace"))
+    before, after = range_omission_lines(
+        start=start, end=start + len(data), size=size, path=path
+    )
+    for note in (before, after):
+        if note:
+            print(
+                f"{note} Read it with `vigil assess kali job tail {job_id} "
+                "--offset <byte> --max-bytes <n>`.",
+                file=sys.stderr,
+            )
 
 
 def _read_job_pid(container_name: str, pid_file: str) -> int | None:
@@ -686,14 +756,7 @@ def _job_pid_alive(container_name: str, pid: int) -> bool | None:
     collapsed to False: a transient docker blip during ``job_stop`` would
     otherwise mark a still-running job 'killed'. Mirrors
     ``kali_sweep_orphans._pid_alive_in_container``."""
-    result = _docker_probe(["docker", "exec", container_name, "kill", "-0", str(pid)])
-    if result is None:
-        return None
-    if result.returncode == 0:
-        return True
-    if result.returncode == 1:
-        return False
-    return None
+    return _container_pid_alive(container_name, pid)
 
 
 def _signal_job_pid(container_name: str, pid: int, signal_name: str) -> None:

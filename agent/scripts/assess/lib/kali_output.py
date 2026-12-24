@@ -17,7 +17,7 @@ import re
 import shlex
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from . import scope as scope_lib
 from .kali_tool_naming import _SHELL_BINARIES, _SHELL_C_FLAG_RE
@@ -2155,14 +2155,81 @@ def _read_proc_peak_rss(pid: int) -> Optional[int]:
 PREVIEW_MAX_BYTES = 32_768
 
 
-def _read_safely(path: Path, *, max_bytes: int = PREVIEW_MAX_BYTES) -> str:
+def command_run_range_command(run_id: Any) -> str:
+    """The command that reads any byte range of a command run's output."""
+    return (
+        f"vigil assess command-run get {run_id} --live --offset <byte> "
+        "--max-bytes <n>"
+    )
+
+
+def truncation_marker(
+    *,
+    omitted_bytes: int,
+    total_bytes: int,
+    path: Any = None,
+    run_id: Any = None,
+    where: str = "from the middle",
+) -> str:
+    """The one marker every bounded command-output view prints.
+
+    It says how much was cut and from where, names the file that keeps the
+    whole output, and, when the command run is known, the command that reads
+    any range of it.
+    """
+    text = f"[truncated {int(omitted_bytes)} of {int(total_bytes)} bytes {where}"
+    if path:
+        text += f"; full output: {path}"
+    if run_id not in (None, ""):
+        text += f"; read any range: {command_run_range_command(run_id)}"
+    return text + "]"
+
+
+def read_output_range(
+    path: Path, *, offset: int | None, max_bytes: int
+) -> tuple[bytes, int, int]:
+    """Read ``max_bytes`` of ``path`` from ``offset``, or its last ``max_bytes``.
+
+    Returns ``(data, start, size)``; raises ``OSError`` when unreadable.
+    """
+    with path.open("rb") as handle:
+        handle.seek(0, os.SEEK_END)
+        size = handle.tell()
+        start = max(0, size - max_bytes) if offset is None else min(max(0, offset), size)
+        handle.seek(start)
+        return handle.read(max(0, max_bytes)), start, size
+
+
+def range_omission_lines(
+    *, start: int, end: int, size: int, path: Any = None, run_id: Any = None
+) -> tuple[str, str]:
+    """``(before, after)`` notes for the bytes a range read left out ("" if none)."""
+    reader = f"; read another range: {command_run_range_command(run_id)}" if run_id not in (None, "") else ""
+    where = f" of {path}" if path else ""
+    before = (
+        f"[{start} earlier bytes{where} not shown (bytes 0-{start}){reader}]"
+        if start > 0
+        else ""
+    )
+    after = (
+        f"[{size - end} later bytes{where} not shown (bytes {end}-{size}){reader}]"
+        if end < size
+        else ""
+    )
+    return before, after
+
+
+def _read_safely(
+    path: Path, *, max_bytes: int = PREVIEW_MAX_BYTES, run_id: Any = None
+) -> str:
     """Return a preview of ``path`` capped at ``max_bytes``.
 
     For files smaller than ``max_bytes`` the full content is returned. For
     larger files we read ``head_budget`` bytes from the start and seek to the
     actual end-of-file for the tail — the previous implementation read
     ``max_bytes + 1`` bytes from the START and called the second half "tail",
-    which silently lied about file content past the 32K mark (ISSUE-007).
+    which silently lied about file content past the 32K mark (ISSUE-007). The
+    cut is marked by :func:`truncation_marker`.
     """
     if not path.is_file():
         return ""
@@ -2183,9 +2250,14 @@ def _read_safely(path: Path, *, max_bytes: int = PREVIEW_MAX_BYTES) -> str:
             tail = fh.read(tail_budget)
     except OSError:
         return ""
-    elided = size - len(head) - len(tail)
+    marker = truncation_marker(
+        omitted_bytes=size - len(head) - len(tail),
+        total_bytes=size,
+        path=path,
+        run_id=run_id,
+    )
     return (
         f"{head.decode('utf-8', errors='replace')}\n"
-        f"...\n[truncated {elided} bytes from middle of {size}-byte file]\n...\n"
+        f"...\n{marker}\n...\n"
         f"{tail.decode('utf-8', errors='replace')}"
     )

@@ -44,6 +44,7 @@ from assess.lib.kali_audit import (
     audit_phase_tag,
 )
 from assess.lib.kali_jobs import (
+    JOB_TAIL_DEFAULT_BYTES,
     job_list,
     job_status,
     job_stop,
@@ -106,7 +107,9 @@ def register(subparsers) -> None:
         type=int,
         default=None,
         help=(
-            "Wall-clock budget hint in seconds (audit metadata). "
+            "Hard wall-clock deadline in seconds: when it elapses the job is "
+            "sent SIGTERM, then SIGKILL after 5 s, and reads `failed` with "
+            "`deadline_exceeded: true` while its command-run reads `timed_out`. "
             f"Defaults to {_DEFAULT_JOB_TIMEOUT_SECONDS}s with a stderr warn when omitted."
         ),
     )
@@ -145,8 +148,9 @@ def register(subparsers) -> None:
             "command head is one Vigil cannot classify (a wrapper binary, a "
             "renamed HTTP client) and --identity would otherwise be refused. "
             "Same semantics as the synchronous verbs: ignored, with a stderr "
-            "line, whenever Vigil could already inject or the argv runs a shell "
-            "script FILE."
+            "line, whenever Vigil could already inject or the argv runs a "
+            "script file (`bash poc.sh`, `python3 probe.py`); use --identity-env "
+            "for a script file."
         ),
     )
     start.add_argument(
@@ -183,9 +187,28 @@ def register(subparsers) -> None:
     status_p.add_argument("job_id", type=int)
     status_p.set_defaults(func=_run_status)
 
-    tail_p = job_sub.add_parser("tail", help="Tail the job stdout file.")
+    tail_p = job_sub.add_parser(
+        "tail",
+        help=(
+            "Print the job's stdout: the last --max-bytes by default, or a range "
+            "with --offset. Bytes left out are named on stderr."
+        ),
+    )
     tail_p.add_argument("job_id", type=int)
     tail_p.add_argument("--follow", action="store_true")
+    tail_p.add_argument(
+        "--offset",
+        type=int,
+        default=None,
+        help="Start reading at this byte offset instead of showing the end.",
+    )
+    tail_p.add_argument(
+        "--max-bytes",
+        dest="max_bytes",
+        type=int,
+        default=JOB_TAIL_DEFAULT_BYTES,
+        help=f"Bytes to print (default {JOB_TAIL_DEFAULT_BYTES}).",
+    )
     tail_p.set_defaults(func=_run_tail)
 
     stop_p = job_sub.add_parser(
@@ -359,7 +382,13 @@ def _run_status(args) -> None:
 
 def _run_tail(args) -> None:
     cfg = _load_job_config(args)
-    job_tail(args.job_id, follow=bool(args.follow), config=cfg)
+    job_tail(
+        args.job_id,
+        follow=bool(args.follow),
+        offset=getattr(args, "offset", None),
+        max_bytes=int(getattr(args, "max_bytes", JOB_TAIL_DEFAULT_BYTES)),
+        config=cfg,
+    )
 
 
 def _run_stop(args) -> None:

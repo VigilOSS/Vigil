@@ -381,12 +381,13 @@ def _host_dispatch(cmd, *, intent, tool_name, technique, phase, timeout, engagem
     return SimpleNamespace(return_code=rc)
 
 
-def _exec(args, cmd, intent, tool_name, *, route="container"):
+def _exec(args, cmd, intent, tool_name, *, route="container", run_uuid=None):
     """Run a stage in-container (kali_exec) or on the host (host-exec), per *route*.
 
     The CR-16/CR-21 output-stall watchdog is applied separately by
     :func:`_brute_exec_with_stall` for the brute path; this helper is the plain
-    stage runner used by every non-brute stage.
+    stage runner used by every non-brute stage. ``run_uuid`` (container route)
+    names the run's in-container PID file before it starts.
     """
     if route == "host":
         res = _host_dispatch(
@@ -397,6 +398,7 @@ def _exec(args, cmd, intent, tool_name, *, route="container"):
         res = kali_exec(
             cmd, technique="RECON", intent=intent, probe_kind="fingerprint", phase="recon",
             timeout=int(args.stage_timeout), engagement_dir=args.engagement_dir, tool_name=tool_name,
+            run_uuid=run_uuid,
         )
     if getattr(res, "return_code", 0) not in (0, None):
         print(f"dns-discovery: {tool_name} exited {res.return_code}; continuing with partial output.", file=sys.stderr)
@@ -439,22 +441,24 @@ def _descendant_pids(root_pid: int) -> set[int]:
     return seen
 
 
-def _kill_brute_processes(route: str) -> str | None:
-    """Best-effort kill of a frozen puredns/massdns process tree so the blocking
-    brute exec returns. Returns why the container kill could not be confirmed
-    (Docker did not answer in time), else ``None``.
+def _kill_brute_processes(route: str, *, run_uuid: str = "") -> str | None:
+    """Kill the frozen brute this dns-discovery run launched, and only it, so the
+    blocking brute exec returns. Returns why the kill could not be done or
+    confirmed, else ``None``.
 
     Host route → kill ONLY the massdns/puredns processes that descend from this
     dns-discovery process (the brute this stage launched), never a host-wide
     ``pkill -f`` that would also reap a concurrent engagement's brute or an
-    unrelated operator job sharing the host. Container route → ``docker exec <c>
-    pkill`` (the runtime container is Vigil's own single-tenant container)."""
+    unrelated operator job sharing the host. Container route → the runtime is
+    shared by parallel lanes and engagements, so kill the process tree rooted at
+    this run's own recorded PID (``/tmp/vigil-pid-<run_uuid>.pid``: puredns, with
+    massdns beneath it), never by binary name."""
     targets = ("massdns", "puredns")
     try:
         if route == "host":
             descendants = _descendant_pids(os.getpid())
             if not descendants:
-                return
+                return None
             for name in targets:
                 try:
                     matched = subprocess.run(
@@ -471,19 +475,24 @@ def _kill_brute_processes(route: str) -> str | None:
                     if pid in descendants:
                         subprocess.run(["kill", "-9", str(pid)],
                                        capture_output=True, check=False, timeout=10)
-        else:
-            from assess.lib.client import default_runtime_container
-            from assess.lib.kali_runtime_exec import docker_timeout, docker_timeout_message
-            container = default_runtime_container()
-            for name in targets:
-                try:
-                    subprocess.run(["docker", "exec", container, "pkill", "-9", "-f", name],
-                                   capture_output=True, check=False, timeout=docker_timeout())
-                except subprocess.TimeoutExpired as exc:
-                    return docker_timeout_message(exc)
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return None
+            return None
+        from assess.lib.client import default_runtime_container
+        from assess.lib.kali_runtime_exec import (
+            _container_pid_file,
+            _read_container_pid,
+            _signal_tree_in_container,
+        )
+        container = default_runtime_container()
+        pid = _read_container_pid(container, run_uuid) if run_uuid else None
+        if pid is None:
+            return (
+                f"the brute's PID file ({_container_pid_file(run_uuid or '<run_uuid>')}) "
+                f"could not be read in container '{container}', so nothing was signalled; "
+                "the stage ends at --stage-timeout instead"
+            )
+        return _signal_tree_in_container(container, pid, "KILL")
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"the kill could not run: {exc}"
 
 
 def _brute_exec_with_stall(args, cmd, intent, tool_name, *, route, out_host: Path,
@@ -504,6 +513,8 @@ def _brute_exec_with_stall(args, cmd, intent, tool_name, *, route, out_host: Pat
 
     stalled = {"hit": False}
     done = threading.Event()
+    # Known before the exec starts, so the watchdog can kill exactly this run.
+    run_uuid = uuid.uuid4().hex if route != "host" else None
 
     def _watch() -> None:
         last_size = -1
@@ -520,7 +531,7 @@ def _brute_exec_with_stall(args, cmd, intent, tool_name, *, route, out_host: Pat
                 continue
             if now - last_change >= window_s:
                 stalled["hit"] = True
-                kill_failure = _kill_brute_processes(route)
+                kill_failure = _kill_brute_processes(route, run_uuid=run_uuid or "")
                 outcome = (
                     f"could not confirm the brute was killed: {kill_failure}"
                     if kill_failure
@@ -536,7 +547,7 @@ def _brute_exec_with_stall(args, cmd, intent, tool_name, *, route, out_host: Pat
     watcher = threading.Thread(target=_watch, daemon=True)
     watcher.start()
     try:
-        _exec(args, cmd, intent, tool_name, route=route)
+        _exec(args, cmd, intent, tool_name, route=route, run_uuid=run_uuid)
     finally:
         done.set()
         watcher.join(timeout=2)

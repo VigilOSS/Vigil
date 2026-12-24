@@ -7,6 +7,9 @@ from pathlib import Path
 from assess.lib.client import AssessmentClient, AssessError
 from assess.lib.config import load_config
 from assess.lib.finding_render import warn_untrusted_data
+from assess.lib.kali_output import range_omission_lines, read_output_range
+
+LIVE_DEFAULT_BYTES = 65_536
 
 
 def register(subparsers) -> None:
@@ -19,12 +22,41 @@ def register(subparsers) -> None:
     p.add_argument(
         "--live",
         action="store_true",
-        help="Read the current on-disk stdout/stderr tails instead of relying only on finalized previews.",
+        help=(
+            "Read the on-disk stdout/stderr into `live_output`: the last "
+            "--max-bytes of each by default, or a range with --offset. Bytes left "
+            "out are named inline with the range that reads them."
+        ),
+    )
+    p.add_argument(
+        "--offset",
+        type=int,
+        default=None,
+        help="With --live: start reading each stream at this byte offset.",
+    )
+    p.add_argument(
+        "--max-bytes",
+        dest="max_bytes",
+        type=int,
+        default=None,
+        help=f"With --live: bytes to read per stream (default {LIVE_DEFAULT_BYTES}).",
     )
     p.set_defaults(func=run)
 
 
 def run(args) -> None:
+    offset = getattr(args, "offset", None)
+    max_bytes = getattr(args, "max_bytes", None)
+    if not getattr(args, "live", False) and (offset is not None or max_bytes is not None):
+        raise AssessError(
+            "command-run get: --offset and --max-bytes read the on-disk output, so "
+            "they need --live (e.g. `command-run get <id> --live --offset 0 "
+            "--max-bytes 65536`)"
+        )
+    if offset is not None and offset < 0:
+        raise AssessError("command-run get: --offset must be >= 0")
+    if max_bytes is not None and max_bytes <= 0:
+        raise AssessError("command-run get: --max-bytes must be > 0")
     cfg = load_config(args.engagement_dir)
     requested_id = int(args.command_run_id)
     with AssessmentClient(cfg.base_url, cfg.engagement_key) as client:
@@ -41,17 +73,29 @@ def run(args) -> None:
         )
     if getattr(args, "live", False):
         engagement_root = Path(cfg.engagement_dir).resolve()
+        read = {
+            "engagement_root": engagement_root,
+            "run_id": requested_id,
+            "offset": offset,
+            "max_bytes": max_bytes or LIVE_DEFAULT_BYTES,
+        }
         row["live_output"] = {
-            "stdout": _tail_file(row.get("stdout_path"), engagement_root=engagement_root),
-            "stderr": _tail_file(row.get("stderr_path"), engagement_root=engagement_root),
+            "stdout": _read_live_range(row.get("stdout_path"), **read),
+            "stderr": _read_live_range(row.get("stderr_path"), **read),
         }
     warn_untrusted_data()
     print(json.dumps(row, indent=2, ensure_ascii=False))
 
 
-def _tail_file(
-    raw_path: object, *, engagement_root: Path, max_bytes: int = 65_536
+def _read_live_range(
+    raw_path: object,
+    *,
+    engagement_root: Path,
+    run_id: int,
+    offset: int | None,
+    max_bytes: int,
 ) -> str | None:
+    """A byte range of one output stream, with what it left out named inline."""
     if not raw_path:
         return None
     path = Path(str(raw_path)).resolve()
@@ -64,10 +108,13 @@ def _tail_file(
     if not any(path.is_relative_to(root) for root in allowed_roots):
         return "[refused: path is not a command-output artifact]"
     try:
-        with path.open("rb") as handle:
-            handle.seek(0, 2)
-            size = handle.tell()
-            handle.seek(max(0, size - max_bytes))
-            return handle.read().decode("utf-8", errors="replace")
-    except OSError:
-        return None
+        data, start, size = read_output_range(path, offset=offset, max_bytes=max_bytes)
+    except OSError as exc:
+        return f"[unreadable: {exc}]"
+    before, after = range_omission_lines(
+        start=start, end=start + len(data), size=size, run_id=run_id
+    )
+    text = data.decode("utf-8", errors="replace")
+    return "".join(
+        (f"{before}\n" if before else "", text, f"\n{after}" if after else "")
+    )

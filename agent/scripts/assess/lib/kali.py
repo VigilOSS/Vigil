@@ -147,7 +147,7 @@ from .kali_tool_naming import (
     _scan_inner_for_first_exec,
     _split_inner_pipeline_stages,
 )
-from .execution_recency import emit_foreign_lane_recency
+from .execution_recency import emit_foreign_lane_recency, emit_prior_identical_run
 
 # Test-mode override: when set, skips both audit POST and `docker exec` so
 # argparse round-trip tests don't require a live backend or container. The
@@ -157,6 +157,17 @@ _KALI_NOOP_ENV = "VIGIL_KALI_NOOP"
 
 
 _PROBE_EMITTING_KINDS = frozenset({"payload", "exploit", "baseline", "replay"})
+
+# A caller-supplied run_uuid names files under scans/kali and /tmp in the
+# container, so it is one plain token.
+_RUN_UUID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def run_stop_marker(stdout_path: Path) -> Path:
+    """``<run_uuid>.stop`` beside a synchronous run's spill: written by
+    ``kali stop`` before it signals the run, read by the run's recorder so the
+    row says ``killed`` rather than the signal's exit status."""
+    return stdout_path.with_suffix(".stop")
 
 _NON_WEB_ENGAGEMENT_TYPES = frozenset({"code", "blue", "offensive"})
 
@@ -254,7 +265,8 @@ def _emit_probe_run(
       * WEB-ONLY GUARD: skip unless the engagement has a web track — no
         cross-track bleed onto code/blue engagements that have no declared HTTP host scope.
       * Only for a REAL test (probe_kind ∈ payload/exploit/baseline/replay);
-        fingerprint/cleanup never emit.
+        fingerprint/cleanup never emit. A fingerprint run under a vuln-class
+        technique says so on stderr, because the caller expected coverage.
       * attack_family = TECHNIQUE_TO_CLASS[technique]; if None (operational
         technique like RECON/FUZZ/HEALTH) there is no vuln class to attribute,
         so SKIP — never invent a class.
@@ -289,9 +301,17 @@ def _emit_probe_run(
     try:
         if str(engagement_type or "").lower() in _NON_WEB_ENGAGEMENT_TYPES:
             return
-        if probe_kind not in _PROBE_EMITTING_KINDS:
-            return
         attack_family = vuln_taxonomy.TECHNIQUE_TO_CLASS.get(technique)
+        if probe_kind not in _PROBE_EMITTING_KINDS:
+            if probe_kind == "fingerprint" and attack_family is not None:
+                print(
+                    f"note: no probe row recorded: `--probe-kind fingerprint` never "
+                    f"credits {attack_family} coverage. Use `--probe-kind baseline` "
+                    "for the unmodified control request and `--probe-kind payload` "
+                    "for a crafted input that tests the class.",
+                    file=sys.stderr,
+                )
+            return
         if attack_family is None:
             return
         if timed_out:
@@ -679,17 +699,10 @@ def _warn_degraded_identity(material: dict) -> None:
     if state not in _IDENTITY_STATES_ADVISORY:
         return
     name = str(material.get("identity_name") or "").strip()
-    detail = (
-        "an age backstop, NOT a failed probe — nothing has observed this "
-        "session failing"
-    )
     print(
         f"warning: identity '{name or '(unnamed)'}' is in state '{state}' "
-        f"({_identity_age_text(material)}); {detail}. Replaying it anyway — "
-        "do NOT fall back to a hand-written `-H \"Cookie: ...\"` header, which "
-        "records the run as auth_context=anonymous and destroys the "
-        "cross-identity evidence the depth ledger credits. Confirm or refresh "
-        f"it with: {_identity_probe_recovery_command(name)}",
+        f"({_identity_age_text(material)}; set by age, no probe has failed); "
+        f"replaying it. Confirm or refresh: {_identity_probe_recovery_command(name)}",
         file=sys.stderr,
     )
 
@@ -736,6 +749,15 @@ def identity_refusal_detail(identity: str, material: dict) -> str:
     )
 
 
+def _script_identity_env_remedy(identity: str) -> str:
+    """The carrier that does reach a script file: the --identity-env exports."""
+    return (
+        f"Pass `--identity-env A={identity}` instead of --identity and have the "
+        "script send `$VIGIL_HEADERS_A` (or `$VIGIL_COOKIE_A` / `$VIGIL_AUTH_A`) "
+        "on its requests; the run is then recorded as that identity"
+    )
+
+
 def identity_argv_shape_detail(identity: str, tool_name: str, cmd: list[str]) -> str:
     """Explain a refusal caused by the ARGV SHAPE rather than the stored material.
 
@@ -750,17 +772,20 @@ def identity_argv_shape_detail(identity: str, tool_name: str, cmd: list[str]) ->
     injectable = ", ".join(
         sorted(set(_REQUIRED_HEADER_INJECTABLE) | set(_REQUIRED_HEADER_FLAG_SPECS))
     )
-    script = shell_script_file_argv(cmd)
+    script = interpreter_script_argv(cmd)
     if script:
+        inline = (
+            ", or re-run its requests inline as `bash -c '<the curl commands>'`, "
+            "which injects into each sub-command"
+            if shell_script_file_argv(cmd)
+            else ""
+        )
         return (
-            f"the argv runs a shell SCRIPT FILE ('{script}'), not a command "
-            "string: the injector rewrites the requests inside a `-c` script, and "
-            "Vigil deliberately never reads a .sh off disk. Appending a header "
-            "flag here would land on the script as $1/$2 and never reach its "
-            f"requests, so identity '{identity}' has nowhere to go — the stored "
-            "material itself is fine. Re-run the script's requests inline as "
-            "`bash -c '<the curl commands>'`, which injects into each sub-command "
-            "(`--identity-target` cannot rescue this shape)"
+            f"the argv runs a SCRIPT FILE ('{script}'): an appended header flag "
+            "would become the script's own argument and never reach its requests, "
+            f"so identity '{identity}' has nowhere to go — the stored material "
+            "itself is fine. " + _script_identity_env_remedy(identity) + inline
+            + " (`--identity-target` cannot rescue this shape)"
         )
     body_gap = shell_script_body_gap(cmd)
     if body_gap:
@@ -1068,8 +1093,9 @@ def _identity_injection_tool(
     escape hatch for an unclassifiable command head (a wrapper binary, a renamed
     HTTP client), never a way to override a tool Vigil already handles — aiming
     ``--identity-target curl`` at an arjun run would append a ``-H`` arjun
-    rejects. It is likewise ignored for a shell SCRIPT FILE, where the appended
-    flag becomes the script's ``$1``/``$2``: honouring it there would stamp
+    rejects. It is likewise ignored for a SCRIPT FILE on any interpreter (``bash
+    poc.sh``, ``python3 probe.py``), where the appended flag becomes the script's
+    own argument: honouring it there would stamp
     ``auth_context=<identity>`` on a request that never carried the credential,
     which is strictly worse than the refusal it was meant to avoid.
 
@@ -1080,7 +1106,7 @@ def _identity_injection_tool(
     if not target:
         return tool_name
     known = set(_REQUIRED_HEADER_INJECTABLE) | set(_REQUIRED_HEADER_FLAG_SPECS)
-    script = shell_script_file_argv(cmd)
+    script = interpreter_script_argv(cmd)
     if target not in known:
         reason = (
             f"'{target}' is not a header-injectable tool; known targets: "
@@ -1100,9 +1126,10 @@ def _identity_injection_tool(
         reason = f"Vigil already knows how to inject into '{tool_name}' on this argv"
     elif script:
         reason = (
-            f"the argv runs a shell script FILE ('{script}'), so an appended header "
-            "flag would become the script's $1/$2 instead of reaching its requests "
-            "— inline them as `bash -c '<the curl commands>'` instead"
+            f"the argv runs a script FILE ('{script}'), so an appended header flag "
+            "would become the script's own argument instead of reaching its "
+            "requests — use `--identity-env A=<identity>` and send "
+            "`$VIGIL_HEADERS_A` from the script"
         )
     else:
         print(
@@ -2324,12 +2351,17 @@ def kali_exec(
     nuclei_oob_explicit: bool = False,
     prepared_auth_context: str | None = None,
     no_target_requests: str = "",
+    run_uuid: str | None = None,
 ) -> KaliResult:
     """Run `cmd` inside the runtime container with full audit recording.
 
     The pre-exec audit row is written before docker-exec starts so a crash
     leaves a `running` row that can be reaped by orphan-sweep tooling.
     Stdout/stderr stream to disk from line 1 — never buffered in memory.
+
+    ``run_uuid`` lets a caller that must signal this run while it is still
+    executing (dns-discovery's stall watchdog) know the id of its in-container
+    PID file up front; omitted, a fresh one is generated.
     """
     # Resolve the container name at call time (not import time) so a
     # VIGIL_RUNTIME_CONTAINER set after this module was imported — or by a test
@@ -2356,7 +2388,9 @@ def kali_exec(
         agent_name=resolved_agent,
     )
 
-    run_uuid = uuid.uuid4().hex
+    if run_uuid is not None and not _RUN_UUID_RE.fullmatch(run_uuid):
+        raise AssessError(f"run_uuid {run_uuid!r} must be 1-64 characters of [A-Za-z0-9_-]")
+    run_uuid = run_uuid or uuid.uuid4().hex
     out_dir = eng_dir / "scans" / "kali"
     out_dir.mkdir(parents=True, exist_ok=True)
     stdout_path = out_dir / f"{run_uuid}.out"
@@ -2539,6 +2573,8 @@ def kali_exec(
                     f"is still in flight.",
                     file=sys.stderr,
                 )
+            if not force:
+                emit_prior_identical_run(row)
         except AssessError as exc:
             print(
                 f"warning: pre-exec audit POST failed: {exc}; refusing target execution.",
@@ -2593,7 +2629,7 @@ def kali_exec(
                         return_code=signal_return_code,
                         ended_at_iso=_utcnow_iso(),
                         duration_ms=elapsed * 1000,
-                        stdout_preview=_read_safely(stdout_path),
+                        stdout_preview=_read_safely(stdout_path, run_id=run_id),
                         stderr_preview=(
                             f"killed by caller signal {name} after {elapsed}s"
                         ),
@@ -2730,8 +2766,8 @@ def kali_exec(
             if proc_peak is not None:
                 a_peak_rss = proc_peak
 
-            a_stdout_preview = _read_safely(stdout_path)
-            a_stderr_preview = _read_safely(stderr_path)
+            a_stdout_preview = _read_safely(stdout_path, run_id=run_id)
+            a_stderr_preview = _read_safely(stderr_path, run_id=run_id)
 
             if a_timed_out and (a_stdout_preview or a_stderr_preview):
                 a_partial = True
@@ -2764,6 +2800,8 @@ def kali_exec(
             is_http_prober(derived_tool_name)
             and output_describes_one_exchange(cmd)
             and kali_resolve.is_pin_eligible_runtime()
+            # A run `kali stop` ended is not a transport failure to retry.
+            and not run_stop_marker(stdout_path).is_file()
         ):
             is_te, te_detail = detect_transport_error(
                 tool_name=derived_tool_name,
@@ -2936,7 +2974,7 @@ def kali_exec(
         ended_at_iso = _utcnow_iso()
         duration_ms = int((time.monotonic() - started_monotonic) * 1000)
 
-        if return_code is None:
+        if return_code is None or run_stop_marker(stdout_path).is_file():
             terminal_status = "killed"
         elif timed_out:
             terminal_status = "timed_out"
@@ -3154,4 +3192,5 @@ __all__ = [
     "resolve_identity_env",
     # Public surface
     "kali_exec",
+    "run_stop_marker",
 ]

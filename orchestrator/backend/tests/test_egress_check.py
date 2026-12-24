@@ -53,7 +53,7 @@ def _cfg(tmp_path):
     return SimpleNamespace(base_url="http://x", engagement_key=ENG_KEY, engagement_dir=str(tmp_path))
 
 
-def _wire(monkeypatch, mod, tmp_path, probe_lines: str, artifact_response=None):
+def _wire(monkeypatch, mod, tmp_path, probe_lines: str, artifact_response=None, history=()):
     monkeypatch.setattr(mod, "load_config", lambda flag: _cfg(tmp_path))
     recorded = {}
 
@@ -81,6 +81,11 @@ def _wire(monkeypatch, mod, tmp_path, probe_lines: str, artifact_response=None):
         def record_decision(self, payload):
             recorded["decision"] = payload
             return {"id": 1}
+        def list_all_decisions(self, **filters):
+            recorded.setdefault("history_reads", []).append(filters)
+            if isinstance(history, Exception):
+                raise history
+            return list(history)
         def close(self): pass
         def __enter__(self):
             return self
@@ -334,3 +339,130 @@ def test_no_record_skips_decision_but_writes_blocked_file(monkeypatch, tmp_path,
     mod.run(_args(tmp_path, no_record=True))
     assert "decision" not in recorded                          # --no-record honored
     assert (tmp_path / "blocked.txt").read_text().split() == ["a.example.com", "b.example.com"]
+
+
+# ── re-sample rule: a first blackhole asks for a re-run; a second surfaces the checkpoint ──
+
+_BLACKHOLE_PROBE = "example.com 200 0.04 1.2.3.4\na.example.com 000 0.0 \nb.example.com 000 0.0 \n"
+
+
+def _prior(verdict, created_at, *, cluster="dla", decision_id=1):
+    return {
+        "id": decision_id,
+        "kind": "egress_decision",
+        "created_at": created_at,
+        "payload": {"subtype": "connectivity_check", "cluster": cluster, "verdict": verdict},
+    }
+
+
+def _freeze_now(monkeypatch, mod, iso):
+    from datetime import datetime
+
+    frozen = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    monkeypatch.setattr(mod, "_utcnow", lambda: frozen)
+
+
+def test_first_blackhole_prints_the_resample_time_and_is_not_checkpoint_due(
+    monkeypatch, tmp_path, capsys, mod
+):
+    _freeze_now(monkeypatch, mod, "2026-07-03T12:00:00Z")
+    recorded = _wire(
+        monkeypatch, mod, tmp_path, _BLACKHOLE_PROBE,
+        history=[_prior("cluster_blackholed", "2026-07-03T09:00:00Z", cluster="other")],
+    )
+    mod.run(_args(tmp_path))
+    captured = capsys.readouterr()
+    assert recorded["history_reads"] == [{"kind": "egress_decision"}]
+    payload = recorded["decision"]["payload"]
+    assert payload["checkpoint_due"] is False
+    assert payload["resample"] == {
+        "observation": "first",
+        "first_observed_at": "2026-07-03T12:00:00Z",
+        "resample_after": "2026-07-03T12:05:00Z",
+    }
+    assert "checkpoint_due=false" in captured.out
+    assert "2026-07-03T12:05:00Z" in captured.err
+    assert "re-run" in captured.err
+    # stdout carries only the verdict line; the notice is on stderr.
+    assert len(captured.out.strip().splitlines()) == 1
+
+
+def test_second_blackhole_after_the_window_marks_the_checkpoint_due(
+    monkeypatch, tmp_path, capsys, mod
+):
+    _freeze_now(monkeypatch, mod, "2026-07-03T12:07:00Z")
+    recorded = _wire(
+        monkeypatch, mod, tmp_path, _BLACKHOLE_PROBE,
+        history=[
+            _prior("cluster_blackholed", "2026-07-03T12:00:00Z", decision_id=2),
+            _prior("reachable", "2026-07-03T08:00:00Z", decision_id=1),
+        ],
+    )
+    mod.run(_args(tmp_path))
+    captured = capsys.readouterr()
+    payload = recorded["decision"]["payload"]
+    assert payload["checkpoint_due"] is True
+    assert payload["resample"]["observation"] == "confirmed"
+    assert payload["resample"]["first_observed_at"] == "2026-07-03T12:00:00Z"
+    assert "checkpoint_due=true" in captured.out
+    assert "cdn-ip-blocking.md" in captured.err
+
+
+def test_a_resample_inside_the_window_repeats_the_rerun_time(monkeypatch, tmp_path, capsys, mod):
+    _freeze_now(monkeypatch, mod, "2026-07-03T12:02:00Z")
+    recorded = _wire(
+        monkeypatch, mod, tmp_path, _BLACKHOLE_PROBE,
+        history=[_prior("cluster_blackholed", "2026-07-03T12:00:00Z")],
+    )
+    mod.run(_args(tmp_path))
+    captured = capsys.readouterr()
+    payload = recorded["decision"]["payload"]
+    assert payload["checkpoint_due"] is False
+    assert payload["resample"]["observation"] == "early_resample"
+    assert payload["resample"]["resample_after"] == "2026-07-03T12:05:00Z"
+    assert "2026-07-03T12:05:00Z" in captured.err
+
+
+def test_an_intervening_non_blackhole_verdict_restarts_the_window(
+    monkeypatch, tmp_path, capsys, mod
+):
+    _freeze_now(monkeypatch, mod, "2026-07-03T12:30:00Z")
+    recorded = _wire(
+        monkeypatch, mod, tmp_path, _BLACKHOLE_PROBE,
+        history=[
+            _prior("reachable", "2026-07-03T12:10:00Z", decision_id=2),
+            _prior("cluster_blackholed", "2026-07-03T12:00:00Z", decision_id=1),
+        ],
+    )
+    mod.run(_args(tmp_path))
+    payload = recorded["decision"]["payload"]
+    assert payload["checkpoint_due"] is False
+    assert payload["resample"]["observation"] == "first"
+    assert payload["resample"]["resample_after"] == "2026-07-03T12:35:00Z"
+
+
+def test_an_unreadable_history_is_said_and_never_marks_the_checkpoint_due(
+    monkeypatch, tmp_path, capsys, mod
+):
+    _freeze_now(monkeypatch, mod, "2026-07-03T12:00:00Z")
+    recorded = _wire(
+        monkeypatch, mod, tmp_path, _BLACKHOLE_PROBE, history=mod.AssessError("backend down")
+    )
+    mod.run(_args(tmp_path))
+    captured = capsys.readouterr()
+    payload = recorded["decision"]["payload"]
+    assert payload["checkpoint_due"] is False
+    assert payload["resample"]["observation"] == "history_unavailable"
+    assert "backend down" in captured.err
+    assert "2026-07-03T12:05:00Z" in captured.err
+
+
+def test_a_reachable_verdict_reads_no_history_and_is_not_checkpoint_due(
+    monkeypatch, tmp_path, capsys, mod
+):
+    probe = "example.com 200 0.04 1.2.3.4\na.example.com 200 0.03 5.6.7.8\nb.example.com 200 0.03 5.6.7.9\n"
+    recorded = _wire(monkeypatch, mod, tmp_path, probe)
+    mod.run(_args(tmp_path))
+    assert "history_reads" not in recorded
+    assert recorded["decision"]["payload"]["checkpoint_due"] is False
+    assert "resample" not in recorded["decision"]["payload"]

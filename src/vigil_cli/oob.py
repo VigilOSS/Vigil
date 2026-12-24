@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -1085,6 +1086,61 @@ class OobInteraction:
     observed_at: str
     raw_line: str
     nonce: str = ""
+
+
+# A callback from one of these source classes came from the operator side of the
+# wire (the Kali runtime, its Docker network or the host resolving the payload
+# itself), not from the target reaching out.
+SELF_RESOLUTION_SOURCE_CLASSES = frozenset({"private", "loopback", "link_local"})
+SELF_RESOLUTION_MARKER = "(private/runtime source: likely self-resolution)"
+
+# RFC 1918 plus IPv6 unique-local. Docker's default bridge and address pools
+# (172.17.0.0/16 onward, 192.168.0.0/16) and Docker Desktop's VM network sit
+# inside these. Spelled out rather than read from ``is_private``, which also
+# covers the documentation and benchmarking ranges a public source can use.
+_PRIVATE_NETWORKS = tuple(
+    ipaddress.ip_network(cidr)
+    for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+)
+
+
+def _parse_source_ip(address: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    raw = (address or "").strip()
+    if raw.startswith("[") and "]" in raw:
+        raw = raw[1:raw.index("]")]
+    elif raw.count(":") == 1:
+        raw = raw.split(":", 1)[0]  # IPv4 host:port
+    try:
+        ip = ipaddress.ip_address(raw)
+    except ValueError:
+        return None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    return ip
+
+
+def classify_source_address(address: str) -> str:
+    """Classify a callback's remote address: ``loopback``, ``link_local``,
+    ``private`` (RFC 1918 / unique-local, Docker bridges included), ``public``,
+    or ``unknown`` when it is empty or not an IP address.
+
+    The first three are :data:`SELF_RESOLUTION_SOURCE_CLASSES`: a hit from them
+    is most likely the runtime resolving or fetching its own payload."""
+    ip = _parse_source_ip(address)
+    if ip is None:
+        return "unknown"
+    if ip.is_loopback:
+        return "loopback"
+    if ip.is_link_local:
+        return "link_local"
+    if any(ip.version == net.version and ip in net for net in _PRIVATE_NETWORKS):
+        return "private"
+    return "public"
+
+
+def self_resolution_suffix(source_class: str) -> str:
+    """The text-output marker for a hit whose source class is self-resolution."""
+    return f" {SELF_RESOLUTION_MARKER}" if source_class in SELF_RESOLUTION_SOURCE_CLASSES else ""
 
 
 # Prefix stamped on the throwaway markers :func:`verify_oob_channel` mints. Its

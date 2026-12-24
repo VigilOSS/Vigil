@@ -1,13 +1,13 @@
-"""Non-blocking cross-lane activity context for target-facing executions."""
+"""Non-blocking activity context for target-facing executions: other lanes'
+recent target-facing commands, and an earlier identical run of this command."""
 from __future__ import annotations
 
+import sys
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlencode
 
-from .run_notices import emit_once, in_scope
-
-_REPEAT_NOTE = "; not repeated for the rest of this run unless the reading changes"
+from .run_notices import emit_once
 
 
 def _parse_time(value: Any) -> datetime | None:
@@ -34,12 +34,12 @@ def emit_foreign_lane_recency(
     the all-history aggregate so this pre-command advisory never replays
     command-run list pages.
 
-    Inside a run scope (``run_notices.notice_scope``: a recon job and its
-    stages) the line prints once per distinct reading — the foreign count and
-    latest start time — so it repeats only when another lane's activity
-    actually changed, and the first line says so.
+    A reading with no foreign-lane command prints nothing: there is nothing to
+    coordinate with. Inside one invocation (``run_notices.notice_scope``: a
+    fan-out verb, or a recon job and its stages) an unchanged reading — the same
+    foreign count and latest start time — prints once, because repeating it
+    adds nothing; a changed reading prints again.
     """
-    note = _REPEAT_NOTE if in_scope() else ""
     try:
         payload = client.get(
             "command-runs/foreign-lane-recency?"
@@ -62,17 +62,12 @@ def emit_foreign_lane_recency(
         emit_once(
             f"foreign-lane-recency-unavailable:{exc}",
             f"target concurrency advisory unavailable: {exc}; proceeding without "
-            f"a reservation or rate-enforcement claim{note}",
+            "a reservation or rate-enforcement claim",
         )
         return
 
     reading_key = f"foreign-lane-recency:{foreign_count}:{latest_raw}"
     if not foreign_count:
-        emit_once(
-            reading_key,
-            "target concurrency advisory: no foreign-lane target-facing commands "
-            f"recorded (all history); advisory only; no reservation or rate enforcement{note}",
-        )
         return
     if latest is None:
         latest_text = "latest time unavailable"
@@ -83,5 +78,26 @@ def emit_foreign_lane_recency(
         reading_key,
         "target concurrency advisory: "
         f"{foreign_count} foreign-lane target-facing command(s) recorded (all history); "
-        f"{latest_text}; advisory only; no reservation or rate enforcement{note}",
+        f"{latest_text}; advisory only; no reservation or rate enforcement",
+    )
+
+
+def emit_prior_identical_run(row: dict[str, Any]) -> None:
+    """Say, before the run starts, that this exact command already finished
+    against the same host (``prior_identical_run`` on the pre-exec row).
+
+    Advisory only: the run proceeds. An identical command against identical
+    input adds no coverage, but a verifier may re-run one for its own receipt.
+    """
+    prior = row.get("prior_identical_run") if isinstance(row, dict) else None
+    if not isinstance(prior, dict) or prior.get("id") is None:
+        return
+    host = str(row.get("target_host") or "").strip()
+    against = f" against {host}" if host else ""
+    print(
+        f"note: this exact command already ran{against} as command run {prior['id']} "
+        f"({prior.get('status')}, rc={prior.get('return_code')}, "
+        f"{prior.get('created_at')}, by {prior.get('agent_name') or 'unknown'}); "
+        f"running it again. `vigil assess command-run get {prior['id']}` shows that result.",
+        file=sys.stderr,
     )

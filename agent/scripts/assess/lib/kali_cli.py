@@ -93,12 +93,18 @@ class ScopedErrorParser(argparse.ArgumentParser):
         super().error(message)
 
 
+# The wall-clock budget a synchronous kali verb runs with when --timeout is
+# omitted: well under the 600 s blocking-call ceiling the contracts teach.
+DEFAULT_KALI_TIMEOUT_S = 300
+
+
 def add_required_kali_flags(parser) -> None:
     """Register the audit/lifecycle flags every kali_* subcommand needs.
 
-    Every flag here is intentionally ``required=True`` so the audit context
-    cannot be omitted. Per-tool flags layer on top via the calling
-    subcommand's argparse spec.
+    The audit context (``--technique``, ``--intent``, ``--probe-kind``,
+    ``--phase``) is ``required=True`` so it cannot be omitted. ``--timeout``
+    defaults to :data:`DEFAULT_KALI_TIMEOUT_S`. Per-tool flags layer on top via
+    the calling subcommand's argparse spec.
     """
     parser.add_argument(
         "--technique",
@@ -120,7 +126,12 @@ def add_required_kali_flags(parser) -> None:
         dest="probe_kind",
         type=str.lower,
         choices=list(PROBE_KIND_ENUM) if PROBE_KIND_ENUM else None,
-        help="fingerprint | baseline | payload | exploit | replay | cleanup (case-insensitive)",
+        help=(
+            "fingerprint | baseline | payload | exploit | replay | cleanup "
+            "(case-insensitive). baseline, payload, exploit and replay record a "
+            "probe row that can credit the --technique's vuln-class coverage; "
+            "fingerprint and cleanup never do."
+        ),
     )
     parser.add_argument(
         "--phase",
@@ -140,10 +151,11 @@ def add_required_kali_flags(parser) -> None:
     )
     parser.add_argument(
         "--timeout",
-        required=True,
         type=int,
+        default=DEFAULT_KALI_TIMEOUT_S,
         help=(
-            "Wall-clock budget in seconds; keep it at 600 or less so the run ends "
+            f"Wall-clock budget in seconds (default {DEFAULT_KALI_TIMEOUT_S}); "
+            "keep it at 600 or less so the run ends "
             "before the agent-harness ceiling (work that cannot fit is an operator "
             "`kali job`). Must not exceed the caller's own ceiling when "
             f"{_CALLER_TIMEOUT_ENV} is exported — a run that outlives its caller "
@@ -154,9 +166,10 @@ def add_required_kali_flags(parser) -> None:
         "--force",
         action="store_true",
         help=(
-            "Suppress the dedup warning entirely. The subprocess still runs in either "
-            "case — dedup hits no longer block, only warn — but --force also tells the "
-            "backend to skip the supersede-link record on the new row."
+            "Suppress the dedup warning and the note that this exact command already "
+            "ran against the same host. The subprocess still runs in either case — "
+            "neither blocks — but --force also tells the backend to skip the "
+            "supersede-link record on the new row."
         ),
     )
     add_agent_id_argument(parser, dest="kali_agent_id")
@@ -184,8 +197,8 @@ def add_required_kali_flags(parser) -> None:
             "'Header: value'), VIGIL_COOKIE_<NAME> and VIGIL_AUTH_<NAME>. "
             "Repeatable, and the ONLY way to run one command as TWO identities "
             "— which is what every access-control proof needs. Also the only "
-            "carrier that reaches a shell SCRIPT FILE, where an appended -H "
-            "would become the script's $1. Every named identity is recorded in "
+            "carrier that reaches a SCRIPT FILE (shell or interpreter), where an "
+            "appended -H would become the script's argument. Every named identity is recorded in "
             "the row's auth_context (sorted, comma-joined), so a two-identity "
             "proof is credited as one. Example: --identity-env ADMIN=org2_admin "
             "--identity-env MEMBER=lowpriv, then "
@@ -210,9 +223,10 @@ def add_required_kali_flags(parser) -> None:
             "Name the tool whose header convention this argv follows, when the "
             "command head is one Vigil cannot classify (a wrapper binary, a "
             "renamed HTTP client) and --identity would otherwise be refused. "
-            "Ignored for a `bash /path/script.sh` shape, where an appended flag "
-            "would become the script's $1 — inline those requests as "
-            "`bash -c '<curl …>'` instead."
+            "Ignored for a script-file argv (`bash poc.sh`, `python3 probe.py`), "
+            "where an appended flag would become the script's own argument: "
+            "pass --identity-env NAME=IDENTITY and send $VIGIL_HEADERS_NAME from "
+            "the script instead."
         ),
     )
     parser.add_argument(

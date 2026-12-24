@@ -394,7 +394,9 @@ def _preflight_list_sweep(args, cmd: list[str], total: int, exec_kwargs: dict) -
     except (TypeError, ValueError):
         wall = 0
     if wall <= 0 or estimate <= wall:
-        print(f"nuclei: pre-flight floor: {basis}; fits --timeout {wall}s.", file=sys.stderr)
+        if templates is None:
+            # The count failed, so "fits" rests on a one-round-per-host guess.
+            print(f"nuclei: pre-flight floor: {basis}; fits --timeout {wall}s.", file=sys.stderr)
         return
     lists = math.ceil(estimate / wall)
     per_list = math.ceil(total / lists)
@@ -547,9 +549,8 @@ def run(args) -> None:
     elif not _operator_passed_exclude_tags(args):
         cmd.extend(["-exclude-tags", _DEFAULT_EXCLUDE_TAGS])
         print(
-            f"nuclei: injected default -exclude-tags '{_DEFAULT_EXCLUDE_TAGS}' "
-            "(politeness/safety; pass your own -exclude-tags to override). The "
-            "resolved_argv in the result shows the full command that ran.",
+            f"nuclei: default -exclude-tags '{_DEFAULT_EXCLUDE_TAGS}' applied; "
+            "pass -exclude-tags to override.",
             file=sys.stderr,
         )
     if args.automatic_scan:

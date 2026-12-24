@@ -103,3 +103,23 @@ def test_run_with_no_single_target_emits_no_probe_row_and_says_so(capsys) -> Non
     err = capsys.readouterr().err
     assert "no probe row" in err
     assert "record-probe" in err
+
+
+def test_fingerprint_run_of_a_class_technique_says_it_credits_no_coverage(capsys) -> None:
+    client = _RecordingClient()
+
+    _emit(client, technique="CORS", probe_kind="fingerprint")
+
+    assert client.payloads == []
+    err = capsys.readouterr().err
+    assert "no probe row" in err and "fingerprint" in err
+    assert "--probe-kind payload" in err and "baseline" in err
+
+
+def test_fingerprint_run_of_an_operational_technique_stays_quiet(capsys) -> None:
+    client = _RecordingClient()
+
+    _emit(client, technique="RECON", probe_kind="fingerprint")
+
+    assert client.payloads == []
+    assert capsys.readouterr().err == ""

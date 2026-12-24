@@ -143,8 +143,25 @@ def test_required_flag_messages_name_missing_flags(capsys):
     with pytest.raises(SystemExit):
         cli.main(["kali", "nmap-scan", "--target", "x"])
     err = capsys.readouterr().err
-    for flag in ("--technique", "--intent", "--probe-kind", "--phase", "--timeout"):
+    for flag in ("--technique", "--intent", "--probe-kind", "--phase"):
         assert flag in err, f"argparse error must call out missing {flag}"
+
+
+def test_kali_verb_timeout_defaults_to_300_seconds(monkeypatch, capsys):
+    """An omitted --timeout runs with the 300 s default instead of a refusal."""
+    captured = _patch_kali_exec(monkeypatch, "assess.commands.kali_nmap")
+    cli = _import("assess.cli")
+    try:
+        cli.main(
+            [
+                "kali", "nmap-scan", "--target", "10.0.0.1",
+                "--technique", "RECON", "--intent", "baseline",
+                "--probe-kind", "fingerprint", "--phase", "recon",
+            ]
+        )
+    except SystemExit as exc:
+        assert exc.code in (0, None), capsys.readouterr().err
+    assert captured["kwargs"]["timeout"] == 300
 
 
 @pytest.mark.parametrize(
@@ -274,6 +291,14 @@ def test_verb_translates_argv_into_underlying_command(
         "assess.commands.kali_httpx",
         "assess.commands.kali_sqlmap",
     )
+    # A bridged Linux runtime, where nmap-scan admits a raw SYN scan.
+    runtime_route = _import("assess.lib.runtime_route")
+    monkeypatch.setattr(
+        runtime_route,
+        "detect_runtime",
+        lambda *a, **k: SimpleNamespace(is_docker_desktop=False, platform="linux", recommended="container"),
+    )
+    monkeypatch.setattr(runtime_route, "_docker_info_text", lambda *a, **k: "")
 
     cli.main(["kali", verb, *argv])
     cmd = captured["cmd"]
@@ -1415,7 +1440,7 @@ def test_kali_exec_timeout_kills_process_group_and_marks_timed_out(
     # Simulate stdout/stderr having been written to so partial_results gets set.
     out_dir = fake_engagement / "scans" / "kali"
     out_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(kali, "_read_safely", lambda path: "partial bytes captured\n")
+    monkeypatch.setattr(kali, "_read_safely", lambda path, **_kw: "partial bytes captured\n")
 
     result = _recon_exec(
         kali, fake_engagement, ["nuclei", "-l", "hosts.txt"], "long-running sweep", timeout=1, tool_name="nuclei"
@@ -1624,7 +1649,7 @@ def test_b1_timeout_cascade_kills_in_container_pid_then_host_pgid(
             return -signal.SIGKILL
 
     monkeypatch.setattr(kali.subprocess, "Popen", lambda *a, **k: _SlowPopen())
-    monkeypatch.setattr(kali, "_read_safely", lambda path: "")
+    monkeypatch.setattr(kali, "_read_safely", lambda path, **_kw: "")
 
     kali.kali_exec(
         ["sqlmap", "-u", "https://x/?id=1", "--batch"],
@@ -1688,7 +1713,7 @@ def test_b1_timeout_without_pid_file_uses_host_kill_only(
             return -signal.SIGTERM
 
     monkeypatch.setattr(kali.subprocess, "Popen", lambda *a, **k: _SlowPopen())
-    monkeypatch.setattr(kali, "_read_safely", lambda path: "")
+    monkeypatch.setattr(kali, "_read_safely", lambda path, **_kw: "")
 
     _recon_exec(
         kali, fake_engagement, ["nuclei", "-l", "hosts.txt"], "b1 missing pid file fallback", timeout=1, tool_name="nuclei"
@@ -3275,7 +3300,11 @@ def test_kali_job_start_warns_when_timeout_omitted(
     ("argv", "helper_name", "expected_call"),
     [
         (["status", "7"], "job_status", {"job_id": 7}),
-        (["tail", "7"], "job_tail", {"job_id": 7, "follow": False}),
+        (
+            ["tail", "7", "--offset", "10", "--max-bytes", "20"],
+            "job_tail",
+            {"job_id": 7, "follow": False, "offset": 10, "max_bytes": 20},
+        ),
         (["stop", "7"], "job_stop", {"job_id": 7, "container_name": "vigil"}),
         (["list", "--status", "running"], "job_list", {"status_value": "running", "parent_run_id": None}),
     ],
@@ -3305,8 +3334,11 @@ def test_kali_job_actions_thread_explicit_engagement_dir(
         captured["call"] = {"job_id": job_id, "config": config}
         return {"id": job_id, "status": "running"}
 
-    def fake_job_tail(job_id, *, follow=False, config=None):
-        captured["call"] = {"job_id": job_id, "follow": follow, "config": config}
+    def fake_job_tail(job_id, *, follow=False, offset=None, max_bytes=None, config=None):
+        captured["call"] = {
+            "job_id": job_id, "follow": follow, "offset": offset,
+            "max_bytes": max_bytes, "config": config,
+        }
 
     def fake_job_stop(job_id, *, container_name="vigil", config=None):
         captured["call"] = {"job_id": job_id, "container_name": container_name, "config": config}
@@ -5156,7 +5188,7 @@ def test_read_safely_seeks_to_end_for_true_tail(tmp_path):
     # The tail half must reach the actual end. We also assert the preview
     # contains the truncation banner so the operator knows bytes were elided.
     assert "[truncated" in preview
-    assert "from middle of" in preview
+    assert "bytes from the middle" in preview and str(path) in preview
     # An early line that is NOT in the head budget (16K) should not appear.
     # Each line is ~30 bytes; 16K / 30 ~= 545 lines, so line 000800 is past
     # the head budget but well before the tail half — it must not be in the
@@ -5329,7 +5361,7 @@ def _run_emit_case(
         monkeypatch.setattr(
             kali,
             "_read_safely",
-            lambda path: stdout_preview if str(path).endswith(".out") else "",
+            lambda path, **_kw: stdout_preview if str(path).endswith(".out") else "",
         )
     if engagement_type is not None:
         (fake_engagement / "scope.json").write_text(

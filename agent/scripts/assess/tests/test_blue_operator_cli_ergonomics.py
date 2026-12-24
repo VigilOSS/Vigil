@@ -632,3 +632,61 @@ def test_blue_complete_refuses_evidence_whose_path_only_mentions_report(path) ->
 def test_blue_complete_refuses_report_md_registered_under_another_kind() -> None:
     kinds = _complete_blocker_kinds([{"kind": "report", "relative_path": "report.md"}])
     assert "no_report_artifact" in kinds
+
+
+# ── host-exec --intent and blue --technique ────────────────────────────────
+
+
+def test_host_exec_refuses_an_intent_over_the_limit_instead_of_cutting_it(capsys) -> None:
+    args = _host_exec_args("--intent", "x" * 201)
+    args.intent = "proposal=acme-7 action=disable-user " + "x" * 200
+    with pytest.raises(SystemExit) as excinfo:
+        host_exec._validate_required(args)
+    assert excinfo.value.code == 2
+    err = capsys.readouterr().err
+    assert "--intent" in err and str(len(args.intent)) in err and "200" in err
+
+
+def test_host_exec_from_json_intent_is_held_to_the_same_limit(capsys) -> None:
+    args = _host_exec_args()
+    host_exec._merge_from_json(args, {"intent": "y" * 250})
+    with pytest.raises(SystemExit):
+        host_exec._validate_required(args)
+    assert "250" in capsys.readouterr().err
+
+
+def _scope(tmp_path, scope: dict):
+    (tmp_path / "scope.json").write_text(json.dumps(scope), encoding="utf-8")
+    return tmp_path
+
+
+_BLUE_SCOPE = {"tracks": {"blue": {"phase": "investigate"}}}
+
+
+@pytest.mark.parametrize(
+    ("given", "recorded"),
+    [
+        ("T1078.004", "T1078.004"),
+        ("t1071", "T1071"),
+        ("CONTAINMENT", "CONTAINMENT"),
+        ("ioc_enrich", "IOC-ENRICH"),
+        ("audit-pull", "AUDIT-PULL"),
+    ],
+)
+def test_blue_host_exec_technique_accepts_mitre_ids_and_ir_tags(tmp_path, given, recorded) -> None:
+    assert host_exec._blue_technique(given, _scope(tmp_path, _BLUE_SCOPE)) == recorded
+
+
+@pytest.mark.parametrize("bad", ["IR-EVIDENCE", "SQLI", "T107", "triage pull"])
+def test_blue_host_exec_technique_refusal_lists_the_allowed_set(tmp_path, capsys, bad) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        host_exec._blue_technique(bad, _scope(tmp_path, _BLUE_SCOPE))
+    assert excinfo.value.code == 2
+    err = capsys.readouterr().err
+    assert repr(bad) in err or bad in err
+    assert "TRIAGE-FETCH" in err and "CONTAINMENT" in err and "T1078.004" in err
+
+
+def test_technique_is_free_text_outside_blue(tmp_path) -> None:
+    scope = _scope(tmp_path, {"tracks": {"web": {"phase": "recon"}}})
+    assert host_exec._blue_technique("AUTH", scope) == "AUTH"

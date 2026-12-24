@@ -495,6 +495,54 @@ def test_wrapper_deadline_kills_hung_tool_and_finalizes(tmp_path):
     assert out["ended_at"]
 
 
+def test_deadline_kill_records_failed_job_and_timed_out_command_run(tmp_path):
+    """A watchdog kill is a timeout, not a tool failure: the job stays `failed`
+    (jobs have no timed_out status) but says the deadline fired, and its paired
+    command-run is recorded `timed_out`."""
+    jobs = _jobs_dir(tmp_path)
+    wrapper = kali_jobs._build_job_wrapper(
+        "sleep 30",
+        pid_file=str(jobs / "late.pid"),
+        stdout_path=str(jobs / "late.out"),
+        stderr_path=str(jobs / "late.err"),
+        exit_path=str(jobs / "late.exit"),
+        timeout_seconds=1,
+    )
+    subprocess.run(["sh", "-c", wrapper], timeout=30, check=False)  # noqa: S603,S607
+    assert _await_exit_marker(jobs / "late.exit")
+    record = {
+        "id": 61,
+        "status": "running",
+        "parent_command_run_id": 92,
+        "stdout_path": str(jobs / "late.out"),
+        "stderr_path": str(jobs / "late.err"),
+    }
+    client = FakeClient()
+
+    out = kali_jobs._finalize_if_marker_present(client, record)
+
+    assert out["status"] == "failed"
+    assert out["deadline_exceeded"] is True
+    parent = [payload for endpoint, payload in client.patches if endpoint == "command-runs/92"]
+    assert parent[-1]["status"] == "timed_out"
+    assert parent[-1]["timed_out"] is True
+
+
+def test_tool_failure_without_a_deadline_kill_is_not_a_timeout(tmp_path):
+    _write_marker(tmp_path, "plainfail", 2)
+    record = _running_record(tmp_path, job_id=62, uuid="plainfail")
+    record["parent_command_run_id"] = 93
+    client = FakeClient()
+
+    out = kali_jobs._finalize_if_marker_present(client, record)
+
+    assert out["status"] == "failed"
+    assert not out.get("deadline_exceeded")
+    parent = [payload for endpoint, payload in client.patches if endpoint == "command-runs/93"]
+    assert parent[-1]["status"] == "failed"
+    assert parent[-1]["timed_out"] is False
+
+
 def test_marker_finalization_also_finalizes_parent_command_run(tmp_path):
     _write_marker(tmp_path, "parented", 0)
     record = _running_record(tmp_path, job_id=51, uuid="parented")
@@ -627,6 +675,25 @@ def test_job_status_lazy_finalizes(monkeypatch, tmp_path):
     assert out["status"] == "completed"
     assert out["exit_code"] == 0
     assert ("jobs/5" in p[0] for p in fake.patches)
+
+
+def test_job_tail_is_bounded_and_names_what_it_left_out(monkeypatch, tmp_path, capsys):
+    rec = _running_record(tmp_path, job_id=6, uuid="tailme")
+    data = "".join(f"row {i:06d}\n" for i in range(20_000)).encode()
+    Path(rec["stdout_path"]).write_bytes(data)
+    fake = FakeClient(get_value=rec)
+    monkeypatch.setattr(kali_jobs, "AssessmentClient", lambda *a, **k: fake)
+
+    kali_jobs.job_tail(6, max_bytes=1000, config=_cfg(tmp_path))
+    out, err = capsys.readouterr()
+    assert out.encode() == data[-1000:]
+    assert f"{len(data) - 1000} earlier bytes" in err
+    assert "kali job tail 6 --offset" in err
+
+    kali_jobs.job_tail(6, offset=100, max_bytes=50, config=_cfg(tmp_path))
+    out, err = capsys.readouterr()
+    assert out.encode() == data[100:150]
+    assert "100 earlier bytes" in err and f"{len(data) - 150} later bytes" in err
 
 
 def test_job_list_lazy_finalizes(monkeypatch, tmp_path):

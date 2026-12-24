@@ -41,7 +41,9 @@ from assess.lib.kali_audit import (
     add_agent_id_argument,
     attribution_env_pairs,
 )
-from assess.lib.kali_output import audited_execution_policy
+from assess.lib.audit_enums import BLUE_TECHNIQUE_TAGS, normalize_blue_technique
+from assess.lib.kali_output import audited_execution_policy, truncation_marker
+from assess.lib.tracks import track_phases
 
 # Conservative destructive-token list. Operators must pass --allow-destructive
 # to bypass. Tokens are matched as substrings in the joined argv after stripping
@@ -96,13 +98,19 @@ def register(subparsers) -> None:
         "--intent",
         dest="intent",
         default=None,
-        help="Short intent string (<=200 chars). Required unless --from-json supplies it.",
+        help=(
+            f"Short intent string (at most {_INTENT_MAX_LEN} characters; longer is "
+            "refused). Required unless --from-json supplies it."
+        ),
     )
     p.add_argument(
         "--technique",
         dest="technique",
         default=None,
-        help="Technique identifier (MITRE ID like T1078.004 or kebab string).",
+        help=(
+            "Technique identifier. In a blue engagement: a MITRE ATT&CK technique "
+            "id (T1078.004) or one of " + ", ".join(BLUE_TECHNIQUE_TAGS) + "."
+        ),
     )
     p.add_argument(
         "--phase",
@@ -305,6 +313,41 @@ def _validate_required(args: argparse.Namespace) -> None:
             file=sys.stderr,
         )
         sys.exit(2)
+    intent = args.intent.strip()
+    if len(intent) > _INTENT_MAX_LEN:
+        # The intent is recorded whole: `vigil blue contain` reads proposal= and
+        # action= out of it, so a cut intent would break the containment proof.
+        print(
+            f"host-exec: --intent is {len(intent)} characters; the limit is "
+            f"{_INTENT_MAX_LEN}. Shorten it to a one-line purpose (keep any "
+            "proposal=/action= keys) and re-run.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+
+def _blue_technique(technique: str, engagement_dir: str | os.PathLike[str]) -> str:
+    """The ``--technique`` to record: in a blue engagement, a MITRE ATT&CK
+    technique id or one of ``BLUE_TECHNIQUE_TAGS`` (canonical spelling), and a
+    refusal listing both forms otherwise. Other engagements record it as given."""
+    value = technique.strip()
+    try:
+        scope = json.loads((Path(engagement_dir) / "scope.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return value
+    phases = set(track_phases(scope)) if isinstance(scope, dict) else set()
+    if "blue" not in phases or phases & {"web", "code", "android"}:
+        return value
+    canonical = normalize_blue_technique(value)
+    if canonical is not None:
+        return canonical
+    print(
+        f"host-exec: --technique {value!r} is not valid in a blue engagement. Use a "
+        "MITRE ATT&CK technique id (T1078 or T1078.004) when the command tests "
+        "one technique, otherwise one of: " + ", ".join(BLUE_TECHNIQUE_TAGS) + ".",
+        file=sys.stderr,
+    )
+    sys.exit(2)
 
 
 def _build_notes(
@@ -353,9 +396,8 @@ def _bounded_text(value: Any, limit: int = _OUTPUT_PREVIEW_BYTES) -> str:
     raw = value if isinstance(value, bytes) else str(value).encode("utf-8", errors="replace")
     if len(raw) <= limit:
         return _clip_utf8(raw.decode("utf-8", errors="replace"), limit)
-    marker = f"\n... {len(raw) - limit} or more bytes omitted ...\n"
     return _bounded_head_tail(
-        raw[:limit], raw[-limit:], marker=marker, limit=limit
+        raw[:limit], raw[-limit:], total=len(raw), limit=limit
     )
 
 
@@ -370,9 +412,26 @@ def _clip_utf8(value: str, limit: int, *, from_end: bool = False) -> str:
     return window.decode("utf-8", errors="ignore")
 
 
-def _bounded_head_tail(head: bytes, tail: bytes, *, marker: str, limit: int) -> str:
-    marker = _clip_utf8(marker, limit)
-    available = max(limit - len(marker.encode("utf-8")), 0)
+def _bounded_head_tail(
+    head: bytes,
+    tail: bytes,
+    *,
+    total: int,
+    limit: int,
+    path: Path | None = None,
+    run_id: Any = None,
+) -> str:
+    """Head and tail of a ``total``-byte output within ``limit`` bytes, joined
+    by the shared :func:`truncation_marker` carrying the exact omitted count."""
+
+    def _marker(omitted: int) -> str:
+        return "\n" + truncation_marker(
+            omitted_bytes=omitted, total_bytes=total, path=path, run_id=run_id
+        ) + "\n"
+
+    # Reserve room for the widest count (the total), then state the real one.
+    reserved = _clip_utf8(_marker(total), limit)
+    available = max(limit - len(reserved.encode("utf-8")), 0)
     head_budget = available // 2
     tail_budget = available - head_budget
     head_text = _clip_utf8(
@@ -381,6 +440,8 @@ def _bounded_head_tail(head: bytes, tail: bytes, *, marker: str, limit: int) -> 
     tail_text = _clip_utf8(
         tail.decode("utf-8", errors="replace"), tail_budget, from_end=True
     )
+    kept = len(head_text.encode("utf-8")) + len(tail_text.encode("utf-8"))
+    marker = _clip_utf8(_marker(max(total - kept, 0)), limit)
     return head_text + marker + tail_text
 
 
@@ -388,6 +449,8 @@ def _bounded_descriptor_preview(
     handle: Any,
     path: Path,
     limit: int = _OUTPUT_PREVIEW_BYTES,
+    *,
+    run_id: Any = None,
 ) -> str:
     """Read a bounded preview from the exact spill descriptor given to Popen."""
     try:
@@ -403,9 +466,8 @@ def _bounded_descriptor_preview(
         tail = handle.read(limit)
     except OSError:
         return ""
-    marker = f"\n... output omitted; full output: {path} ...\n"
     return _bounded_head_tail(
-        head, tail, marker=marker, limit=limit
+        head, tail, total=size, limit=limit, path=path, run_id=run_id
     )
 
 
@@ -656,6 +718,7 @@ def _run_host_process(
     stdout_descriptor: int | None = None,
     stderr_descriptor: int | None = None,
     env_pairs: list[tuple[str, str]] | None = None,
+    run_id: Any = None,
 ) -> tuple[int, str, str, bool]:
     """Run one host process with line-one spill and precise group ownership."""
     output_dir = Path(engagement_dir) / "scans" / "host-exec"
@@ -785,8 +848,8 @@ def _run_host_process(
                         ownership=registered_ownership,
                     )
 
-            stdout_text = _bounded_descriptor_preview(stdout_file, stdout_path)
-            stderr_text = _bounded_descriptor_preview(stderr_file, stderr_path)
+            stdout_text = _bounded_descriptor_preview(stdout_file, stdout_path, run_id=run_id)
+            stderr_text = _bounded_descriptor_preview(stderr_file, stderr_path, run_id=run_id)
             if not stdout_text and captured_stdout:
                 stdout_text = _bounded_text(captured_stdout)
             if not stderr_text and captured_stderr:
@@ -925,6 +988,7 @@ def run(args) -> None:
             sys.exit(3)
 
     cfg = load_config(args.engagement_dir)
+    args.technique = _blue_technique(args.technique, cfg.engagement_dir)
 
     cwd = args.cwd or cfg.engagement_dir
     timeout_seconds = int(args.timeout or _DEFAULT_TIMEOUT_SECONDS)
@@ -985,7 +1049,7 @@ def run(args) -> None:
             "stderr": reason,
             "notes": _build_notes(args.scope_host, policy_refusal=reason),
             "technique": args.technique.strip(),
-            "intent": args.intent.strip()[:_INTENT_MAX_LEN],
+            "intent": args.intent.strip(),
             "destructive": bool(args.allow_destructive),
             "target_host": (args.target_host or "").strip(),
             "audit_source": args.audit_source,
@@ -1075,7 +1139,7 @@ def run(args) -> None:
         "stderr_sha256": "",
         "notes": notes,
         "technique": args.technique.strip(),
-        "intent": args.intent.strip()[:_INTENT_MAX_LEN],
+        "intent": args.intent.strip(),
         "destructive": bool(args.allow_destructive),
         "target_host": (args.target_host or "").strip(),
         "audit_source": args.audit_source,
@@ -1143,6 +1207,7 @@ def run(args) -> None:
                     *required_header_pairs,
                     *attribution_env_pairs(str(pre_payload["agent_name"])),
                 ],
+                run_id=record_run_id or None,
             )
         except HostProcessNotQuiescent as exc:
             return_code = 1

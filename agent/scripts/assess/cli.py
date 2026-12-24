@@ -554,6 +554,7 @@ _KALI_MODULES = (
     "kali_puredns",
     "kali_robots",
     "kali_sqlmap",
+    "kali_stop",
     "kali_subfinder",
     "kali_sweep",
     "kali_sweep_orphans",

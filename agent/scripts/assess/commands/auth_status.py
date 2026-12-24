@@ -20,8 +20,9 @@ or trigger a refresh.
 from __future__ import annotations
 
 import json
+import sys
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import urlencode
 
 from assess.lib.auth_liveness import (
@@ -352,6 +353,17 @@ def _last_auth_probe(
     }
 
 
+# A probe that cannot run is a usage error: exit 2, the status argparse gives
+# any other malformed invocation, with nothing on stdout a caller could mistake
+# for a status view.
+_USAGE_EXIT = 2
+
+
+def _refuse_probe(message: str) -> NoReturn:
+    print(f"auth status --probe: {message}", file=sys.stderr)
+    sys.exit(_USAGE_EXIT)
+
+
 def run(args) -> None:
     cfg = load_config(args.engagement_dir)
     # --identity targets a SPECIFIC stored session (multi-identity store); without
@@ -359,6 +371,12 @@ def run(args) -> None:
     requested_identity = getattr(args, "identity", None)
     configured_scope = str(getattr(args, "scope", "") or "")
     probe_url_arg = getattr(args, "probe_url", None)
+    if getattr(args, "probe", False) and not probe_url_arg:
+        _refuse_probe(
+            "--probe requires --probe-url <url>: the liveness check GETs that URL as "
+            "the identity. Re-run with --probe-url set to an authenticated page on "
+            "the target, or drop --probe for the read-only status view."
+        )
     # A probe with no explicit --scope is scoped to the probe URL's own origin,
     # never to the legacy global scope: a verdict earned on one application host
     # must not be recorded as a verdict about every host this identity reaches.
@@ -389,6 +407,19 @@ def run(args) -> None:
             )
     else:
         auth = active_material(cfg.engagement_dir, record_use=False)
+    if getattr(args, "probe", False) and not auth:
+        if requested_identity:
+            _refuse_probe(
+                f"no stored identity named {requested_identity!r} to probe"
+                f"{f' in scope {scope_key!r}' if scope_key else ''}. List the stored "
+                "identities, probe-dead ones included, with `vigil assess auth list "
+                "--include-dead` and pass one of those names to --identity."
+            )
+        _refuse_probe(
+            "no active identity/session to probe. Pass --identity <name> from "
+            "`vigil assess auth list`, or capture a session first (vigil auth "
+            "import, or proxy-assisted capture)."
+        )
 
     expires_at_raw = auth.get("expires_at") if isinstance(auth, dict) else None
     expires_dt = _parse_iso8601(expires_at_raw)
@@ -429,65 +460,53 @@ def run(args) -> None:
     liveness = "unknown"
     liveness_detail: dict | None = None
     if getattr(args, "probe", False):
-        probe_url = getattr(args, "probe_url", None)
-        if not probe_url:
-            liveness_detail = {"liveness": "unknown", "reason": "--probe requires --probe-url",
-                               "http_status": None, "error": "--probe requires --probe-url <url>"}
-        elif not auth:
-            miss = (
-                f"no such identity to probe: {requested_identity}"
-                if requested_identity
-                else "no active identity/session to probe"
-            )
-            liveness_detail = {"liveness": "unknown", "reason": "no identity",
-                               "http_status": None, "error": miss}
-        else:
-            probe_identity = resolved_identity or requested_identity or (
-                auth.get("identity_name") if isinstance(auth, dict) else None
-            )
-            liveness_cfg = auth.get("liveness") if isinstance(auth, dict) else None
-            liveness_detail = _run_identity_probe(
-                cfg.engagement_dir,
-                probe_identity,
-                probe_url,
-                liveness_cfg=liveness_cfg,
-                scope_key=scope_key,
-            )
-            liveness_detail.setdefault("identity_name", str(probe_identity))
-            liveness_detail.setdefault("scope_key", scope_key)
-            # WS4 opt-in persistence: only when a SPECIFIC identity was targeted
-            # does auth-status write — it persists the classified verdict so a
-            # proven-dead session is hidden from the default list and a `live`
-            # probe clears a stale mark. The active-identity path stays read-only.
-            # A transport error / no-signature verdict is `unknown`, which
-            # set_liveness records WITHOUT marking the session dead (never a false
-            # verdict). Persistence must never crash the read-only status view.
-            if requested_identity and probe_identity:
-                probed_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                try:
-                    kwargs = {}
-                    if scope_key:
-                        kwargs = {
-                            "scope_key": scope_key,
-                            "source": "auth-status",
-                            "reason": str(liveness_detail.get("reason") or ""),
-                        }
-                    persisted_material = persist_liveness(
-                        cfg.engagement_dir,
-                        str(probe_identity),
-                        liveness_detail["liveness"],
-                        probed_at,
-                        **kwargs,
-                    )
-                    # The persist RECONCILES state (a live verdict revives a
-                    # stale/dead projection), so the reconciled material is what
-                    # this view must report — not the pre-probe read.
-                    if isinstance(persisted_material, dict) and persisted_material:
-                        auth = {**auth, **persisted_material}
-                    liveness_detail["persisted"] = True
-                except Exception as exc:  # noqa: BLE001 — status view must not crash
-                    liveness_detail["persisted"] = False
-                    liveness_detail["persist_error"] = str(exc)
+        # The usage checks above guarantee a --probe-url and an identity here.
+        probe_identity = resolved_identity or requested_identity or (
+            auth.get("identity_name") if isinstance(auth, dict) else None
+        )
+        liveness_cfg = auth.get("liveness") if isinstance(auth, dict) else None
+        liveness_detail = _run_identity_probe(
+            cfg.engagement_dir,
+            probe_identity,
+            probe_url_arg,
+            liveness_cfg=liveness_cfg,
+            scope_key=scope_key,
+        )
+        liveness_detail.setdefault("identity_name", str(probe_identity))
+        liveness_detail.setdefault("scope_key", scope_key)
+        # WS4 opt-in persistence: only when a SPECIFIC identity was targeted
+        # does auth-status write — it persists the classified verdict so a
+        # proven-dead session is hidden from the default list and a `live`
+        # probe clears a stale mark. The active-identity path stays read-only.
+        # A transport error / no-signature verdict is `unknown`, which
+        # set_liveness records WITHOUT marking the session dead (never a false
+        # verdict). Persistence must never crash the read-only status view.
+        if requested_identity and probe_identity:
+            probed_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            try:
+                kwargs = {}
+                if scope_key:
+                    kwargs = {
+                        "scope_key": scope_key,
+                        "source": "auth-status",
+                        "reason": str(liveness_detail.get("reason") or ""),
+                    }
+                persisted_material = persist_liveness(
+                    cfg.engagement_dir,
+                    str(probe_identity),
+                    liveness_detail["liveness"],
+                    probed_at,
+                    **kwargs,
+                )
+                # The persist RECONCILES state (a live verdict revives a
+                # stale/dead projection), so the reconciled material is what
+                # this view must report — not the pre-probe read.
+                if isinstance(persisted_material, dict) and persisted_material:
+                    auth = {**auth, **persisted_material}
+                liveness_detail["persisted"] = True
+            except Exception as exc:  # noqa: BLE001 — status view must not crash
+                liveness_detail["persisted"] = False
+                liveness_detail["persist_error"] = str(exc)
         liveness = liveness_detail["liveness"]
 
     material = _token_material(auth) if auth else []

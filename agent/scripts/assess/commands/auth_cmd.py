@@ -11,8 +11,10 @@ Subverbs (subparser-with-subverbs pattern, mirrors ``http`` / ``artifact``):
 
 The table view carries metadata (auth_context, state, liveness_verdict, age,
 last_probed_at, expires_at) plus the cookie NAME set + hosts and a notes preview,
-so one row stays scannable; ``--json`` emits the ``/credentials`` response
-verbatim, full notes and live values included.
+so one row stays scannable (a cut column says how many names it omitted);
+``--json`` emits the ``/credentials`` response verbatim, full notes and live
+values included. Probe-dead identities are hidden unless ``--include-dead``; the
+listing counts what it hid (text footer, or stderr with ``--json``).
 
 Read-only. Per-session liveness is verified/persisted by
 ``vigil assess auth status --probe --identity <name>``, not here.
@@ -22,10 +24,11 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from datetime import datetime, timezone
 from urllib.parse import quote, urlencode
 
-from assess.lib.client import AssessmentClient
+from assess.lib.client import AssessError, AssessmentClient
 from assess.lib.config import load_config
 from assess.lib.contracts import render_contract_epilog
 
@@ -79,18 +82,25 @@ def _client(args) -> AssessmentClient:
     return AssessmentClient(cfg.base_url, cfg.engagement_key)
 
 
-def _build_query(args) -> str:
+def _build_query(args, *, include_dead: bool | None = None) -> str:
     """Assemble the /credentials query string from the list flags.
 
     Mirrors the backend GET /credentials signature (host, include_dead) exactly;
-    only non-empty/opted-in filters are emitted."""
+    only non-empty/opted-in filters are emitted. ``include_dead`` overrides the
+    flag for the read that counts the dead rows a default listing hides."""
     params: list[tuple[str, str]] = []
     host = getattr(args, "host", "") or ""
     if host:
         params.append(("host", host))
-    if getattr(args, "include_dead", False):
+    if include_dead is None:
+        include_dead = bool(getattr(args, "include_dead", False))
+    if include_dead:
         params.append(("include_dead", "true"))
     return urlencode(params, quote_via=quote)
+
+
+def _credentials_endpoint(query: str) -> str:
+    return "credentials" if not query else f"credentials?{query}"
 
 
 def _humanize_age(last_seen_at: str | None) -> str:
@@ -119,6 +129,15 @@ def _humanize_age(last_seen_at: str | None) -> str:
     return f"{int(delta // 86400)}d"
 
 
+def _capped_column(ordered: list[str], cap: int) -> str:
+    """Join at most ``cap`` names; a longer list says how many it cut and where
+    the full list is, so a scannable row never hides that names are missing."""
+    shown = ",".join(ordered[:cap])
+    if len(ordered) > cap:
+        shown += f"…(+{len(ordered) - cap} more; full list: --json)"
+    return shown
+
+
 def _cookie_names(material: dict) -> str:
     """Union of cookie NAMES across the flat view + every host bucket.
 
@@ -133,11 +152,7 @@ def _cookie_names(material: dict) -> str:
             names.update(str(k) for k in bucket["cookies"])
     if not names:
         return "-"
-    ordered = sorted(names)
-    shown = ",".join(ordered[:6])
-    if len(ordered) > 6:
-        shown += f",+{len(ordered) - 6}"
-    return shown
+    return _capped_column(sorted(names), 6)
 
 
 def _cookie_hosts(material: dict) -> str:
@@ -148,11 +163,7 @@ def _cookie_hosts(material: dict) -> str:
     ]
     if not hosts:
         return "-"
-    ordered = sorted(set(hosts))
-    shown = ",".join(ordered[:4])
-    if len(ordered) > 4:
-        shown += f",+{len(ordered) - 4}"
-    return shown
+    return _capped_column(sorted(set(hosts)), 4)
 
 
 _NOTES_PREVIEW_CHARS = 60
@@ -174,10 +185,32 @@ def _notes_preview(notes: object) -> str:
     return f"{first}…(+{omitted} chars; full notes: --json)"
 
 
-def _render_identities(listing: dict) -> str:
+def _identities(listing: object) -> dict:
     identities = listing.get("identities") if isinstance(listing, dict) else None
-    identities = identities if isinstance(identities, dict) else {}
+    return identities if isinstance(identities, dict) else {}
+
+
+def _hidden_dead_note(hidden_dead: int | str | None, host: str) -> str:
+    """Say what the default listing hid: a count of probe-dead identities (or why
+    the count is unknown) and the exact flag that lists them. Empty when the
+    listing hid nothing (or already included the dead rows)."""
+    if hidden_dead is None or hidden_dead == 0:
+        return ""
+    flag = "vigil assess auth list --include-dead" + (f" --host {host}" if host else "")
+    if isinstance(hidden_dead, str):
+        return (
+            "probe-dead identities are hidden by default and their count could not "
+            f"be read ({hidden_dead}); list them with `{flag}`"
+        )
+    noun = "identity" if hidden_dead == 1 else "identities"
+    return f"{hidden_dead} probe-dead {noun} hidden; list them with `{flag}`"
+
+
+def _render_identities(listing: dict, *, hidden_note: str = "") -> str:
+    identities = _identities(listing)
     if not identities:
+        if hidden_note:
+            return f"(no live identities stored; {hidden_note})"
         return "(no identities stored)"
     active = str(listing.get("active_identity") or "")
     header = [
@@ -212,20 +245,45 @@ def _render_identities(listing: dict) -> str:
                 ]
             )
         )
+    if hidden_note:
+        lines.append(f"({hidden_note})")
     return "\n".join(lines)
 
 
+def _count_hidden_dead(client: AssessmentClient, args, listing: dict) -> int | str:
+    """How many identities the default listing hid as probe-dead.
+
+    The backend owns the hide rule, so this re-reads the same filter with
+    ``include_dead`` and counts the names the default read left out. A failed
+    count is returned as its error text: the caller still says rows may be
+    hidden rather than implying there are none."""
+    try:
+        with_dead = client.get_engagement(
+            _credentials_endpoint(_build_query(args, include_dead=True))
+        )
+    except AssessError as exc:
+        return str(exc) or exc.__class__.__name__
+    shown = _identities(listing)
+    return sum(1 for name in _identities(with_dead) if name not in shown)
+
+
 def _run_list(args) -> None:
+    include_dead = bool(getattr(args, "include_dead", False))
+    hidden_dead: int | str | None = None
     client = _client(args)
     try:
-        query = _build_query(args)
-        endpoint = "credentials" if not query else f"credentials?{query}"
-        listing = client.get_engagement(endpoint)
+        listing = client.get_engagement(_credentials_endpoint(_build_query(args)))
+        if not isinstance(listing, dict):
+            listing = {"identities": {}, "active_identity": ""}
+        if not include_dead:
+            hidden_dead = _count_hidden_dead(client, args, listing)
     finally:
         client.close()
-    if not isinstance(listing, dict):
-        listing = {"identities": {}, "active_identity": ""}
+    hidden_note = _hidden_dead_note(hidden_dead, str(getattr(args, "host", "") or ""))
     if getattr(args, "as_json", False):
+        # --json is the backend response verbatim, so what it hid goes to stderr.
         print(json.dumps(listing, indent=2, ensure_ascii=False))
+        if hidden_note:
+            print(f"auth list: {hidden_note}", file=sys.stderr)
     else:
-        print(_render_identities(listing))
+        print(_render_identities(listing, hidden_note=hidden_note))

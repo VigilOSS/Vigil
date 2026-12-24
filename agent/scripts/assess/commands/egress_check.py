@@ -14,21 +14,32 @@ control-live, overwhelmingly blackholed sample emits a blocked-hosts file for
 
 Advisory, never a hard gate: it surfaces the block so the operator can stop
 dispatching to a burned cluster, but it does not block anything itself.
+
+A transient rate-limit window often clears, so one ``cluster_blackholed`` is not
+enough to surface the Egress reputation checkpoint. The verb reads this
+cluster's earlier connectivity checks: the first blackhole in an unbroken run of
+them prints when to re-run (five minutes later); a blackhole at least five
+minutes after that first one records ``checkpoint_due: true`` and points at the
+mitigations. Any other verdict in between restarts the run.
 """
 from __future__ import annotations
 
 import base64
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import NamedTuple
 
 from assess.lib import reachability
-from assess.lib.client import AssessmentClient, require_artifact_write_response
+from assess.lib.client import AssessError, AssessmentClient, require_artifact_write_response
 from assess.lib.config import anchor_engagement_relative, load_config
 from assess.lib.kali import kali_exec
 from assess.lib.kali_output import detect_waf_challenge
 
 _DEFAULT_CONTROLS = ("example.com", "cloudflare.com")
+# How long a first blackhole must stand before a second sample can confirm it.
+_RESAMPLE_DELAY = timedelta(minutes=5)
+_MITIGATIONS_REF = "agent/references/runtime-guides/cdn-ip-blocking.md"
 
 
 def register(subparsers) -> None:
@@ -157,6 +168,125 @@ def _parse_probe_line(line: str) -> _ProbeObservation | None:
     )
 
 
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_created_at(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        moment = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def _blackhole_run_start(rows: list[dict], cluster: str) -> datetime | None:
+    """When the current unbroken run of ``cluster_blackholed`` checks for this
+    cluster began, or ``None`` when the newest check for it was anything else.
+
+    Only connectivity checks for the same cluster label count, newest first; the
+    first other verdict ends the run, so two agreeing samples must be adjacent."""
+    checks: list[tuple[datetime, int, str]] = []
+    for row in rows:
+        payload = row.get("payload") if isinstance(row, dict) else None
+        if not isinstance(payload, dict) or payload.get("subtype") != "connectivity_check":
+            continue
+        if str(payload.get("cluster") or "") != cluster:
+            continue
+        created = _parse_created_at(row.get("created_at"))
+        if created is None:
+            continue
+        row_id = row.get("id")
+        checks.append((created, row_id if isinstance(row_id, int) else 0, str(payload.get("verdict") or "")))
+    start: datetime | None = None
+    for created, _row_id, verdict in sorted(checks, reverse=True):
+        if verdict != "cluster_blackholed":
+            break
+        start = created
+    return start
+
+
+def _resample_state(cfg, cluster: str, now: datetime) -> tuple[dict, str]:
+    """The re-sample record for a ``cluster_blackholed`` verdict and why the
+    history could not be read (empty when it was)."""
+    try:
+        with AssessmentClient(cfg.base_url, cfg.engagement_key) as client:
+            rows = client.list_all_decisions(kind="egress_decision")
+    except AssessError as exc:
+        return (
+            {
+                "observation": "history_unavailable",
+                "first_observed_at": _iso(now),
+                "resample_after": _iso(now + _RESAMPLE_DELAY),
+            },
+            str(exc) or exc.__class__.__name__,
+        )
+    start = _blackhole_run_start(rows, cluster)
+    if start is None:
+        return (
+            {
+                "observation": "first",
+                "first_observed_at": _iso(now),
+                "resample_after": _iso(now + _RESAMPLE_DELAY),
+            },
+            "",
+        )
+    observation = "confirmed" if now - start >= _RESAMPLE_DELAY else "early_resample"
+    return (
+        {
+            "observation": observation,
+            "first_observed_at": _iso(start),
+            "resample_after": None if observation == "confirmed" else _iso(start + _RESAMPLE_DELAY),
+        },
+        "",
+    )
+
+
+def _print_resample_notice(cluster: str, resample: dict, history_error: str, recorded: bool) -> None:
+    label = cluster or "-"
+    observation = resample["observation"]
+    if observation == "confirmed":
+        print(
+            f"egress-check: second cluster_blackholed sample for cluster={label} "
+            f"(first at {resample['first_observed_at']}) confirms the blackhole; "
+            "checkpoint_due=true. Stop target-facing work on this cluster and surface "
+            f"the Egress reputation checkpoint with the four mitigations in {_MITIGATIONS_REF}: "
+            "allowlisting, an explicitly authorized clean egress, a browser path when the "
+            "evidence is TLS/browser-fingerprint-shaped, or accept and document the coverage gap.",
+            file=sys.stderr,
+        )
+        return
+    if observation == "early_resample":
+        lead = (
+            f"this re-sample came before the five-minute window from the first "
+            f"cluster_blackholed sample (at {resample['first_observed_at']}) elapsed"
+        )
+    elif observation == "history_unavailable":
+        lead = (
+            f"earlier egress_decision rows could not be read ({history_error}), so this "
+            "counts as a first cluster_blackholed sample"
+        )
+    else:
+        lead = "first cluster_blackholed sample in a row for this cluster"
+    unrecorded = (
+        "" if recorded
+        else " This sample was not recorded (--no-record), so a re-run will not count it."
+    )
+    print(
+        f"egress-check: cluster={label}: {lead}. Stop target-facing recon on this "
+        f"cluster and re-run this check after {resample['resample_after']}; a transient "
+        "rate-limit window often clears, and only a second cluster_blackholed sample "
+        f"surfaces the Egress reputation checkpoint.{unrecorded}",
+        file=sys.stderr,
+    )
+
+
 def run(args) -> None:
     cfg = load_config(args.engagement_dir)
     hosts = _load_hosts(args.hosts, args.engagement_dir)
@@ -233,9 +363,16 @@ def run(args) -> None:
         conclusion = "reachable"
         reason = "complete_sample_below_threshold"
 
+    resample: dict | None = None
+    history_error = ""
+    if verdict == "cluster_blackholed":
+        resample, history_error = _resample_state(cfg, args.cluster or "", _utcnow())
+    checkpoint_due = bool(resample and resample["observation"] == "confirmed")
+
     # Keep `egress_block_pct=N` in stdout for any consumer that greps for it.
     print(f"cluster={args.cluster or '-'} verdict={verdict} control={'live' if controls_live else 'fail'} "
-          f"blackholed={len(blackholed)}/{classified_n} (of {sampled_n} sampled) egress_block_pct={blocked_pct}")
+          f"blackholed={len(blackholed)}/{classified_n} (of {sampled_n} sampled) egress_block_pct={blocked_pct} "
+          f"checkpoint_due={'true' if checkpoint_due else 'false'}")
 
     if verdict == "cluster_blackholed":
         if args.emit_blocked_hosts:
@@ -288,6 +425,8 @@ def run(args) -> None:
                         },
                         "waf_or_edge_observations": waf_or_edge_observations,
                         "blackholed_hosts": blackholed,
+                        "checkpoint_due": checkpoint_due,
+                        **({"resample": resample} if resample is not None else {}),
                         "artifact_ref": artifact_ref,
                         "provenance": {
                             "source": "vigil assess egress-check",
@@ -327,8 +466,11 @@ def run(args) -> None:
                 file=sys.stderr,
             )
         return
-    if verdict == "cluster_blackholed" and not args.no_record:
-        print(
-            "egress-check: recorded an advisory egress_decision with its probe artifact.",
-            file=sys.stderr,
-        )
+    if verdict == "cluster_blackholed":
+        if not args.no_record:
+            print(
+                "egress-check: recorded an advisory egress_decision with its probe artifact.",
+                file=sys.stderr,
+            )
+        if resample is not None:
+            _print_resample_notice(args.cluster or "", resample, history_error, not args.no_record)

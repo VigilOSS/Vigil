@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 
+from assess.lib import runtime_route
 from assess.lib.client import AssessError
 from assess.lib.kali import (
     add_passthrough_args_flag,
@@ -12,6 +13,33 @@ from assess.lib.kali import (
     kali_args_to_kwargs,
     kali_exec,
 )
+
+
+# nmap flags per --scan-type. `-sV` alone makes nmap pick its root default, a raw
+# SYN scan, so the service-detection type keeps the TCP connect scan under it.
+_SCAN_TYPE_FLAGS = {
+    "sS": ("-sS",),
+    "sT": ("-sT",),
+    "sU": ("-sU",),
+    "sV": ("-sT", "-sV"),
+    "sn": ("-sn",),
+}
+
+
+def _syn_scan_blocker() -> str:
+    """Why raw SYN probes cannot leave this runtime, or "" when nothing says so.
+
+    Docker Desktop and rootless Docker both route container egress through a
+    userland NAT that rebuilds connections from socket calls, so a raw SYN never
+    reaches the target and nmap reports every port filtered/closed."""
+    if runtime_route.detect_runtime().is_docker_desktop:
+        return "the runtime is Docker Desktop, whose userland NAT does not deliver raw SYN probes"
+    if "name=rootless" in runtime_route._docker_info_text():
+        return (
+            "Docker runs rootless here, and its userland NAT (RootlessKit/slirp4netns) "
+            "does not deliver raw SYN probes"
+        )
+    return ""
 
 
 def register(subparsers) -> None:
@@ -29,11 +57,11 @@ def register(subparsers) -> None:
         dest="scan_type",
         choices=["sS", "sT", "sU", "sV", "sn"],
         default="sT",
-        help="nmap scan type flag (passed as -<scan-type>). Default sT (TCP connect). "
-             "Do NOT use -sS in this runtime: raw SYN probes are not delivered through "
-             "Docker's userland NAT (esp. Docker Desktop/macOS), so -sS silently returns "
-             "0-open on live hosts. Pass --scan-type sS only on a bridged-network Linux "
-             "runtime with NET_RAW/NET_ADMIN.",
+        help="nmap scan type. Default sT (TCP connect). sV runs the TCP connect scan "
+             "with service detection (-sT -sV, like --service-detection). sS (raw SYN) is "
+             "refused on Docker Desktop and rootless Docker: their userland NAT does not "
+             "deliver raw SYN probes, so -sS would report 0 open ports on live hosts. Use "
+             "sS only on a bridged-network Linux runtime with NET_RAW/NET_ADMIN.",
     )
     p.add_argument("--service-detection", dest="service_detection", action="store_true", help="Enable -sV.")
     p.add_argument("--os-detection", dest="os_detection", action="store_true", help="Enable -O.")
@@ -50,10 +78,21 @@ def run(args) -> None:
         print("nmap-scan: pass --target <host-or-cidr> or -iL <file>", file=sys.stderr)
         raise AssessError("missing --target or -iL")
 
+    if args.scan_type == "sS":
+        blocker = _syn_scan_blocker()
+        if blocker:
+            print(
+                f"nmap-scan: --scan-type sS refused: {blocker}, so -sS would report 0 open "
+                "ports on live hosts. Re-run with --scan-type sT (the default TCP connect "
+                "scan), adding --service-detection for service versions.",
+                file=sys.stderr,
+            )
+            raise AssessError("--scan-type sS cannot reach targets from this runtime")
+
     cmd: list[str] = ["nmap"]
     if args.scan_type:
-        cmd.append(f"-{args.scan_type}")
-    if args.service_detection:
+        cmd.extend(_SCAN_TYPE_FLAGS[args.scan_type])
+    if args.service_detection and "-sV" not in cmd:
         cmd.append("-sV")
     if args.os_detection:
         cmd.append("-O")

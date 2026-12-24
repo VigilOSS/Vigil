@@ -283,6 +283,54 @@ def _kill_in_container(container_name: str, pid: int, signal_name: str) -> None:
     )
 
 
+# Signals one process and every descendant of it inside the container: the
+# descendants are listed (deepest first) with ``pgrep -P`` BEFORE anything is
+# signalled, so a child reparented by its parent's death is still reached. It
+# selects by PID ancestry only, never by binary name: the runtime is shared by
+# parallel lanes, and a name selector would reach their runs too.
+_TREE_SIGNAL_SCRIPT = (
+    'desc() { for c in $(pgrep -P "$1" 2>/dev/null); do desc "$c"; echo "$c"; done; }; '
+    'kill -"$2" $(desc "$1") "$1" 2>/dev/null; exit 0'
+)
+
+
+def _signal_tree_in_container(container_name: str, pid: int, signal_name: str) -> str | None:
+    """Send ``signal_name`` to ``pid`` and its descendants inside the container.
+
+    Returns ``None`` when docker ran the signal, else why it could not (docker
+    missing or not answering in time), so the caller can say the kill is
+    unconfirmed instead of reporting it done."""
+    try:
+        subprocess.run(
+            [
+                "docker", "exec", container_name, "sh", "-c", _TREE_SIGNAL_SCRIPT,
+                "sh", str(int(pid)), signal_name,
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=docker_timeout(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        return docker_timeout_message(exc)
+    except FileNotFoundError as exc:
+        return f"docker is not available: {exc}"
+    return None
+
+
+def _container_pid_alive(container_name: str, pid: int) -> bool | None:
+    """``True``/``False`` from an in-container ``kill -0``; ``None`` when docker
+    could not answer, which a caller must not read as "gone"."""
+    result = _docker_probe(["docker", "exec", container_name, "kill", "-0", str(int(pid))])
+    if result is None:
+        return None
+    if result.returncode == 0:
+        return True
+    if result.returncode == 1:
+        return False
+    return None
+
+
 def _cleanup_container_pid_file(container_name: str, run_uuid: str) -> None:
     pid_file = _container_pid_file(run_uuid)
     _docker_probe(["docker", "exec", container_name, "rm", "-f", pid_file])

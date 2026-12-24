@@ -6,8 +6,8 @@ Consumed by:
 - ``agent/scripts/assess/lib/kali.py`` for host-side CLI flag validation.
 - ``agent/scripts/assess/commands/list_command_runs.py`` for the
   ``--technique`` / ``--probe-kind`` argparse choices.
-- The runtime container image (copied to ``/opt/mcp-tools/audit_enums.py``
-  for legacy in-container scripts that still import it).
+- ``agent/scripts/assess/commands/host_exec.py`` for the blue ``--technique``
+  check (:data:`BLUE_TECHNIQUE_TAGS` or a MITRE ATT&CK technique id).
 
 Enum values are **additive**: never remove or rename one, because historical
 ``command_runs.technique`` rows carry them as plain TEXT. The host-side CLI
@@ -22,6 +22,8 @@ by ``orchestrator/backend/tests/test_vuln_taxonomy.py``, so the "record it" and
 "run it" surfaces cannot drift apart.
 """
 from __future__ import annotations
+
+import re
 
 
 TECHNIQUE_ENUM: tuple[str, ...] = (
@@ -131,9 +133,40 @@ PROBE_KIND_ENUM: tuple[str, ...] = (
 )
 
 
+# A blue engagement's host-exec ``--technique``: a MITRE ATT&CK technique id
+# when the command tests one technique, otherwise one of these IR tags. Blue
+# containment proof reads ``CONTAINMENT`` off the command-run row.
+BLUE_TECHNIQUE_TAGS: tuple[str, ...] = (
+    "TRIAGE-FETCH",
+    "AUDIT-PULL",
+    "IOC-ENRICH",
+    "CORRELATION",
+    "REPRO",
+    "CONTAINMENT",
+    "HEALTH",
+    "META",
+    "LOG-READ",
+    "OTHER",
+)
+
+_MITRE_TECHNIQUE_ID_RE = re.compile(r"^T\d{4}(?:\.\d{3})?$")
+
+
+def normalize_blue_technique(value: str) -> str | None:
+    """The canonical blue ``--technique`` (``T1078.004``, ``IOC-ENRICH``), or
+    ``None`` when the value is neither a MITRE technique id nor an IR tag.
+    Case- and separator-insensitive like :func:`normalize_technique`."""
+    candidate = normalize_technique(value or "")
+    if candidate in BLUE_TECHNIQUE_TAGS or _MITRE_TECHNIQUE_ID_RE.match(candidate):
+        return candidate
+    return None
+
+
 __all__ = [
     "TECHNIQUE_ENUM",
     "PROBE_KIND_ENUM",
+    "BLUE_TECHNIQUE_TAGS",
     "normalize_technique",
     "normalize_probe_kind",
+    "normalize_blue_technique",
 ]

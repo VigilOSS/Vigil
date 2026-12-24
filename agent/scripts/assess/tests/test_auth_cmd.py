@@ -15,6 +15,8 @@ import argparse
 import json
 from urllib.parse import parse_qs, urlparse
 
+import pytest
+
 from assess.commands import auth_cmd, auth_status
 
 
@@ -111,8 +113,8 @@ def test_list_renders_every_identity_with_metadata(tmp_path, monkeypatch, capsys
     # cookie NAMES surface; hosts surface.
     assert "MRHSession" in out
     assert "portal.example.com" in out
-    # No filters -> bare endpoint.
-    assert fake.gets == ["credentials"]
+    # No filters -> bare endpoint; the second read only counts hidden dead rows.
+    assert fake.gets == ["credentials", "credentials?include_dead=true"]
     assert fake.closed is True
 
 
@@ -122,11 +124,13 @@ def test_list_host_filter_maps_to_query_param(tmp_path, monkeypatch, capsys):
     args = _parse(["auth", "list", "--host", "portal.example.com"], str(tmp_path))
     args.func(args)
     capsys.readouterr()
-    assert len(fake.gets) == 1
+    assert len(fake.gets) == 2
     endpoint = fake.gets[0]
     assert endpoint.startswith("credentials?")
     assert _query_of(endpoint)["host"] == ["portal.example.com"]
     assert "include_dead" not in _query_of(endpoint)
+    # The hidden-dead count is read under the same host filter.
+    assert _query_of(fake.gets[1]) == {"host": ["portal.example.com"], "include_dead": ["true"]}
 
 
 def test_list_include_dead_maps_to_query_param(tmp_path, monkeypatch, capsys):
@@ -223,6 +227,95 @@ def test_list_empty_store_renders_placeholder(tmp_path, monkeypatch, capsys):
     args = _parse(["auth", "list"], str(tmp_path))
     args.func(args)
     assert "no identities stored" in capsys.readouterr().out
+
+
+class _DeadAwareClient(_FakeClient):
+    """Serves the default listing, or the dead-inclusive one for include_dead."""
+
+    def __init__(self, *, listing, with_dead) -> None:
+        super().__init__(listing=listing)
+        self._with_dead = with_dead
+
+    def get_engagement(self, endpoint: str):
+        self.gets.append(endpoint)
+        if _query_of(endpoint).get("include_dead") == ["true"]:
+            return self._with_dead
+        return self._listing
+
+
+_DEAD = {"identity_name": "cap-dead", "state": "dead", "liveness_verdict": "dead", "cookies": {}}
+
+
+def test_list_says_how_many_dead_identities_it_hid_when_none_are_live(
+    tmp_path, monkeypatch, capsys
+):
+    empty = {"identities": {}, "active_identity": ""}
+    with_dead = {"identities": {"cap-dead": _DEAD, "cap-dead2": _DEAD}, "active_identity": ""}
+    _install(monkeypatch, tmp_path, _DeadAwareClient(listing=empty, with_dead=with_dead))
+    args = _parse(["auth", "list"], str(tmp_path))
+    args.func(args)
+    out = capsys.readouterr().out
+    assert "no identities stored" not in out
+    assert "2 probe-dead" in out
+    assert "vigil assess auth list --include-dead" in out
+
+
+def test_list_footer_counts_hidden_dead_beside_live_rows(tmp_path, monkeypatch, capsys):
+    with_dead = {
+        "identities": {**_LISTING["identities"], "cap-dead": _DEAD},
+        "active_identity": _LISTING["active_identity"],
+    }
+    _install(monkeypatch, tmp_path, _DeadAwareClient(listing=_LISTING, with_dead=with_dead))
+    args = _parse(["auth", "list"], str(tmp_path))
+    args.func(args)
+    out = capsys.readouterr().out
+    assert "cap-aaaa*" in out
+    assert "1 probe-dead" in out and "--include-dead" in out
+
+
+def test_list_json_stays_verbatim_and_notes_hidden_dead_on_stderr(tmp_path, monkeypatch, capsys):
+    with_dead = {
+        "identities": {**_LISTING["identities"], "cap-dead": _DEAD},
+        "active_identity": _LISTING["active_identity"],
+    }
+    _install(monkeypatch, tmp_path, _DeadAwareClient(listing=_LISTING, with_dead=with_dead))
+    args = _parse(["auth", "list", "--json"], str(tmp_path))
+    args.func(args)
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == _LISTING
+    assert "1 probe-dead" in captured.err and "--include-dead" in captured.err
+
+
+def test_list_with_include_dead_reads_once_and_prints_no_hidden_note(
+    tmp_path, monkeypatch, capsys
+):
+    with_dead = {"identities": {"cap-dead": _DEAD}, "active_identity": ""}
+    fake = _DeadAwareClient(listing=with_dead, with_dead=with_dead)
+    _install(monkeypatch, tmp_path, fake)
+    args = _parse(["auth", "list", "--include-dead"], str(tmp_path))
+    args.func(args)
+    captured = capsys.readouterr()
+    assert fake.gets == ["credentials?include_dead=true"]
+    assert "cap-dead" in captured.out
+    assert "hidden" not in captured.out + captured.err
+
+
+def test_list_cookie_and_host_cuts_say_how_many_and_where_the_rest_is(
+    tmp_path, monkeypatch, capsys
+):
+    cookies = {f"c{i}": "v" for i in range(9)}
+    buckets = [{"host": f"h{i}.example.com", "cookies": {"c0": "v"}} for i in range(6)]
+    listing = {
+        "active_identity": "",
+        "identities": {"cap-wide": {"state": "available", "cookies": cookies, "host_cookies": buckets}},
+    }
+    _install(monkeypatch, tmp_path, _FakeClient(listing=listing))
+    args = _parse(["auth", "list"], str(tmp_path))
+    args.func(args)
+    lines = capsys.readouterr().out.splitlines()
+    row = dict(zip(lines[0].split("\t"), lines[1].split("\t")))
+    assert "+3 more" in row["cookies"] and "--json" in row["cookies"]
+    assert "+2 more" in row["hosts"] and "--json" in row["hosts"]
 
 
 def test_humanize_age_buckets():
@@ -486,18 +579,54 @@ def test_probe_still_puts_the_identity_on_the_wire(tmp_path, monkeypatch, capsys
     assert calls["probed_identity"] == "cap-target"
 
 
-def test_probe_missing_identity_reports_and_does_not_persist(tmp_path, monkeypatch, capsys):
-    # A requested identity that resolves to empty material must not probe/persist.
+def test_probe_missing_identity_refuses_with_a_usage_exit_and_does_not_persist(
+    tmp_path, monkeypatch, capsys
+):
+    # A requested identity that resolves to empty material must not probe/persist,
+    # and a probe that could not run is a refusal, not a status view that exits 0.
     calls = _install_status(monkeypatch, tmp_path, verdict="live", material={})
     args = _parse_status(
         ["status", "--json", "--probe", "--identity", "ghost", "--probe-url", "https://x/y"],
         str(tmp_path),
     )
-    args.func(args)
-    out = json.loads(capsys.readouterr().out)
+    with pytest.raises(SystemExit) as exc:
+        args.func(args)
+    assert exc.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "ghost" in captured.err
+    assert "vigil assess auth list --include-dead" in captured.err
     assert "persisted" not in calls
-    assert out["liveness"] == "unknown"
-    assert "ghost" in out["liveness_probe"]["error"]
+    assert "probed_identity" not in calls
+
+
+def test_probe_without_an_active_identity_refuses_with_a_usage_exit(
+    tmp_path, monkeypatch, capsys
+):
+    calls = _install_status(monkeypatch, tmp_path, verdict="live", material={})
+    args = _parse_status(["status", "--probe", "--probe-url", "https://x/y"], str(tmp_path))
+    with pytest.raises(SystemExit) as exc:
+        args.func(args)
+    assert exc.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "no active identity" in captured.err
+    assert "--identity" in captured.err
+    assert "probed_identity" not in calls
+
+
+def test_probe_without_a_probe_url_refuses_before_reading_the_store(
+    tmp_path, monkeypatch, capsys
+):
+    calls = _install_status(monkeypatch, tmp_path, verdict="live")
+    args = _parse_status(["status", "--json", "--probe", "--identity", "cap-target"], str(tmp_path))
+    with pytest.raises(SystemExit) as exc:
+        args.func(args)
+    assert exc.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "--probe-url" in captured.err
+    assert "resolved" not in calls and "probed_identity" not in calls
 
 
 def test_scoped_alias_probes_and_persists_resolved_identity(

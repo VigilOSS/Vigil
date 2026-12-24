@@ -20,7 +20,9 @@ stage the orchestrator rewrites ``scans/recon/recon-status.json`` (read by
 DNS-heavy / bulk stages route to the HOST with ``enforce=True`` on macOS Docker
 Desktop (engagement I-001): a preflight refuses to run if a required host binary
 is missing rather than silently degrading to the proxy-wedging container path.
-An explicit ``--runtime container`` is always honoured (caller forced isolation).
+An explicit ``--runtime container`` is always honoured (caller forced isolation);
+on a container route the preflight checks the stages' binaries inside the
+runtime container instead and refuses naming the ones it lacks.
 
 Run modes:
   * foreground (default): runs the pipeline in-band. Resumable.
@@ -49,13 +51,22 @@ from types import SimpleNamespace
 from assess.commands import dns_discovery, gau_endpoints, js_mining, web_discovery
 from assess.lib import host_processes, runtime_route, scope
 from assess.lib.run_notices import notice_scope
-from assess.lib.client import AssessError, AssessmentClient
+from assess.lib.client import AssessError, AssessmentClient, default_runtime_container
 from assess.lib.config import load_config
+from assess.lib.kali_runtime_exec import _check_container_running, _docker_state_query
 
 # DNS-heavy / bulk tools the pipeline uses that MUST be host-routed on macOS
 # Docker Desktop (I-001). The preflight enforces host availability for these.
 _ENFORCED_TOOLS = ("subfinder", "dnsx", "httpx")
 _BRUTE_TOOL = ("puredns", "massdns")  # massdns is puredns's required resolver binary
+# Binaries the stages exec in the runtime container on a container route, beyond
+# the DNS-heavy set above: the crt.sh harvest pipes curl into jq, web-discovery
+# crawls with katana, and the gau stage mines archives with gau. Each optional
+# stage names the recon flag that drops it, so a refusal can offer it.
+_CT_TOOLS = ("curl", "jq")
+_CRAWL_TOOL = "katana"
+_GAU_TOOL = "gau"
+_STAGE_DROP_FLAG = {_CRAWL_TOOL: "--no-crawl", _GAU_TOOL: "--no-gau"}
 
 
 @dataclass(frozen=True)
@@ -660,11 +671,15 @@ def _effective_runtime(args) -> str:
 
 
 def _enforce_host_routing(args, effective: str) -> None:
-    """Fail fast (before any work) when the RESOLVED runtime is ``host`` but a
-    required DNS-heavy/bulk host binary is missing — so the recon job refuses to
-    silently degrade to the proxy-wedging container path. A container route
-    (native Linux, or an explicit ``--runtime container``) is never enforced."""
+    """Fail fast (before any work) when a binary the RESOLVED runtime must run is
+    missing, so the recon job refuses instead of producing an empty stage.
+
+    ``host``: a required DNS-heavy/bulk host binary must be on the host PATH, so
+    the job never silently degrades to the proxy-wedging container path.
+    ``container`` (native Linux, or an explicit ``--runtime container``): every
+    binary the stages exec must be on the runtime container's PATH."""
     if effective != "host":
+        _enforce_container_tools(args)
         return
     tools = list(_ENFORCED_TOOLS)
     if args.brute:
@@ -674,6 +689,53 @@ def _enforce_host_routing(args, effective: str) -> None:
             runtime_route.resolve_runtime("host", tool=tool, enforce=True)
         except runtime_route.HostRoutingRequired as exc:
             raise AssessError(str(exc)) from exc
+
+
+def _container_tools(args) -> list[str]:
+    """Every binary a container-routed run execs, for the stages it will run."""
+    tools = [*_ENFORCED_TOOLS, *_CT_TOOLS]
+    if getattr(args, "brute", False):
+        tools.extend(_BRUTE_TOOL)
+    if not getattr(args, "no_crawl", False):
+        tools.append(_CRAWL_TOOL)
+    if not getattr(args, "no_gau", False):
+        tools.append(_GAU_TOOL)
+    return tools
+
+
+def _enforce_container_tools(args) -> None:
+    """One ``command -v`` pass inside the runtime container; refuse naming every
+    binary it lacks. Tool names are fixed module constants, never caller input."""
+    container = default_runtime_container()
+    _check_container_running(container)  # names the docker/runtime problem itself
+    tools = _container_tools(args)
+    script = (
+        f"for t in {' '.join(tools)}; do "
+        'command -v "$t" >/dev/null 2>&1 || echo "$t"; done'
+    )
+    result = _docker_state_query(["docker", "exec", container, "sh", "-c", script])
+    if result is None:
+        raise AssessError(
+            "recon: could not check the runtime container's binaries: the docker CLI "
+            "is not on PATH. Install or start Docker, then retry."
+        )
+    missing = [line.strip() for line in (result.stdout or "").splitlines() if line.strip()]
+    if result.returncode != 0 and not missing:
+        detail = (result.stderr or result.stdout or "").strip() or f"exit {result.returncode}"
+        raise AssessError(
+            f"recon: could not check the runtime container '{container}' for its recon "
+            f"binaries ({detail}). Check `vigil runtime status`, then retry."
+        )
+    if not missing:
+        return
+    drops = [f"{_STAGE_DROP_FLAG[tool]} skips {tool}" for tool in missing if tool in _STAGE_DROP_FLAG]
+    drop_hint = f" To run without an optional stage instead: {'; '.join(drops)}." if drops else ""
+    raise AssessError(
+        f"recon: the runtime container '{container}' is missing {', '.join(missing)}, "
+        "which this run's stages exec there, so they would produce empty or partial "
+        "output. Rebuild the runtime image with `vigil runtime build`, then "
+        f"`vigil runtime restart`, and re-run recon.{drop_hint}"
+    )
 
 
 # --------------------------------------------------------------------------- #

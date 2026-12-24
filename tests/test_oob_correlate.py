@@ -750,6 +750,84 @@ def test_oob_poll_cli_does_not_post_probe_owned_by_another_client(
     assert [post for post in poll_client.posts if post[0] == "oob-probes/interactions"] == []
 
 
+@pytest.mark.parametrize(
+    "address,expected",
+    [
+        ("10.1.2.3", "private"),
+        ("172.17.0.1", "private"),  # Docker's default bridge
+        ("192.168.65.3", "private"),  # Docker Desktop's VM network
+        ("fd00::5", "private"),  # IPv6 unique-local
+        ("::ffff:10.0.0.7", "private"),
+        ("10.0.0.5:44321", "private"),
+        ("127.0.0.1", "loopback"),
+        ("[::1]:80", "loopback"),
+        ("169.254.169.254", "link_local"),
+        ("fe80::1", "link_local"),
+        # Documentation ranges stand in for public sources in fixtures; the
+        # stdlib calls them is_private, so the classifier must not.
+        ("203.0.113.9", "public"),
+        ("198.51.100.4", "public"),
+        ("2001:db8::1", "public"),
+        ("", "unknown"),
+        ("not-an-ip", "unknown"),
+    ],
+)
+def test_classify_source_address(address, expected):
+    assert oob.classify_source_address(address) == expected
+
+
+def _poll_with_sources(monkeypatch, tmp_path, *, json_output):
+    monkeypatch.setenv("VIGIL_OOB_DOMAIN", "oob.example.com")
+    key = "2026-05-30-120000-poll"
+    _seed_engagement_dir(tmp_path, key)
+    log = (
+        "[selfresolve1.oob.example.com] Received DNS interaction (A) from 172.17.0.1 at 2026-05-30 12:00:00\n"
+        "[targethit001.oob.example.com] Received HTTP interaction from 203.0.113.9 at 2026-05-30 12:00:05\n"
+        "[straycallbk.oob.example.com] Received DNS interaction (A) from 127.0.0.1 at 2026-05-30 12:00:09\n"
+    )
+    monkeypatch.setattr(main_module, "docker_run_command", lambda argv, **_: DockerResult(0, log, ""))
+
+    class _PollClient(_FakeAssessmentClient):
+        def get(self, endpoint):
+            return [
+                {"nonce": nonce, "technique": "ssrf", "target_url": "https://shop.example.com/",
+                 "client_name": "agent-1", "client_payload_host": "client-id.oob.example.com"}
+                for nonce in ("selfresolve1", "targethit001")
+            ]
+
+    monkeypatch.setattr(main_module, "_build_assessment_client", lambda ir, ek: _PollClient())
+    monkeypatch.setattr(
+        main_module, "poll_client_payload_host", lambda *_, **__: "client-id.oob.example.com"
+    )
+    args = argparse.Namespace(
+        engagement=key, select=False, client="agent-1", lines=2000, json=json_output
+    )
+    main_module._oob_poll(args, tmp_path, main_module._oob_options(tmp_path))
+
+
+def test_oob_poll_text_tags_a_private_source_hit_as_likely_self_resolution(
+    monkeypatch, tmp_path, capsys
+):
+    _poll_with_sources(monkeypatch, tmp_path, json_output=False)
+    lines = capsys.readouterr().out.splitlines()
+    self_line = next(line for line in lines if "selfresolve1" in line)
+    target_line = next(line for line in lines if "targethit001" in line)
+    stray_line = next(line for line in lines if "straycallbk" in line)
+    marker = "(private/runtime source: likely self-resolution)"
+    assert marker in self_line
+    assert marker not in target_line
+    assert marker in stray_line
+
+
+def test_oob_poll_json_carries_a_source_class_per_hit(monkeypatch, tmp_path, capsys):
+    _poll_with_sources(monkeypatch, tmp_path, json_output=True)
+    payload = json.loads(capsys.readouterr().out)
+    by_nonce = {item["nonce"]: item for item in payload["matched"]}
+    assert by_nonce["selfresolve1"]["source_class"] == "private"
+    assert by_nonce["targethit001"]["source_class"] == "public"
+    assert payload["unmatched"][0]["source_class"] == "loopback"
+
+
 # ── OOB health observability: status must surface the masked-failure class ──
 
 

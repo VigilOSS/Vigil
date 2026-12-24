@@ -7,7 +7,7 @@ audited command:
       -> kali arjun -i <list>.<M> -m <M>   (one blocking call per method)
       -> ingest-arjun                       (fold discovered params into the buffer)
 
-The required ``--timeout`` bounds the WHOLE sweep, because the caller blocks on
+``--timeout`` (default 300 s) bounds the WHOLE sweep, because the caller blocks on
 it as one command: each method's arjun call gets the smaller of
 ``--stage-timeout`` and the time left, and a method left with no usable time is
 reported deferred rather than run past the caller's budget.

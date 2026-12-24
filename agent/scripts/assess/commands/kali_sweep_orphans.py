@@ -42,7 +42,7 @@ from assess.lib.kali_audit import _stream_output_truth
 from assess.lib.kali_jobs import _job_pid_file as _job_pid_file_in_container
 from assess.lib.kali_jobs import _read_exit_marker as _read_job_exit_marker
 from assess.lib.kali_jobs import finalize_parent_command_run
-from assess.lib.kali_jobs import job_status_from_marker
+from assess.lib.kali_jobs import deadline_exceeded, job_status_from_marker
 from assess.lib.kali_output import _read_safely
 from assess.lib.kali_runtime_exec import (
     _cat_container_pid_file,
@@ -409,7 +409,7 @@ def _recover_on_disk_output(row: dict, *, engagement_root: Path) -> dict:
             continue
         recovered[f"{stream}_bytes"], recovered[f"{stream}_sha256"] = truth
         if truth[0]:
-            recovered[f"{stream}_preview"] = _read_safely(path)
+            recovered[f"{stream}_preview"] = _read_safely(path, run_id=row.get("id"))
     return recovered
 
 
@@ -784,11 +784,18 @@ def _sweep_jobs(
         rc = _read_job_exit_marker(row)
         if rc is not None:
             final_status = job_status_from_marker(row, rc)
+            # A deadline kill: the job reads failed, its command-run timed_out.
+            deadline_note = (
+                " deadline_exceeded=true"
+                if final_status == "failed" and deadline_exceeded(row)
+                else ""
+            )
             if args.dry_run:
                 summary["finalized"] += 1
                 print(
                     f"would-finalize job id={row_id} age={int(age_seconds)} "
                     f"reason=exit-marker exit_code={rc} new_status={final_status}"
+                    f"{deadline_note}"
                 )
                 continue
             try:
@@ -818,6 +825,7 @@ def _sweep_jobs(
             print(
                 f"finalized job id={row_id} previous_status={existing_status} "
                 f"new_status={final_status} exit_code={rc} age={int(age_seconds)}"
+                f"{deadline_note}"
             )
             continue
 

@@ -30,6 +30,33 @@ _TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 # non-answer, so one call covers both ecosystems.
 _HELP_FLAGS = ("-h", "--help")
 
+# docker (and podman) answer an exec of a binary that is not on the container
+# PATH with their own runtime error on stderr and exit 127 (126 when the file is
+# there but cannot be executed). That text is the container runtime's, not the
+# tool's help.
+_MISSING_EXIT_CODES = (126, 127)
+
+
+def _binary_missing(proc: subprocess.CompletedProcess) -> bool:
+    err = (proc.stderr or "").lower()
+    return proc.returncode in _MISSING_EXIT_CODES and (
+        ("executable file" in err and "not found" in err)
+        or "no such file or directory" in err
+    )
+
+
+def _refuse_missing_binary(container: str, tool: str, proc: subprocess.CompletedProcess) -> None:
+    detail = next((line.strip() for line in (proc.stderr or "").splitlines() if line.strip()), "")
+    print(
+        f"tool-help: '{tool}' is not installed in the runtime container '{container}' "
+        f"(docker exec rc={proc.returncode}: {detail}). Check the binary name, or list the "
+        "runtime's matching binaries with `vigil assess kali exec --technique HEALTH "
+        f"--intent \"find {tool}\" --probe-kind fingerprint --phase recon -- bash -lc "
+        f"'compgen -c | grep -i {tool}'`.",
+        file=sys.stderr,
+    )
+    raise AssessError(f"'{tool}' is not installed in the runtime container '{container}'")
+
 
 def register(subparsers) -> None:
     p = subparsers.add_parser(
@@ -87,6 +114,8 @@ def run(args) -> None:
             print(f"tool-help: '{tool} {flag}' timed out after 30s.", file=sys.stderr)
             raise AssessError("tool-help timed out")
         last = proc
+        if _binary_missing(proc):
+            _refuse_missing_binary(container, tool, proc)
         out = proc.stdout or ""
         err = proc.stderr or ""
         # Many CLIs print help to stdout with rc 0; some print to stderr and/or

@@ -249,6 +249,52 @@ def test_identity_target_is_ignored_for_a_script_file(
     assert "--identity-target ignored" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        ["python3", "/engagements/x/probe.py"],
+        ["node", "/engagements/x/probe.js"],
+        ["bash", "/engagements/x/poc.sh"],
+    ],
+)
+def test_identity_target_is_ignored_for_an_interpreter_script_file(
+    _stub_identity, tmp_path, capsys, cmd
+) -> None:
+    """An appended `-H` would become the script's argv on any interpreter, and
+    the run would still be stamped auth_context=member."""
+    original = list(cmd)
+    with pytest.raises(kali.scope_lib.ScopePolicyError) as excinfo:
+        kali.prepare_execution_command(
+            cmd,
+            tool_name=cmd[0],
+            engagement_dir=tmp_path,
+            identity="member",
+            identity_target="curl",
+        )
+    assert cmd == original
+    err = capsys.readouterr().err
+    assert "--identity-target ignored" in err
+    assert "--identity-env" in err
+    message = str(excinfo.value)
+    assert original[1] in message
+    assert "--identity-env" in message and "$VIGIL_HEADERS_" in message
+
+
+def test_interpreter_script_refusal_names_the_env_carrier(_stub_identity, tmp_path) -> None:
+    with pytest.raises(kali.scope_lib.ScopePolicyError) as excinfo:
+        kali.prepare_execution_command(
+            ["python3", "/engagements/x/probe.py"],
+            tool_name="python3",
+            engagement_dir=tmp_path,
+            identity="member",
+        )
+    message = str(excinfo.value)
+    assert "/engagements/x/probe.py" in message
+    assert "--identity-env" in message
+    # The refusal must not steer toward the override that cannot work here.
+    assert "say so with `--identity-target" not in message
+
+
 def test_identity_target_never_overrides_a_tool_vigil_handles(
     _stub_identity, tmp_path, capsys
 ) -> None:

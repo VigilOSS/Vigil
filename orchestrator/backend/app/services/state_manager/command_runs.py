@@ -1474,6 +1474,45 @@ def _find_dedup_predecessor(
     return int(row[0])
 
 
+def _find_prior_identical_run(
+    connection: sqlite3.Connection,
+    *,
+    engagement_id: int,
+    command_hash: str,
+    target_host: str,
+    before_id: int,
+) -> dict[str, Any] | None:
+    """The latest finished run of this exact command against this host.
+
+    Engagement-wide with no time window: it is coverage context for the caller
+    (an identical command against identical input adds no coverage), never a
+    refusal — a verifier re-runs a command on purpose for its own receipt.
+    """
+    row = connection.execute(
+        """
+        SELECT id, status, return_code, created_at, agent_name
+        FROM assessment_command_runs
+        WHERE engagement_id = ?
+          AND command_hash = ?
+          AND COALESCE(target_host, '') = ?
+          AND status NOT IN ('queued', 'running')
+          AND id < ?
+        ORDER BY id DESC
+        LIMIT 1
+        """,
+        (engagement_id, command_hash, target_host, before_id),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "id": int(row[0]),
+        "status": row[1],
+        "return_code": row[2],
+        "created_at": row[3],
+        "agent_name": row[4],
+    }
+
+
 def record_command_run(
     engagement_id: int,
     *,
@@ -1888,6 +1927,17 @@ def record_command_run(
         # predecessor row to check its status.
         if superseded_by_id is not None:
             serialized["dedup_predecessor_id"] = superseded_by_id
+        # Coverage context for the CLI's advisory: the same command already
+        # finished against the same host earlier in the engagement.
+        prior_identical_run = _find_prior_identical_run(
+            connection,
+            engagement_id=engagement.id,
+            command_hash=command_hash,
+            target_host=(target_host or "").strip(),
+            before_id=int(serialized["id"]),
+        )
+        if prior_identical_run is not None:
+            serialized["prior_identical_run"] = prior_identical_run
     artifact_refs = [
         serialized.get("stdout_artifact_ref"),
         serialized.get("stderr_artifact_ref"),

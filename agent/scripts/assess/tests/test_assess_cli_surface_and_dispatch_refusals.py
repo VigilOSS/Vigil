@@ -33,8 +33,8 @@ from assess.lib.parser_boundary import MAX_DEFAULT_PARSER_JOBS
 # not, so an optional-arity positional is recorded by its arity alone.
 # --------------------------------------------------------------------------- #
 
-_EXPECTED_LEAF_COUNT = 203
-_EXPECTED_TREE_DIGEST = "ad7cea39cde84d892a8ec7ae5d3a87a7e29cd61d92faaf243c1809ffa590564c"
+_EXPECTED_LEAF_COUNT = 204
+_EXPECTED_TREE_DIGEST = "e2730d662b39528ddc2b451aa0cd6a5fce6d1cce0cc55c0777a8e1acf44da7ff"
 
 
 def _stable(value: object) -> object:

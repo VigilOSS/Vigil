@@ -212,11 +212,80 @@ def test_resolve_runtime_enforce_raises_when_host_binary_missing(monkeypatch):
 
 def test_recon_enforce_translates_to_assess_error(monkeypatch):
     monkeypatch.setattr(runtime_route, "_host_binary_available", lambda tool: False)
-    # Enforce only bites when the RESOLVED route is host.
+    container_checks = _stub_container_probe(monkeypatch, missing=())
+    # The host preflight bites when the RESOLVED route is host.
     with pytest.raises(AssessError):
         recon._enforce_host_routing(SimpleNamespace(runtime="host", brute=False), "host")
-    # A container route is never enforced (no raise), even with binaries missing.
+    assert container_checks == []
+    # A container route does not consult the host PATH: missing host binaries
+    # do not refuse it, the container's own binaries decide.
     recon._enforce_host_routing(SimpleNamespace(runtime="auto", brute=False), "container")
+    assert len(container_checks) == 1
+
+
+def _stub_container_probe(monkeypatch, *, missing, rc=0, stderr=""):
+    """Answer the container `command -v` preflight without docker.
+
+    Records each probed tool list; the stubbed container reports ``missing``."""
+    import subprocess
+
+    checks: list[list[str]] = []
+    monkeypatch.setattr(recon, "_check_container_running", lambda name: None)
+
+    def fake_query(argv):
+        script = argv[-1]
+        tools = script.split(" in ", 1)[1].split(";", 1)[0].split()
+        checks.append(tools)
+        out = "".join(f"{tool}\n" for tool in tools if tool in missing)
+        return subprocess.CompletedProcess(argv, rc, out, stderr)
+
+    monkeypatch.setattr(recon, "_docker_state_query", fake_query)
+    return checks
+
+
+def test_container_route_preflights_the_container_and_names_missing_binaries(monkeypatch):
+    monkeypatch.setattr(runtime_route, "_host_binary_available", lambda tool: True)
+    checks = _stub_container_probe(monkeypatch, missing=("katana", "massdns"))
+    args = SimpleNamespace(runtime="container", brute=True, no_crawl=False, no_gau=False)
+    with pytest.raises(AssessError) as exc:
+        recon._enforce_host_routing(args, "container")
+    message = str(exc.value)
+    assert "katana" in message and "massdns" in message
+    assert "subfinder" not in message.split("missing", 1)[1].split(".", 1)[0]
+    assert "vigil runtime build" in message
+    assert "--no-crawl" in message  # the stage flag that drops katana
+    assert set(checks[0]) >= {"subfinder", "dnsx", "httpx", "katana", "gau", "puredns", "massdns"}
+
+
+def test_container_preflight_follows_the_stage_flags(monkeypatch):
+    checks = _stub_container_probe(monkeypatch, missing=())
+    args = SimpleNamespace(runtime="container", brute=False, no_crawl=True, no_gau=True)
+    recon._enforce_host_routing(args, "container")
+    assert set(checks[0]) >= {"subfinder", "dnsx", "httpx"}
+    assert not set(checks[0]) & {"katana", "gau", "puredns", "massdns"}
+
+
+def test_container_preflight_refuses_when_the_check_itself_fails(monkeypatch):
+    _stub_container_probe(monkeypatch, missing=(), rc=1, stderr="Error: No such container: vigil")
+    args = SimpleNamespace(runtime="container", brute=False, no_crawl=False, no_gau=False)
+    with pytest.raises(AssessError) as exc:
+        recon._enforce_host_routing(args, "container")
+    assert "No such container" in str(exc.value)
+
+
+def test_recon_container_run_refuses_before_any_stage_on_a_missing_binary(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(recon, "load_config", lambda d: _cfg(tmp_path))
+    _stub_container_probe(monkeypatch, missing=("dnsx",))
+    ran: list = []
+    monkeypatch.setattr(recon, "_STAGE_RUNNERS", _stub_runners(tmp_path, ran))
+    with pytest.raises(AssessError) as exc:
+        recon.run(_args(tmp_path, runtime="container"))
+    assert "dnsx" in str(exc.value)
+    assert ran == []
+    status = json.loads(recon.status_path(_cfg(tmp_path)).read_text(encoding="utf-8"))
+    assert status["overall_state"] == "failed" and "dnsx" in status["error"]
 
 
 def test_effective_runtime_resolves_auto_by_platform(monkeypatch):
