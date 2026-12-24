@@ -50,9 +50,9 @@ symmetry, re-read the writer in source and treat the source as attacker-influenc
 shows a less-trusted writer or the entry cites no reason, because a wrong entry silently suppresses
 a real finding.
 
-If the findings to verify or the current Code Source Identity is missing or stale, stop and ask the
-operator to reingest, reindex or rebind the threat model. A stale or unbound finding is rebound only
-through `finding verify`, after you recheck the current sealed bytes. Any other gap, such as missing
+If the findings to verify or the current Code Source Identity is missing or stale, stop and return
+a blocked handoff naming what needs a reingest, reindex or threat-model rebind. A stale or unbound
+finding is rebound only through `finding verify`, after you recheck the current sealed bytes. Any other gap, such as missing
 chain context from the batch, goes in `coverage_gaps`; it is not a reason to wait.
 
 ## Verification Contract

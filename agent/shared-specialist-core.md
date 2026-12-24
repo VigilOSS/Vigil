@@ -49,6 +49,10 @@ Dispatch lifecycle verbs — `agent start` and `agent start-swarm`, like `agent 
 Identity is malformed: return the evidence you already hold and name the missing block rather
 than registering a dispatch of your own.
 
+**You have no live operator channel.** Where a rule says to ask for or request something, return a
+blocked handoff naming the missing input, or put the question in `open_questions` and continue
+with what the assignment covers.
+
 **The Vigil application tree is read-only.** Do not edit, format, revert or check out files under
 `$VIGIL_APPLICATION_DIR` (the tree holding `$VIGIL_AGENT_ROOT`: prompts, skills, scripts, CLI), even
 to fix a defect you have pinned to a file and line. The harness defines what every gate and recorded

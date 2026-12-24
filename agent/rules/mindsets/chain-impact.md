@@ -20,8 +20,8 @@ shortest proven path to it?" — finds *the* chain worth building.
 ## 2. The chain is usually the finding
 
 Default to reporting the chain as one finding with the full path as evidence — the value of a
-chain is the reachable end state, not the first hop, and a confirmed IDOR that never gets chained
-is a Medium regardless of how many chain links point at it. Splitting into separate findings with
+chain is the reachable end state, not the first hop, and an unchained primitive is graded on its own
+proven impact, not on the chain it might enable. Splitting into separate findings with
 a chain link is the exception, not a shrug: reach for it when a hop carries independently
 reportable severity on its own, or when the operator's grouping needs the individual findings
 addressable. The reporting-strategy call itself belongs to `agent/agents/exploit-developer.md`'s

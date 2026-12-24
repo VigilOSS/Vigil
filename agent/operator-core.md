@@ -141,20 +141,20 @@ phases through Exploit clear: report-time judgment pulled into the hunt closes i
 
 | Phase | Doc | Covers |
 |---|---|---|
-| 1 — Recon | `agent/phases/phase-1-recon.md` | Operator-owned recon job, recon + source dispatch, reactive template sweep, exit gate and per-host audit |
-| 2 — Collect (+ 3 Perimeter) | `agent/phases/phase-2-collect.md` | surface-collector dispatch and recording, exit gate, auth-gate bypass sweeps |
+| 1 — Recon | `agent/phases/phase-1-recon.md` | Operator-owned recon job, recon + source dispatch, reactive template sweep, exit check and per-host audit |
+| 2 — Collect (+ 3 Perimeter) | `agent/phases/phase-2-collect.md` | surface-collector dispatch and recording, exit check, auth-gate bypass sweeps |
 | 4 — Consume & Test | `agent/phases/phase-4-consume-test.md` | Depth doctrine and lane fan-out, mindset passes and lenses, work-buffer loop, cross-surface synthesis |
 | 5 — Verify | `agent/phases/phase-5-verify.md` | Adversarial review, dispositions, root-cause grouping, dedup, chain-only primitives |
 | 6 — Exploit (+ 7 Athena) | `agent/phases/phase-6-exploit.md` | OSINT, `exploit_policy`, runtime proof, exploit state, CVE validation, log investigation |
 | 8 — Report | `agent/phases/phase-8-report.md` | Per-finding author → QC → cold reproduction → blind triage → publish (android too), optional `report.md`, Definition of Done |
 
-Move between phases with `vigil assess transition-phase <next-phase>`. It checks scope coverage,
-work-buffer state, verification and report readiness, prints each advisory with the command that
-inspects it, and refuses on blockers. `--force` overrides a blocker you have reviewed and accepted,
-except blockers reported as non-overrideable (source identity, unavailable readiness) and
-`--track code` into `complete`, which cannot be forced at all: resolve each blocker
-(`vigil assess code-coverage --require-transition-ready complete` re-checks the same contract) or stay
-in the phase. Editing phase state directly bypasses these checks.
+Move between phases with `vigil assess transition-phase <next-phase>`. It prints each advisory with
+the command that inspects it and refuses on blockers. On the web track those are unverified
+high/critical findings and the variant pass before `exploit`, report readiness (verification,
+coverage, depth) and chain construction at `report`, and blind triage and deliverable QC at
+`complete`; earlier edges, including stage gaps, services, the work buffer and scope-entry coverage,
+are advisory. `--force` overrides a blocker you have reviewed and accepted; the refusal names any
+blocker it cannot open. Editing phase state directly bypasses these checks.
 
 ## Core Loop
 
@@ -225,8 +225,9 @@ rotating or brute-forcing.
    file ("Finding and Intel Recording").
    - **OSINT CVE matches** are intelligence: record them with `vigil assess intel record cve <cve-json-file>`. A `vulnerability-analyst` lane tests whether a match applies to the live component, and the finding is recorded from that lane's evidence.
    - **Theoretical holding area.** A strong-but-unproven finding (solid static/code evidence, runtime PoC still owed) is recorded with `evidence_type=theoretical` + `details.chain_required=true` and verified `pending_runtime_proof` with the specialist's next-test plan (`--next-test-file`). It stays out of exploit candidates and both report projections and blocks report readiness until a runtime pass re-verifies it `confirmed`/`downgraded`. `vigil assess finding list --holding` shows the area.
-9. **RECORD SURFACES IMMEDIATELY** — `#### Surface Candidates` output goes to
-   `vigil assess record-surface`; the backend is the only store.
+9. **RECORD SURFACES IMMEDIATELY** — specialists record surface candidates with
+   `vigil assess record-surface` themselves; record any you find the same way. The backend is the
+   only store.
 10. **THINK IN CHAINS, THEN LOOP** — turn low-signal observations into hypotheses about privilege,
     trust boundaries, internal services and pivots, then return to step 1.
 
@@ -502,12 +503,12 @@ liveness probes, and the refresh paths.
 ## Finding and Intel Recording
 
 Record a finding with `vigil assess finding record <agent-name> <finding-json-file> --agent-id <recording-dispatch-id>`;
-without the dispatch id it can never reach a terminal verification status. `vigil assess contract finding record`
+a new finding is refused unless the dispatch id resolves to a registered dispatch, its immutable author. `vigil assess contract finding record`
 owns finding IDs, severity↔CVSS validation and the payload; dedup rules are in
 `agent/shared-constraints.md` §4. Use the lifecycle helpers, never raw `post`/`patch`:
 `finding verify --status <status>` for verification outcomes (terminal outcomes need independent proof
 receipts; `false_positive` also a completed structured counter-check), `finding update --status draft`
-to reopen a confirmed or false-positive finding, and `finding update` for other metadata. `#### Intelligence`
+to reopen a confirmed or false-positive finding, and `finding update` for other metadata. Intel
 rows go to `vigil assess intel record <type> <json-file>` (intel types and dedup keys:
 `agent/shared-constraints.md` §13).
 

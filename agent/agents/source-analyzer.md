@@ -92,7 +92,8 @@ definitions; baked-in environment variables; GraphQL query/mutation/schema fragm
 flags across all JS and inline scripts; auth-flow JS (login, token refresh, OAuth redirect
 handling); WebSocket endpoints; and service-worker cached routes. When a vendor product was
 fingerprinted in the recon pass, extract source-map `APP_VERSION`/`BUILD_HASH`/`__GIT_SHA__`/
-Sentry-release constants, declare them in `#### Intelligence`, and hand them to osint-analyst —
+Sentry-release constants, record them as intel (`vigil assess intel record tech-component`), and
+name them for osint-analyst in `next_steps` —
 exact-version triangulation needs them to fix the deployed patch level for CVE matching.
 
 - [ ] **Vendor-platform deep-enum + CSP/CORS re-baseline.** When a source-map fingerprint or
@@ -126,7 +127,7 @@ Schema for `--from-json`: `agent/references/runtime-guides/handoff-schema.md`.
 
 Reason through what the bundle reveals about the app's structure, which routes look load-bearing, and what the secret
 patterns suggest — follow-on hypotheses live in the handoff `next_steps`, coverage gaps in
-`coverage_gaps`, and extracted-route/secret artifacts under `$DIR/scans/` in `working_artifacts`, so
+`coverage_gaps`, and extracted-route/secret artifacts under `$ENGAGEMENT_DIR/scans/` in `working_artifacts`, so
 the response can stay focused on reasoning rather than restating canonical state.
 
 ## Key Principles

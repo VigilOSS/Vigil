@@ -39,12 +39,10 @@ and patch do not support its revisions, and flags shapes whose cited diff was tr
 invalid shapes to the architect instead of seeding from them.
 
 ```bash
-vigil assess code-history check-shapes "$DIR/tools/analysis-state/cve-bug-shapes.jsonl"
-shape_count=$(wc -l < "$DIR/tools/analysis-state/cve-bug-shapes.jsonl")
-worker_count=$(( (shape_count + 1) / 2 ))
+vigil assess code-history check-shapes "$ENGAGEMENT_DIR/tools/analysis-state/cve-bug-shapes.jsonl"
 vigil assess agent start-swarm --role code-variant-hunter --code-repo-id <repo-id> \
-  --workers "$worker_count" --batch-size 2 \
-  --items-file "$DIR/tools/analysis-state/cve-bug-shapes.jsonl" \
+  --batch-size 2 \
+  --items-file "$ENGAGEMENT_DIR/tools/analysis-state/cve-bug-shapes.jsonl" \
   --skills code-variant-analysis \
   --no-target-traffic \
   --task "Verify each assigned historical fix and hunt semantic siblings"
@@ -104,14 +102,12 @@ tuple, and:
 - **Batch theme and slot types** -- the module grouping and each file's Phase 1 slot types.
 - **Applicable vulnerability classes** -- do not type them. `prompt_context.queue_item_ids` (or
   `lane_file`) makes `agent start` render each item's `applicable_vuln_classes`,
-  `path_suggested_vuln_classes`, `unread_code_suggested_vuln_classes`, and `missing_cwe_families`
-  into the packet's backend queue manifest, refusing when a row cannot state its families. That
+  `path_suggested_vuln_classes` and `unread_code_suggested_vuln_classes` into the packet's backend
+  queue manifest, refusing when a row cannot state its families. That
   manifest is the only backend-derived family channel into the packet, because the hunter never runs
   `fetch`. Prose restating it is an unvalidated second copy that loses to the backend at `done`; if
   you restate it, pass the backend list through unmodified rather than a hand-copied slot→class
-  table. The list is a floor, not a ceiling. Every structurally analyzed code file's list includes
-  `error-handling` and `algorithmic-dos`; one missing either is a dispatch-input defect to repair
-  before review.
+  table. The list is a floor, not a ceiling.
 - **Path and unread-code hints** -- pass through beside the classes. `done` never requires a hint;
   a Phase 1 context tag (`value-transfer`, `provider-callback`, `one-time-secret`) on the
   classification is what makes those families required.
@@ -244,17 +240,15 @@ reasoned attempt rather than resubmitting through `queue`:
 
 ```bash
 vigil assess code-dispatch reanalyze \
-  "$DIR/tools/analysis-state/phase-2b-reanalysis-queue.json" \
+  "$ENGAGEMENT_DIR/tools/analysis-state/phase-2b-reanalysis-queue.json" \
   "Phase 2B CWE effort gaps: <families and prior gap>"
 ```
 
 `reanalyze` requires a complete prior row, links the new row to it, and refuses
-active/error/needs-context rows unchanged; fetch the new leases normally. The dispatch context names
-the directives:
-
-```json
-{"cwe_directives": ["path-traversal", "injection"], "prior_effort": {"path-traversal": {"effort": 25, "functions_analyzed": 1, "notes": "checked main handler only"}, "injection": {"effort": 40, "functions_analyzed": 3, "notes": "basic sink check"}}, "target_effort": 70, "entry_chains_to_trace": ["handleUpload -> FileUtils.copyFile -> FileOutputStream.write"], "cwe_pattern_refs": ["agent/references/code-vuln-patterns/injection.md", "agent/references/code-vuln-patterns/web-app-injection.md"]}
-```
+active/error/needs-context rows unchanged; fetch the new leases normally. In the dispatch context,
+name the families and entry chains the prior pass left thin and what it actually read (`vigil assess
+code-dispatch progress <item-id>` shows the prior `cwe_coverage`); as in 2A, give the goal, not an
+effort number.
 
 Handle the return as in 2A's "On return"; the backend max-merges the updated `cwe_coverage`
 effort. Re-check the matrix after each round. For a remaining gap on a critical file: re-dispatch
@@ -286,8 +280,9 @@ coverage pass anchors agents on completing correctly; this pass asks what critic
 **File selection is judgment, not a fixed category list.** Likely misses sit where security
 decisions happen (auth, policy, access control, crypto), in files that already produced a finding
 (review often stops at the first bug), in large files (>500 LOC) analyzed under queue pressure, and
-in config/policy files that define execution behavior but were classified medium. Pick the 10-20
-files an adversary would actually target in this codebase and threat model. Start from the depth
+in config/policy files that define execution behavior but were classified medium. Pick the files an
+adversary would actually target in this codebase and threat model, sized so each gets a real
+reread. Start from the depth
 advisory in `vigil assess code-coverage` (and `--by-path` depth columns), which names critical/high
 files with signal or findings whose only reviews are wide passes; it steers and never blocks.
 
@@ -306,8 +301,9 @@ priority decision, not evidence the files are safe.
 - Leave prior Phase 2A findings out of the dispatch context, even for a file selected because of
   them: they are your selection criterion, and passing them through recreates the anchoring this
   pass exists to avoid. Include the bound tuple, call graph, and CWE patterns.
-- Objective: "Find High/Critical vulnerabilities in these files. Ignore coverage metrics. Focus on
-  semantic fail-opens, logic bugs, and design flaws."
+- Objective: "Independently reread these files as an attacker. Report every vulnerability you can
+  demonstrate, with its severity and confidence; weight semantic fail-opens, logic bugs, and design
+  flaws. Coverage metrics do not apply to this pass."
 - A 2A finding re-surfaced independently is convergent evidence, not an error; a rediscovery of
   something Phase 3 already killed meets the D4 guard (`code-vuln-hunter.md` "Resumed-Finding
   Guard").

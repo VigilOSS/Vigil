@@ -204,8 +204,8 @@ target fact. Light, low-rate, curated discovery of resources you already have ev
 JS, a parameter in a form, a directory in a redirect) is compliant under a "minimal testing"
 commitment; the honest line is rate + wordlist size + stop on sensitive data. Before accepting a
 restriction as a severity cap, re-read the program's exact language, and if it forbids high-volume
-scanning but not targeted discovery, continue (or ask the operator to re-dispatch) under the correct
-reading.
+scanning but not targeted discovery, continue under the correct reading (a specialist without the
+budget for it names the re-dispatch in its handoff).
 
 ## 12. A non-conclusive response is a lead, not a verdict
 
@@ -227,8 +227,10 @@ arguments to reach the real authorization decision. Class-specific instances liv
 `ssrf-testing` (denylist 400/403) and `graphql-testing` skills.
 
 **(c) `http=000` / connection-failed / DNS failure is a runtime error, not a target verdict.** The
-kali path reports `status=transport_error` (exit 6) and retries once host-pinned; if it persists,
-re-run with `--runtime host` and let a real HTTP response, or a clean connection-refused, decide.
+kali path reports `status=transport_error` (exit 6); on Docker Desktop it first retries once with a
+host-resolved pinned IP. A persistent transport error is a reachability question: re-probe later, or
+report it as a runtime issue so the operator can check reachability (`vigil assess egress-check
+--hosts <host>`). Only a real HTTP response, or a clean connection-refused, decides.
 
 **(d) A WAF or bot-challenge interstitial is pending in both directions until a browser proves the
 origin.** Re-render with `vigil assess kali browser <url>`; only the rendered origin response is a
@@ -261,8 +263,11 @@ A "fails-closed" / "covered" / "no-params" negative is valid only for the exact 
 was proven on, and only when the run **completed** (not timed out or partial). A sibling tier
 (different auth level, role, or trust context) or a new lens on a worked surface is a fresh test.
 Before recording a negative, state "proven fails-closed at [tier] / [lens] / [run-id]"; anything
-shorter is a disposition you cannot defend. Never extend a conclusion to untested hosts or surfaces
-from a non-representative sample ("every subdomain is the same SPA").
+shorter is a disposition you cannot defend. A negative on one suspected bug is a `false_positive`
+verdict on that finding; a negative for a whole host is a `host_verdict` tested_clean record whose
+`--probe-run-id`s are those completed runs (`vigil assess host-verdict record`). Never extend a
+conclusion to untested hosts or surfaces from a non-representative sample ("every subdomain is the
+same SPA").
 
 **Bracket every negative with a live positive control** on the same route, verb, identity, and
 gateway, in the same window. Without one you cannot tell "denied" from "blocked," "not found," "not

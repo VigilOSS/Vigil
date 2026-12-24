@@ -53,9 +53,9 @@ gates:
 
 - **Org-name pattern enumeration** (`agent/skills/osint-recon/SKILL.md` "Org-name Pattern
   Enumeration") — when one GitHub org surfaces for the target, consider whether sibling orgs
-  (parent-name variants, contractor/vendor cross-search) are plausible and worth a pass; declare
-  whatever pattern set you actually enumerated in `#### Intelligence` so the operator can see the
-  coverage, rather than silently stopping at the first org.
+  (parent-name variants, contractor/vendor cross-search) are plausible and worth a pass; record
+  the pattern set you actually enumerated (`vigil assess intel record note`) so the operator can see
+  the coverage, rather than silently stopping at the first org.
 - **Public commit-author emails mined per org** (same skill section) — when member/commit data is
   available, pull the email pattern and the named developers it resolves to; declare what you
   found.

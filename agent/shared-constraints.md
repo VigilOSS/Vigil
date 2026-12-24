@@ -35,7 +35,7 @@ to "prove" a finding — one minimal sample is the evidence (§4).
 
 ## 1. Resolve Engagement State Before Any Target Work
 
-Stay within the original authorization roots in `scope.json` and record confirmed hosts covered by an original wildcard under `discovered_hosts`; scope shapes collected coverage, but tooling never uses it to refuse an outbound request or specialist dispatch.
+Send target traffic only to hosts under the original authorization roots in `scope.json`, and record confirmed hosts covered by an original wildcard under `discovered_hosts`. kali does not check request destinations against scope, so this boundary is yours to hold.
 
 Use the engagement context the operator injected before making target-facing
 decisions. Resolve:
@@ -119,9 +119,11 @@ before you plan a step around a tool you have not run in this engagement.
   Enumeration that cannot fit belongs to an operator-owned `kali job`; say so in `next_steps`
   instead of starting one.
 - **Signal only your own run.** Never `pkill`/`killall` by binary name (`pkill -f nmap`): the
-  runtime is shared, so a broad selector kills sibling specialists' scans. When you must stop a
-  run, use its PID file: `kill -TERM "$(cat /tmp/vigil-pid-<run_uuid>.pid)"` (every audit row
-  carries its `run_uuid`). Operator jobs stop with `vigil assess kali job stop <id>`.
+  runtime is shared, so a broad selector kills sibling specialists' scans. A timed-out run needs no
+  cleanup. When you must stop a running call, signal its in-container PID file through
+  `vigil assess kali exec` (the file exists only inside the runtime; every audit row carries the
+  `run_uuid` that names it): `agent/references/runtime-guides/kali-cli.md` "Stopping one synchronous
+  run". Operator jobs stop with `vigil assess kali job stop <id>`.
 
 The mode table and runtime troubleshooting live in `agent/skills/kali-exec/SKILL.md` and
 `agent/references/runtime-guides/kali-cli.md`.
@@ -288,7 +290,7 @@ an already decisive proof.
 
 ## 5. Surface Candidates
 
-When your output includes `#### Surface Candidates`, record each one directly with
+Record each surface candidate you identify directly with
 `vigil assess record-surface <type> <target> <source> ...`. Do not invent local taxonomy labels:
 `vigil assess contract record-surface` lists every registered surface type and create status, the
 argument order, and the orthogonal `--framework-registration` axis.
@@ -297,13 +299,11 @@ argument order, and the orthogonal `--framework-registration` axis.
 
 ## 6. Output Format Requirements
 
-Return structured output using these section headers when relevant to your role:
-
-`#### Summary` · `#### Stats` · `#### Findings` · `#### Evidence`
-`#### Surface Candidates` · `#### Intelligence` · `#### Recommended Next Actions`
-
-Use `#### Decision` and `#### Action` for validation output (vulnerability-analyst). A
-`#### Findings` block cites recorded findings per the core "Reasoned final return".
+Your output is backend writes plus a reasoned return. Findings, surfaces (§5), intel (§13), probes
+and coverage go through their write verbs; gaps and proposed follow-ups go in the handoff's
+`coverage_gaps` and `next_steps`. The return reasons about what held up, what did not, and what to
+test next, and cites recorded rows by id or slug instead of restating them (core "Reasoned final
+return"). A vulnerability-analyst validation return states its decision and the action taken.
 
 ---
 
@@ -342,14 +342,13 @@ Record state immediately using `vigil assess` with JSON files:
   surface-advance call. `vigil assess contract record-probe` owns the status vocabulary, the full
   flag set (`--outcome-assertion`, `--lens`, `--no-drain` among them), and the cascade.
 
-  The one thing to carry in your head: pass `--input-slot` and `--auth-context` on **every** call,
-  never defaulted. The resume-brief's `## Per-Input Coverage` grid keys on
-  **(host × path × attack_family × input_slot × auth_context)**, so letting `--auth-context`
-  default to `anonymous` collapses every identity you actually tested into one cell and hides the
-  exact cross-identity IDOR/BOLA gap the grid exists to surface.
+  Name the identity you actually used in `--auth-context`: the resume-brief's
+  `## Per-Input Coverage` grid keys on it, so a wrong identity hides the cross-identity IDOR/BOLA
+  gap the grid exists to surface.
 
-Write each payload to a host-side JSON file (for example `/tmp/<type>-<slug>.json`) before
-calling — inline JSON shell arguments cause escaping damage and are not auditable.
+Write each payload to a JSON file under your scratch directory (`agent/shared-specialist-core.md`
+"Output Hygiene") before calling — inline JSON shell arguments cause escaping damage and are not
+auditable.
 
 These follow the same backend-first principle as finding recording. Do not defer chain or credential
 recording to the operator. The agent that proves the state writes it; the operator verifies it landed in
@@ -361,14 +360,14 @@ canonical backend state and avoids writing duplicate rows.
 
 Engagement artifacts live at one physical location on disk but have two names depending on where the command runs.
 
-- **Host side** — `$DIR = $ROOT_DIR/engagements/<engagement_key>`. Launchers export this as `ENGAGEMENT_DIR` for local file work; assessment-state selection follows the short binding rule in `agent/shared-specialist-core.md`, not this path variable. Use `$DIR/...` (or `$ENGAGEMENT_DIR/...`) for local files and host-side scripts. The Kali runtime remains engagement-agnostic (per-command working dir). The shared mitmproxy normally routes by target host; only an otherwise-unclaimed flow uses the global active pointer, and only when that selected engagement declares `scope_enforcement: bypass`, so attribution and capture still have one owner. Neither service reads `ENGAGEMENT_DIR`, and switching needs no restart.
-- **Kali side** — `/engagements/$ENGAGEMENT_KEY` is the same directory via the bind mount managed by `vigil runtime start`. Launchers also export `ENGAGEMENT_KEY` (the basename of `$DIR`) so commands inside the runtime can resolve it.
+- **Host side** — `$ENGAGEMENT_DIR` (`$ROOT_DIR/engagements/<engagement_key>`), exported by the engagement launcher for local file work; assessment-state selection follows the short binding rule in `agent/shared-specialist-core.md`, not this path variable. Use `$ENGAGEMENT_DIR/...` for local files and host-side scripts. The Kali runtime remains engagement-agnostic (per-command working dir). The shared mitmproxy normally routes by target host; only an otherwise-unclaimed flow uses the global active pointer, and only when that selected engagement declares `scope_enforcement: bypass`, so attribution and capture still have one owner. Neither service reads `ENGAGEMENT_DIR`, and switching needs no restart.
+- **Kali side** — `/engagements/$ENGAGEMENT_KEY` is the same directory via the bind mount managed by `vigil runtime start`. Launchers also export `ENGAGEMENT_KEY` (the basename of `$ENGAGEMENT_DIR`) so commands inside the runtime can resolve it.
 - **`vigil assess kali ...` invocations reference paths as
-  `/engagements/$ENGAGEMENT_KEY/...`** in their command argv — the host path `$DIR` is not valid
+  `/engagements/$ENGAGEMENT_KEY/...`** in their command argv — the host path `$ENGAGEMENT_DIR` is not valid
   inside the container. Writing to `/tmp` or `/data` for engagement-scoped artifacts loses them:
   `/tmp` is container-local scratch that dies with the container, and `/data` — while a real bind
   mount — is the runtime's shared, engagement-agnostic data dir, so anything written there is
-  detached from the engagement and invisible at `$DIR`. A host-side payload file for a
+  detached from the engagement and invisible at `$ENGAGEMENT_DIR`. A host-side payload file for a
   `vigil assess` call (§10) is a separate, transient thing.
 
 ---
@@ -380,14 +379,13 @@ runtime container so they hit target hosts through the same isolation envelope a
 the Kali tools. Host and container name the same bind-mounted bytes differently —
 getting the prefix wrong causes silent file-not-found failures.
 
-- **Author on the host** at `$DIR/scripts/<name>.py` (or
-  `$ENGAGEMENT_DIR/scripts/<name>.py`) — the path the operator, reviewers, `vigil
+- **Author on the host** at `$ENGAGEMENT_DIR/scripts/<name>.py` — the path the operator, reviewers, `vigil
   assess` artifact recording, and commit diffs see.
 - **Execute inside Kali** via `vigil assess kali exec ... -- python3
   /engagements/$ENGAGEMENT_KEY/scripts/<name>.py ...` (§11 path rules). The `--` separator
   forwards everything after it as raw argv, keeping the invocation auditable through the same
   wrapper that records typed verbs; outputs written under that tree appear at the matching
-  `$DIR/...` path.
+  `$ENGAGEMENT_DIR/...` path.
 
 A worked example lives in `agent/skills/kali-exec/SKILL.md` "Run a custom Python
 helper inside the runtime".
@@ -400,7 +398,7 @@ Listeners (pwncat-vl) and tunnel exposure are operator-controlled (see §2a).
 The dispatch context delivers reverse-shell callback targets through one
 well-known file:
 
-- `$DIR/.listener_url` — present when the operator has provisioned a reverse-shell listener / tunnel address. Read it to learn where shells should call back.
+- `$ENGAGEMENT_DIR/.listener_url` — present when the operator has provisioned a reverse-shell listener / tunnel address. Read it to learn where shells should call back.
 
 Agents READ `.listener_url` (never write it). When `.listener_url` is missing
 and exploitation needs one, record a blocked technique via `vigil assess
@@ -420,7 +418,7 @@ engagement state still belongs in the backend.
 
 ## 13. Intel Recording Rules
 
-When your output includes `#### Intelligence`, write each row as a structured JSON file matching the relevant `schemas/intel-*.schema.json` and record it via:
+Record each piece of target intelligence as a structured JSON file matching the relevant `schemas/intel-*.schema.json`:
 
 ```
 vigil assess intel record <type> <json-file>

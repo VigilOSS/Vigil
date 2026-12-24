@@ -9,8 +9,13 @@ negative needs) is `agent/rules/hunting.md`.
 ## 1. Phase-exhausted means every flagged host has a recorded verdict
 
 A phase is exhausted only when every real-app host above the route threshold carries a recorded
-verdict — a finding, or an evidence-backed negative (`hunting.md` §13) — as the coverage ledger's
-`recorded-verdict?` column shows. A feeling of completion after working the highest-route hosts is
+verdict: a finding on the host verified `confirmed`, `downgraded`, `false_positive` or `blocked`
+(an unverified finding does not clear it), or, for a host you tested and found clean, a
+`host_verdict` tested_clean record citing the completed probe runs behind it (`hunting.md` §13;
+`vigil assess host-verdict record --host <host> --probe-run-id <id> [--probe-run-id <id> ...]
+--reason "..." --agent-id <id>`). Only a host you deliberately leave untested takes a
+`coverage_completeness_deferral`. The report-edge blocker names each uncleared host and the
+rule that classified it. A feeling of completion after working the highest-route hosts is
 not a verdict; "I have seen what this surface is" is the head-sampling bias that buries findings on
 hosts nobody opened.
 

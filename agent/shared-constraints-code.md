@@ -9,8 +9,9 @@ analysis specialist regardless of role.
 ## 1. Authorization and Scope
 
 All source code under analysis is authorized for deep white-box security review. Your dispatch
-names the phase and the files in scope (module, classification level, queue items); ask the
-operator before analyzing files outside the scoped repository.
+names the phase and the files in scope (module, classification level, queue items). Analyze source
+beneath `snapshot_path` and the listed sealed reference roots; anything else goes in your handoff as
+a context request.
 
 ### Declared live target in a code dispatch
 
@@ -26,8 +27,8 @@ rule.
 ### Runtime Identity authority fields
 
 A Runtime Identity field is an authority grant, not context you can look up. When
-`authorized_phase` reads `MISSING (malformed dispatch)` or is absent, stop before reading source,
-name the field, and ask for a corrected packet. Do not derive it from the engagement phase, your
+`authorized_phase` reads `MISSING (malformed dispatch)` or is absent, stop before reading source
+and return a blocked handoff naming the field. Do not derive it from the engagement phase, your
 role, or which fields are present, and do not run whichever branch needs the fewest fields: on a
 phase-selected role that branch records no receipts, so the dispatch looks normal while its files
 stay unreviewed.
@@ -120,11 +121,8 @@ pass that runs a tool through the runtime), the same coverage-map discipline fro
 `agent/shared-constraints.md` §2b applies unchanged: search `command-run list --q <keyword>
 --show-matches` before probing, and fetch a candidate's preview with `command-run get <id>` before
 citing it — `success=true` only means `return_code=0`, not that the run answered your question.
-Pass `--phase` as the code audit tag of the phase the dispatch was authorized for: `kali --phase`
-rejects the track phase names the Runtime Identity can carry, so `ingest` → `code-ingest`,
-`classify-map` → `code-classify`, `hunt` → `code-hunt`, `verify-variant` → `code-verify`, and
-`fuzz` → `code-fuzz`; a packet that already carries the tag (`code-verify` on claimed proof work)
-passes it unchanged. The code-specific reading of "new coverage": the only campaign to skip is
+Pass your dispatch's `authorized_phase` as `--phase`; kali records the matching code audit tag.
+The code-specific reading of "new coverage": the only campaign to skip is
 the identical binary + corpus + flags combination already run to completion — a new sanitizer,
 dictionary, seed corpus, or harness change is new coverage even against the same target. Full
 decision table:

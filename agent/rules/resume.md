@@ -6,11 +6,8 @@ duplicate dispatches, repeated probes, lost kill rationale and stale phase decis
 
 Apply this rule when the engagement is in progress or past initialization, when backend rows may
 already exist, when you are unsure it is fresh, and after any compaction, truncation or restart.
-Compaction is a context boundary: Claude's `PreCompact` hook and Codex's `compact_prompt` steer the
-summary, and both clients' `SessionStart(compact)` hook delivers recovery instructions that name this
-file before the continuation; follow them rather
-than invoking `vigil-resume` yourself. ZCode delivers none, so on a recognized boundary run this
-hydration before dependent work (`/vigil-resume` carries the ZCode procedure).
+Compaction is a context boundary. Your client may inject recovery instructions after the summary;
+follow them. If none arrived, run this hydration yourself before dependent work.
 
 ## Hydrate
 
@@ -50,11 +47,9 @@ indexed artifact linked to a finding, chain, dispatch, surface, request variant 
 
 ## Summarize, then act
 
-Write one compact note covering: confirmed, suspicious, killed and open findings; intel that changes
-targeting, including open high CVEs and leads; your last checkpoint's intent and whether it is still
-right; recent decisions and null results; the last dispatch's owner, result and handoff gaps; command
-coverage on the host or keyword; open surfaces and work-buffer buckets; artifacts that matter next.
-Only then decide the next action.
+Before acting, know the open findings and the intel that changes targeting, your last checkpoint's
+intent and whether it still holds, and what the last dispatch left undone; `resume-brief` summarizes
+most of it. Then decide the next action.
 
 Record a checkpoint before a phase transition, before a long dispatch wave and at session end, so the
 next session resumes from a row instead of a guess: `vigil assess operator-checkpoint record --intent

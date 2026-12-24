@@ -13,7 +13,7 @@ within the manual source folder. Ingest directly; the sealed snapshot is the aud
 ```bash
 # 1. For recovered browser source maps, extract first, review the manifest, then run the
 #    separate code-ingest command this prints.
-vigil assess code-sourcemap-extract "$DIR/source-maps/<name>"
+vigil assess code-sourcemap-extract "$ENGAGEMENT_DIR/source-maps/<name>"
 
 # 2. Ingest the confirmed directory (or the printed source-map handoff)
 vigil assess code-ingest "<confirmed-source-directory>" --name <project-name> --language <primary-lang>

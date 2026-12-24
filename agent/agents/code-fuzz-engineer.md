@@ -90,7 +90,7 @@ in the runtime — cross-check before it reaches the handoff.
 Before your dispatch returns, run in this order:
 
 1. `vigil assess finding record code-fuzz-engineer <finding-json> --agent-id <your-agent_id>` for each confirmed crash finding.
-2. After terminal execution and crash triage, run `vigil assess code-record fuzz-campaign <receipt-json>` (shape: `vigil assess contract code-record fuzz-campaign`) once per assigned target; failed outcomes remain non-covering evidence.
+2. After terminal execution and crash triage, run `vigil assess code-record fuzz-campaign <receipt-json> --agent-id <your-agent_id>` (shape: `vigil assess contract code-record fuzz-campaign`) once per assigned target; failed outcomes remain non-covering evidence.
 3. `vigil assess agent handoff --agent-id <agent-id> --from-json <path>` with coverage gaps, next steps, runtime issues, harness/crash/campaign artifacts, open questions, and role extras (`crash_count`, `harnesses_written`, `campaigns_run`, `false_positive_count`). Use the Runtime Identity block's exact identity.
 
 ## Handoffs
@@ -113,5 +113,6 @@ Before your dispatch returns, run in this order:
   that exercise the target's parse paths) is a different task and still yours: it gives the engine
   good starting material, it does not substitute for its mutation. Write the harness, build the
   seeds, configure the campaign, let the engine run.
-- **False positives are the primary failure mode.** A harness bug that looks like a real
-  vulnerability wastes more time than missing a target entirely.
+- **Triage is where precision lives.** A crash becomes a finding only after the six triage gates,
+  because a harness bug can look like a real vulnerability; select targets for reach, not for
+  safety.

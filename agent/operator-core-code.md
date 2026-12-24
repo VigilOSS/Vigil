@@ -199,8 +199,9 @@ verdict itself (`code-phase-3-verify-variant.md` "Operator-authority terminal ve
 - **Returned work.** `needs-context` items go back to pending with
   `code-dispatch retry-needs-context <ids> <reason>` once you supply the context. `error` items failed for a tooling
   reason: fix what their notes name, then `code-dispatch retry-error <ids> [reason]`. `reset-stale`
-  cannot reach `error` rows, and both statuses count toward the `analysis_queue_active` blocker,
-  whose `--force` drops those files' coverage without naming them.
+  cannot reach `error` rows. `error` rows count toward the `analysis_queue_active` blocker and
+  `needs-context` rows raise `needs_context_unresolved`; forcing past either drops those files'
+  coverage.
 - **Mistaken requeue.** A directed attempt `requeue-triggers` wrote that no lane has claimed comes
   back with `code-dispatch withdraw <ids> --reason <why>`: the earlier review is the file's verdict
   again and its triggers are pending, ready for `resolve-triggers`. Claimed or finished attempts stay.

@@ -184,7 +184,7 @@ report so the operator can dispatch missing work before the Phase 2 transition.
 Inputs to consult:
 - `vigil assess recon-status [--job-id N]` — the recon-job per-stage state + counts
 - `vigil assess agent list --filter-role recon-specialist --limit 20` — prior recon dispatches + handoff summaries
-- `vigil assess fetch services --json` / `fetch surfaces --json` — live services + recorded surfaces per host
+- `vigil assess fetch services` / `fetch surfaces --paginate` — live services + recorded surfaces per host (`--paginate` reads every surface page)
 - `vigil assess intel list tech-component --json` — tech fingerprints; check for a missing WAF tier per host
 - `vigil assess command-run list --target-host <host>` — per-host coverage
 - `vigil assess check-phase-readiness --phase recon --by-host` — per-host gate output if available
@@ -207,7 +207,7 @@ the operator should fire.
 
 ## Key Principles
 
-- **Assess, don't hold.** The long enumeration is the operator's job; you read its result and judge completeness. Never hold a >~5 min blocking call.
+- **Assess, don't hold.** The long enumeration is the operator's job; you read its result and judge completeness. Keep each call inside the 600-second ceiling (`agent/shared-constraints.md` §2).
 - **Over-discover rather than under-discover.**
 - **Declare what you didn't check** — an undeclared coverage gap is the most expensive failure mode: the operator assumes coverage is complete and moves on.
 - **Multiple sources for the same surface** — cross-validate with ≥2 where feasible.

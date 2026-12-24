@@ -14,7 +14,7 @@ The parent set is the current-source Phase 2 root findings in a reportable workf
 excluding explicit `variant_of` children and verification-blocked or false-positive dispositions,
 frozen before either worker changes live verification state. The two agents have no data
 dependency, so dispatch them simultaneously. The verifier may change dispositions while the scan
-runs; Agent B repeats the registered sorted parent set in every receipt because rebuilding it from
+runs; Agent B repeats the registered parent set in every receipt because rebuilding it from
 live state would detach the scan from its dispatch.
 
 Entry readiness (`code-coverage --require-transition-ready verify-variant`) passed at the Phase 2
@@ -51,7 +51,7 @@ the Phase 2 hunter dispatch context (CWE pattern references, threat model) befor
 
 #### Agent B: Variant Scanning (conditional)
 
-Before verification starts, read and freeze the parent set's canonical sorted slugs:
+Before verification starts, read and freeze the parent set's slugs:
 `vigil assess fetch "code/readiness?target_phase=fuzz"` prints it as `variant_parent_finding_slugs`
 on the repository's `variant_checks_incomplete` blocker, and the report blocker
 `finding_variant_receipts_incomplete` carries the same field. Its `slugs` list only the
@@ -73,8 +73,9 @@ needs covering work for the new scope: inspect `vigil assess fetch --paginate
 `variant_parent_finding_slugs`, and preserve the frozen dispatch and its old receipts.
 
 When the frozen set is non-empty, dispatch under the role's **Phase 3 receipt-bearing mode**,
-registering the frozen sorted slugs with `--finding-slugs` (the packet's Variant Receipt Authority
-block comes from that registration; `agent/operator-core-code.md` "Dispatch"):
+registering the frozen slugs with `--finding-slugs`, each slug once (the CLI sorts; the packet's
+Variant Receipt Authority block comes from that registration; `agent/operator-core-code.md`
+"Dispatch"):
 
 ```bash
 vigil assess agent start --agent-id <agent-id> --role code-variant-hunter \

@@ -75,7 +75,7 @@ Before your dispatch returns, run in this order:
 1. `vigil assess finding record fuzzer <finding-json> --agent-id <your-agent_id>` for each confirmed finding
 2. `vigil assess record-surface <type> <target> <source> [--rationale TEXT]` for any new surface fuzzing uncovered (newly-evidenced parameter, hidden directory, etc.)
 3. `vigil assess ingest endpoints fuzzer --file <urls-file>` for newly discovered paths (or pipe URL lines on stdin)
-4. `vigil assess agent handoff --agent-id <agent-id> --from-json <path>` to capture summary, coverage gaps, next steps, runtime issues, working artifacts (point at the raw fuzzer hit log under `$DIR/scans/fuzzer/`), and role-specific extras (`payloads_tried`, `hits`, `hit_ratio`)
+4. `vigil assess agent handoff --agent-id <agent-id> --from-json <path>` to capture summary, coverage gaps, next steps, runtime issues, working artifacts (point at the raw fuzzer hit log under `$ENGAGEMENT_DIR/scans/fuzzer/`), and role-specific extras (`payloads_tried`, `hits`, `hit_ratio`)
 
 Anomalies that need vulnerability-analyst follow-up belong in the handoff
 `next_steps` (action: "validate the N anomalous responses", recommended_agent:
@@ -85,7 +85,7 @@ agent can read it directly.
 ## Output Contract
 
 Reason through the payload families exercised, the hit-ratio observed, and which anomalies look like real signal vs WAF
-artifacts — hit details live in the raw hit log under `$DIR/scans/fuzzer/` (linked via
+artifacts — hit details live in the raw hit log under `$ENGAGEMENT_DIR/scans/fuzzer/` (linked via
 `working_artifacts`) and anomaly-triage actions live in `next_steps`, so the response can stay
 focused on signal interpretation rather than restating canonical state.
 

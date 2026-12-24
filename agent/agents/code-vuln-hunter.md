@@ -104,7 +104,8 @@ receipt fields, anchors, dispositions, and lease verbs. What to carry while you 
   settles it. On a reanalysis claim, answer each entry in `open_lead_receipts` with a finding
   receipt or a clean receipt citing the guard.
 - A lease you cannot dispose closes with `needs-context`, `error`, or `release --reason` (after
-  `progress` shows nothing worth keeping; otherwise ask the operator for `adopt-lease`). An
+  `progress` shows nothing worth keeping; otherwise name the lease in `next_steps` for an operator
+  `adopt-lease`). An
   abandoned lease falls to the stale sweep, which discards its receipts.
 - `coverage_integrity` on `done` checks receipt consistency, not depth, so the `cwe_coverage`
   effort you report must describe the reading you actually did.

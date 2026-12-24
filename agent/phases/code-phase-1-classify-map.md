@@ -112,8 +112,8 @@ finding, so specialists examine the configuration instead of inheriting an opera
    own prior art with the file.
 
    Each bound lead is an obligation that outlives this phase: at `complete` an unanswered one
-   raises the `code_leads_unresolved` readiness blocker, and the code track's `complete` edge
-   refuses `--force` at all. Close each lead with a terminal disposition
+   raises the `code_leads_unresolved` readiness blocker, which is durable debt `--force` cannot
+   open on that edge. Close each lead with a terminal disposition
    (`vigil assess intel update note <id> --inline '{"lead_status": "resolved"}'`, or `ruled_out`)
    once the hunt answers it, or record `vigil assess code-lead unbind <binding-id> --reason <why>`
    when the lead is real but does not live where it was bound.
@@ -135,23 +135,23 @@ vigil assess code-record threat-model <repo-id> <threat-model-json> \
 # Record modules
 vigil assess code-record modules <repo-id> <modules-json>
 # Ensure analysis-state exists for Phase 2 handoff artifacts
-mkdir -p "$DIR/tools/analysis-state"
+mkdir -p "$ENGAGEMENT_DIR/tools/analysis-state"
 # Store call graph in analysis-state/
-cp <call-graph-json> "$DIR/tools/analysis-state/call-graph.json"
+cp <call-graph-json> "$ENGAGEMENT_DIR/tools/analysis-state/call-graph.json"
 # Store attack hypotheses in analysis-state/
-cp <hypotheses-json> "$DIR/tools/analysis-state/attack-hypotheses.json"
+cp <hypotheses-json> "$ENGAGEMENT_DIR/tools/analysis-state/attack-hypotheses.json"
 # Store file analysis queue in analysis-state/
-cp <file-analysis-queue-json> "$DIR/tools/analysis-state/file-analysis-queue.json"
+cp <file-analysis-queue-json> "$ENGAGEMENT_DIR/tools/analysis-state/file-analysis-queue.json"
 # Load that queue into the backend. The artifact is planning input; the backend
 # queue is the durable ledger Phase 2 claims work from, and hunt readiness
 # requires one current row per admitted file.
-vigil assess code-dispatch queue "$DIR/tools/analysis-state/file-analysis-queue.json"
+vigil assess code-dispatch queue "$ENGAGEMENT_DIR/tools/analysis-state/file-analysis-queue.json"
 # Confirm what landed (IDs stay recoverable after the insertion output scrolls)
 vigil assess code-dispatch list --repo-id <repo-id>
 # The architect writes an applicable historical-shape artifact directly to
-# "$DIR/tools/analysis-state/cve-bug-shapes.jsonl" under the output contract above.
+# "$ENGAGEMENT_DIR/tools/analysis-state/cve-bug-shapes.jsonl" under the output contract above.
 # When it exists, confirm every shape cites its history receipt and patch:
-vigil assess code-history check-shapes "$DIR/tools/analysis-state/cve-bug-shapes.jsonl"
+vigil assess code-history check-shapes "$ENGAGEMENT_DIR/tools/analysis-state/cve-bug-shapes.jsonl"
 # Check structural/lifecycle readiness separately from review-quality effort
 vigil assess code-coverage --require-transition-ready hunt
 ```
@@ -183,8 +183,8 @@ check before proceeding:
   hunt readiness reports `admitted_files_unqueued` when any row is missing
 
 If critical gaps exist, re-dispatch code-architect with targeted scope before proceeding. Gaps
-in the call graph become blind spots for every downstream phase. Missing files in the queue
-become permanently invisible to the analysis pipeline.
+in the call graph become blind spots for every downstream phase, and a file missing from the queue
+gets no analysis until it is queued.
 
 ```bash
 vigil assess transition-phase hunt

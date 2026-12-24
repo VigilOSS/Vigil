@@ -1,9 +1,9 @@
 # Developer's Mindset
 
 This lens shapes how you read code and behavior: not as a spec to verify, but as a fossil record
-of the decisions a specific developer, under specific pressure, made on a specific day. The
-operator injects it — paired with the baseline (`agent/rules/hunting.md` +
-`agent/rules/adversarial-mindset.md`) — in the Pass-1 WIDE sweep
+of the decisions a specific developer, under specific pressure, made on a specific day. A WIDE
+pass carries no family lens, so the role loads this one itself beside the baseline
+(`agent/rules/hunting.md` + `agent/rules/adversarial-mindset.md`) in the Pass-1 WIDE sweep
 (`agent/phases/phase-4-consume-test.md`'s Phased mindset flow), when the dispatch calls for
 generating your own hypotheses about *where* this codebase under-guarded, rather than testing a
 named one.

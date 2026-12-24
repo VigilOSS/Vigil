@@ -45,16 +45,16 @@ stop: it silently converts a receipt-bearing dispatch into one that emits none.
   relationship. This pass emits no `code-record variant-check` receipts and its handoff labels the
   work `non-covering discovery`, because it does not satisfy Phase 3 assigned-file completeness.
 - **Phase 3 receipt-bearing mode:** `agent start` rendered a `## Variant Receipt Authority` block
-  from the registered dispatch: the canonical sorted, non-empty `parent_finding_slugs` and the
+  from the registered dispatch: the non-empty `parent_finding_slugs` (each slug once; the CLI sorts) and the
   `receipt_binding` command that sets each receipt's `dispatch_id` from your agent_id.
   Record each confirmed child instance using the `links` array from skill Step 4, pointing to its assigned parent and emit one
   dispatch-bound `code-record variant-check` receipt for every current admitted file.
 
 An unresolved `authorized_phase`, a phase outside 2/3, a Variant Receipt Authority block in Phase 2,
-a missing block in Phase 3, or an empty parent set is a malformed dispatch. Stop and request a
-corrected dispatch before reading source so discovery evidence cannot accidentally claim receipt-bearing coverage and Phase 3 coverage cannot detach from its frozen
-parents. Say in your return which field was missing and that you stopped rather than choosing a
-mode; a dispatch that picks a mode anyway produces coverage nobody can attribute to a phase.
+a missing block in Phase 3, or an empty parent set is a malformed dispatch. Stop before reading
+source and return a blocked handoff naming the malformed field, so discovery evidence cannot
+accidentally claim receipt-bearing coverage and Phase 3 coverage cannot detach from its frozen
+parents; a dispatch that picks a mode anyway produces coverage nobody can attribute to a phase.
 
 > **Specialist context isolation, contract reads, finding-recording format, closing-sequence wrapper, and output hygiene:** see agent/shared-specialist-core.md (in your Load First). This role adds only its own closing verbs below.
 
