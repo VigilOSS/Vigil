@@ -447,3 +447,85 @@ def test_shared_from_json_context_merges_with_per_lane_overrides(tmp_path: Path)
     assert args.prompt_context["role_specific_additions"] == "Read-only analysis."
     assert args.prompt_context["coverage"] == "wave default"
     assert args.prompt_context["cleanup"] == "wave default"
+
+
+class _StructuralQueueClient:
+    """Queue rows carrying the file's structural-index facts."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    def get(self, endpoint):
+        assert urlsplit(endpoint).path == "code/analysis-queue"
+        return {"items": self.rows, "has_more": False}
+
+
+def _queue_row(item_id, path, **structural):
+    return {"id": item_id, "file_path": path, "status": "pending", "repo_generation": 3, "repo_id": 7,
+            "loc": 10, "applicable_vuln_classes": [], **structural}
+
+
+def test_the_queue_manifest_marks_each_structural_debt_item():
+    rows = [
+        _queue_row(44, "app/auth.py", structural_analysis_status="complete", structural_artifact_truncated=False),
+        _queue_row(45, "app/parse.c", structural_analysis_status="degraded", structural_artifact_truncated=False,
+                   structural_unavailable_dimensions=["call_sites"]),
+        _queue_row(46, "app/big.js", structural_analysis_status="complete", structural_artifact_truncated=True,
+                   structural_truncated_dimensions=["callables"]),
+    ]
+    rendered = "\n".join(agent._backend_queue_manifest(
+        _StructuralQueueClient(rows), [44, 45, 46], repo_id=7, repo_generation=3))
+    [auth] = [line for line in rendered.splitlines() if "queue_item_id=44" in line]
+    [parse] = [line for line in rendered.splitlines() if "queue_item_id=45" in line]
+    [big] = [line for line in rendered.splitlines() if "queue_item_id=46" in line]
+    assert "structural" not in auth
+    assert "degraded" in parse and "call_sites" in parse
+    assert "truncated" in big and "callables" in big
+    assert "structural debt: 2 of 3" in rendered
+
+
+def test_a_queue_row_without_structural_fields_is_reported_as_unreported_not_clean():
+    rendered = "\n".join(agent._backend_queue_manifest(
+        _StructuralQueueClient([_queue_row(44, "app/auth.py")]), [44], repo_id=7, repo_generation=3))
+    assert "structural status not reported for 1" in rendered
+    assert "structural debt: 0" not in rendered
+
+
+def test_a_newline_lane_file_marks_debt_from_the_file_rows(tmp_path: Path):
+    lane_file = tmp_path / "lane.txt"
+    lane_file.write_text("src/a.c\nsrc/b.c\n", encoding="utf-8")
+
+    class FileClient:
+        def get(self, endpoint):
+            return _files_page([
+                {"file_path": "src/a.c", "loc": 12, "structural_analysis_status": "unsupported",
+                 "structural_artifact_truncated": False},
+                {"file_path": "src/b.c", "loc": 8, "structural_analysis_status": "complete",
+                 "structural_artifact_truncated": False},
+            ])
+
+    rendered = "\n".join(agent._lane_file_manifest(
+        lane_file, client=FileClient(), source_identity=["repo_id: 7", "repo_generation: 3"]))
+    [line_a] = [line for line in rendered.splitlines() if '"src/a.c"' in line]
+    assert "unsupported" in line_a
+    assert "structural debt: 1 of 2" in rendered
+
+
+def test_debt_beyond_the_listed_files_is_named_with_its_count(tmp_path: Path):
+    paths = [f"src/f{index:02d}.c" for index in range(30)]
+    lane_file = tmp_path / "lane.txt"
+    lane_file.write_text("\n".join(paths) + "\n", encoding="utf-8")
+
+    class FileClient:
+        def get(self, endpoint):
+            return _files_page([
+                {"file_path": path, "loc": 1, "structural_analysis_status": "degraded",
+                 "structural_artifact_truncated": False}
+                for path in parse_qs(urlsplit(endpoint).query)["file_path"]
+            ])
+
+    rendered = "\n".join(agent._lane_file_manifest(
+        lane_file, client=FileClient(), source_identity=["repo_id: 7", "repo_generation: 3"]))
+    assert "structural debt: 30 of 30" in rendered
+    for path in paths[25:]:
+        assert f'"{path}"' in rendered

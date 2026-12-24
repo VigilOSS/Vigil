@@ -3041,6 +3041,7 @@ def test_start_swarm_records_N_rows_with_worker_encoded_task(
                     "source_manifest_digest": "c" * 64,
                     "structural_index_schema": "structural-index/v7",
                     "structural_index_manifest_path": "/sealed/swarm-repo/index/manifest.json",
+                    "threat_model_generation": 4,
                     "lsp_config": {},
                 }
             ]
@@ -3059,8 +3060,11 @@ def test_start_swarm_records_N_rows_with_worker_encoded_task(
     items_path = tmp_path / "items.txt"
     items_path.write_text("\n".join(f"file_{i}.js" for i in range(1, 13)), encoding="utf-8")
     # tmp_path stands in for the engagement dir; a real one always has scope.json
-    # (the resolver requires it so a scope-less subdir can't masquerade as the root).
-    (tmp_path / "scope.json").write_text("{}", encoding="utf-8")
+    # (the resolver requires it so a scope-less subdir can't masquerade as the root),
+    # and a code-track swarm is refused unless it names a phase it can stamp.
+    (tmp_path / "scope.json").write_text(
+        '{"engagement_type": "code", "current_phase": "hunt"}', encoding="utf-8"
+    )
 
     args = SimpleNamespace(
         action="start-swarm",

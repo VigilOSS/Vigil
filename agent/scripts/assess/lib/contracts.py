@@ -53,6 +53,8 @@ from .contract_registry import (
     HUNT_SCOPE_ROLES,
     HUNT_SCOPES,
     MINDSET_LENS_ROLES,
+    ROLE_DEFAULT_HUNT_SCOPE,
+    ROLE_DEFAULT_MINDSET_LENS,
     FINDING_PATCH_FIELDS as FINDING_PATCH_FIELDS,
     FINDING_SEVERITIES as FINDING_SEVERITIES,
     FINDING_WORKFLOW_STATUSES as FINDING_WORKFLOW_STATUSES,
@@ -190,12 +192,11 @@ def validate_specialist_dispatch_contract(
 ) -> tuple[list[str], list[str]]:
     """Validate a parsed specialist dispatch payload.
 
-    A missing ``skills`` list is a WARNING, never an error. A specialist chooses
-    its skills from what it observes on the surface, so the honest skill list is
-    only known once the dispatch has run — requiring it up front would force the
-    operator to guess a vulnerability class before the hunt and cap the
-    specialist at that guess. The dispatch row records what the operator knew at
-    dispatch time; the specialist reports what it actually loaded in its handoff.
+    Errors are what the backend would refuse or the dispatch could not use.
+    Warnings name only what the caller may have meant otherwise: a dispatch_mode
+    outside the known modes, or (for a raw payload linted on its own) a missing
+    one. Omitted skills and an unset model recipe are legitimate paths, reported
+    as facts by ``specialist_dispatch_facts``, never warned about.
 
     Returns ``(errors, warnings)``.
     """
@@ -232,29 +233,6 @@ def validate_specialist_dispatch_contract(
             "Proceeding (stored as-is) in case this is a newly-coined mode."
         )
 
-    # ONE warning for the whole recipe. Two fields of the same uncertainty used
-    # to warn separately, and the provenance attach added a third on every
-    # dispatch — enough repetition to train operators past the stderr channel
-    # real failures use. The permanent half of the uncertainty (ordinary
-    # dispatches observe no launcher-effective identity, so any value here is
-    # the caller's selection) lives in the `agent start` contract; only the half
-    # the caller can still fix warns.
-    unrecorded = [
-        canonical
-        for canonical, shorthand in (
-            ("requested_model", "model"),
-            ("requested_reasoning", "reasoning"),
-        )
-        if not payload.get(canonical) and not payload.get(shorthand)
-    ]
-    if unrecorded:
-        warnings.append(
-            f"{' and '.join(unrecorded)} not set; the dispatch cannot be compared as a "
-            "measured model/reasoning recipe. Record the client model and reasoning "
-            "effort you selected — Vigil records the selection, never a provider-observed "
-            "value, so an unset field is simply lost."
-        )
-
     for str_field in ("role", "agent_role"):
         value = payload.get(str_field)
         if value is not None and not isinstance(value, str):
@@ -264,7 +242,6 @@ def validate_specialist_dispatch_contract(
 
     # Omitted skills permit specialist self-selection. Explicit names must
     # resolve to catalogue directory names before a dispatch is persisted.
-    role_name = str(role_value).strip() if isinstance(role_value, str) else ""
     skills_value = payload.get("skills")
     skills_list: list[str] = []
     if isinstance(skills_value, str):
@@ -279,15 +256,6 @@ def validate_specialist_dispatch_contract(
     elif skills_value is not None:
         errors.append("skills must be a comma-separated string or a list of strings")
 
-    if role_name and role_name.lower() not in _DISPATCH_ROLES_WITHOUT_SKILLS:
-        if not skills_list:
-            warnings.append(
-                f"skills not set for role '{role_name}'; the dispatch row carries no "
-                "skill audit. Set --skills when you already know which skill applies; "
-                "otherwise the specialist selects one from the surface and names it in "
-                "its handoff."
-            )
-
     if skills_list:
         skills_root = _agent_skills_root()
         if not skills_root.is_dir():
@@ -301,6 +269,40 @@ def validate_specialist_dispatch_contract(
                     )
 
     return errors, warnings
+
+
+def specialist_dispatch_facts(payload: dict[str, Any]) -> tuple[dict[str, str], list[str]]:
+    """What a dispatch leaves to a default, as launch-receipt facts.
+
+    Returns ``(defaults, not_recorded)``. Omitted skills mean the specialist
+    selects them from the surface and names them in its handoff: the honest list
+    is often known only after the dispatch runs, so requiring it up front would
+    cap the specialist at the operator's guess. An unset model or reasoning means
+    the row carries no recipe for that field; Vigil records the selection, never
+    a provider-observed value. Roles that declare no skills report no skills fact.
+    """
+    defaults: dict[str, str] = {}
+    role_value = payload.get("agent_role", payload.get("role"))
+    role_name = str(role_value).strip() if isinstance(role_value, str) else ""
+    skills_value = payload.get("skills")
+    has_skills = bool(
+        [name for name in skills_value.split(",") if name.strip()] if isinstance(skills_value, str)
+        else skills_value
+    )
+    if role_name and not role_declares_no_skills(role_name) and not has_skills:
+        defaults["skills"] = (
+            "self-selected: the specialist names the skills it loaded in its handoff "
+            "(extras.skills_loaded); the dispatch row carries no skill audit"
+        )
+    not_recorded = [
+        canonical
+        for canonical, shorthand in (
+            ("requested_model", "model"),
+            ("requested_reasoning", "reasoning"),
+        )
+        if not payload.get(canonical) and not payload.get(shorthand)
+    ]
+    return defaults, not_recorded
 
 
 # Verbs registered under `vigil assess kali ...`. Names are kept in sync with
@@ -2170,9 +2172,11 @@ def _looks_like_verification_payload(payload: Any | None) -> bool:
 # Agent lifecycle sub-verbs that have their own contract entry. Prompts direct an
 # author to read `vigil assess contract <verb>` before hand-authoring a payload, and the
 # `vigil assess contract` resolver uses this tuple to advertise what is
-# discoverable. Read-only sub-verbs (`list`, `get`) are intentionally absent
-# because they do not mutate state and have nothing to validate.
+# discoverable. The plain reads (`list`, `get`) are absent because they mutate
+# nothing and have nothing to validate; `packet` is listed because its refusal is
+# the integrity check a specialist runs before work.
 AGENT_VERBS: tuple[str, ...] = (
+    "packet",
     "render-handoff",
     "continue",
     "start",
@@ -2191,13 +2195,14 @@ def _dispatch_root_contract() -> CommandContract:
     return CommandContract(
         name="agent",
         summary=(
-            "Backend agent lifecycle helpers (start / done / list / get / decision / "
+            "Backend agent lifecycle helpers (start / packet / done / list / get / decision / "
             "handoff / render-handoff for cross-dispatch continuity)."
         ),
         schema_name="(per-action argparse; backend-backed via assessment_dispatches / _dispatch_handoffs / _dispatch_decisions)",
         preferred_invocations=(
-            "vigil assess agent start --role <role> --task \"...\" --dispatch-mode <mode> --skills <skills> (--rate-budget <authored> | --no-target-traffic) [--prompt-context-json <context.json>] [--packet-file <assignment.md>] [--standing-brief-file <brief.md>]",
-            "vigil assess agent start --role exploit-developer --assessment-mode code|web --task \"...\" --dispatch-mode deep-manual --skills <skills> (--rate-budget <authored> | --no-target-traffic) (--assessment-mode is required for exploit-developer and source-analyzer)",
+            "vigil assess agent start --role <role> --task \"...\" [--dispatch-mode <mode>] [--skills <skills>] (--rate-budget <authored> | --no-target-traffic) [--prompt-context-json <context.json>] [--packet-file <assignment.md>] [--standing-brief-file <brief.md>]",
+            "vigil assess agent start --role exploit-developer --assessment-mode code|web --task \"...\" [--skills <skills>] (--rate-budget <authored> | --no-target-traffic) (--assessment-mode is required for exploit-developer and source-analyzer)",
+            "vigil assess agent packet <agent-id>",
             "vigil assess agent bind-client-handle <agent-id> --client <client> --session-namespace <scope> --handle <session-id>",
             "vigil assess agent handoff --agent-id <agent-id> --from-json <handoff.json>",
             "vigil assess agent close <agent-id>",
@@ -2216,16 +2221,16 @@ def _dispatch_root_contract() -> CommandContract:
             "families. Work-buffer uses `vigil assess work-buffer <action>` and never takes "
             "a local database path.",
             "Dispatch state lives in the orchestrator backend. `agent start` logs a dispatch, "
-            "but does not spawn a specialist. Launch the specialist in the active client using "
-            "the Runtime Identity block printed by `agent start`, then run "
+            "but does not spawn a specialist. Launch the specialist in the active client with "
+            "the receipt's launch_message, which tells it to run `agent packet <agent-id>` first, then run "
             "`agent bind-client-handle` so the row names the session you launched and a "
             "mid-flight message does not depend on a mapping you keep by hand. `agent handoff` "
             "writes a repeatable checkpoint, `agent close` consumes a ready/blocked handoff "
             "into closure and records its decision, while `agent done --status ...` is an "
             "explicit raw lifecycle write for recovery. "
             "`agent render-handoff` assembles the blob the next dispatch prompt pastes verbatim.",
-            "`agent start` defaults a missing --dispatch-mode from the role (warn, not block) and accepts a newly-coined mode (advisory warn). "
-            "--skills is optional: set it when the applicable skill is already known, otherwise the specialist selects one from the surface and names it in its handoff. The advisory overlap scan is default-on across in-progress and completed rows; it streams paged history, ranks the five displayed rows by relevance/findings produced with deterministic tie-breaks, and prints the total count. Use --allow-duplicate only when the overlap is intentional.",
+            "`agent start` defaults a missing --dispatch-mode from the role and reports it in the receipt's `defaults`, and accepts a newly-coined mode (advisory warn). "
+            "--skills is optional: set it when the applicable skill is already known, otherwise the specialist selects one from the surface and names it in its handoff (the receipt reports `skills: self-selected`). The advisory overlap scan is default-on across in-progress and completed rows; it streams paged history, ranks the five displayed rows by relevance/findings produced with deterministic tie-breaks, and prints the total count. Use --allow-duplicate only when the overlap is intentional.",
             f"Verbs with their own contract entries: {', '.join(AGENT_VERBS)}.",
         ),
         common_mistakes=(
@@ -2377,13 +2382,16 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
                 ("scope", "handoff payload's summary / coverage_gaps / next_steps / "
                           "runtime_issues / working_artifacts / open_questions / "
                           "recommended_next_agent / extras"),
-                ("credentials", "every engagement credential row, for every role: one line "
-                                "with the row count and ids (no material)"),
+                ("credentials", "every captured credential row (`vigil assess fetch credentials`), for "
+                                "every role: one line with the row count and ids (no material); a failed "
+                                "read says unavailable and why, never 0 rows"),
             ),
             notes=(
                 "Exits 2 when no handoff exists for the agent-id (404 on dispatch-handoffs/{agent_id}) — the dispatch never wrote one, or the id is mistyped. Specialists are expected to write a handoff before exiting.",
                 "A 404 on a finding slug renders inline as 'slug missing (deleted or never recorded)' (distinct from 'fetch error: <reason>') instead of failing the whole render — the operator may have killed the finding between dispatch and handoff.",
                 "The dispatch row is fetched best-effort; when missing, the renderer falls back to the handoff row's metadata.",
+                "Every omission marker (findings, declared slugs, runtime issues, artifacts, the line and character caps) names `vigil assess agent render-handoff <agent-id> --max-lines 0`, which renders the complete record; a cut evidence excerpt names `vigil assess fetch findings/<slug>`.",
+                "**Lane basis:** a code-vuln-hunter states the queue lease it held or that it held none (non-covering); a code-variant-hunter states its frozen parent finding set, or that it had none: Phase 2 discovery, non-covering for Phase 3 assigned-file variant completeness.",
                 "Cross-reference: agent/operator-core.md 'Cross-Dispatch Continuity'.",
             ),
             common_mistakes=(
@@ -2405,6 +2413,23 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
                 },
             ),
         )
+    if verb == "packet":
+        return CommandContract(
+            name="agent packet",
+            summary=(
+                "Check a dispatch's captured packet and standing brief against the SHA-256 its "
+                "dispatch row recorded, then print the verified packet. A specialist runs it "
+                "first, as its launch message says."
+            ),
+            schema_name="(reads GET dispatches/{agent_id} + GET dispatches/{agent_id}/prompt-packet; reads the captures under tools/dispatch-packets/ and tools/dispatch-briefs/)",
+            preferred_invocations=("vigil assess agent packet <agent-id>",),
+            author_supplied_fields=("<agent-id> (your dispatch agent_id, from the launch message)",),
+            notes=(
+                "Refuses (exit 1, nothing on stdout) when the dispatch is unknown, records no packet identity, the captured packet or standing brief is missing or unreadable, or either file's SHA-256 differs from the one the dispatch row recorded. Do not start work on a refusal; report it to the operator. An exact retry of the same `agent start` registration republishes the captures from the backend copy once an altered or misplaced file is removed.",
+                "On success the first stdout line is JSON: verified, agent_id, dispatch_id, status, packet_path, packet_sha256, packet_bytes and, when the packet carries one, standing_brief {path, sha256, verified}. The verified packet follows under `## Dispatch packet (verified)`, then the standing brief under `## Standing brief (verified)`, so you read exactly the bytes that were checked.",
+                "Captures are read without following symlinks. A dispatch that is no longer in-progress is noted on stderr; ask the operator before starting work under it.",
+            ),
+        )
     if verb == "continue":
         return CommandContract(
             name="agent continue",
@@ -2423,6 +2448,7 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
             notes=(
                 "The predecessor stays immutable history. Continue refuses a fresh in-progress predecessor so it cannot silently duplicate a live specialist; use agent start --allow-duplicate for intentional parallel work.",
                 "The replacement inherits the prior assessment_mode. An exploit-developer or source-analyzer predecessor recorded before assessment_mode existed has none, so pass --assessment-mode code|web; a value contradicting a recorded mode is refused, because the saved packet was rendered for that mode.",
+                "A predecessor packet captured without a hunt_scope or mindset_lens gets the role's per-role default stamped, as `agent start` does; one captured with the \"MISSING (malformed dispatch)\" phase marker keeps it (continuation is not refused for it) unless scope.json now resolves the phase. Source identity and the threat model are re-checked, so a stale threat model refuses a source-bound continuation.",
                 "Every start captures its packet. Continuation retains known traffic, authorization, and source boundaries while rendering one replacement identity and current task. It links the immutable predecessor packet by digest and directs current-state reads through resume-brief/handoff pointers instead of appending historical prompt text. Missing boundaries or changed source require a freshly scoped dispatch. Proof owners use proof-work release/reclaim.",
             ),
         )
@@ -2437,7 +2463,7 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
             preferred_invocations=(
                 "vigil assess agent start-swarm --role <role> --task \"...\" "
                 "--batch-size <n> --items-file <path> [--workers <n>] "
-                "[--assessment-mode code|web] "
+                "[--assessment-mode code|web] [--finding-slugs <slugs>|frozen] "
                 "(--rate-budget \"<authored>\" | --no-target-traffic)",
             ),
             author_supplied_fields=(
@@ -2458,7 +2484,8 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
                 "This command records dispatch rows; it does not launch specialists. The JSON and Markdown table preserve every attempted worker row so successful writes remain usable after a partial failure.",
                 "If any durable dispatch write fails, the command prints failed_to_record for that row, reports the swarm as incomplete, and exits non-zero. Launch only successfully recorded rows; never treat partial registration as a complete swarm.",
                 "An explicit --workers smaller than ceil(items / --batch-size) leaves items beyond workers × batch-size uncovered; stderr names that item range and the default that would cover it, and the tail needs a later swarm.",
-                "ADVISORY: when the recorded workers plus the engagement's in-progress dispatches exceed the client concurrency budget, stderr warns that the excess specialists queue in the native client rather than run in parallel; every row is still recorded. The budget defaults to 20 (Claude Code's concurrent-subagent limit) and is set with VIGIL_CLIENT_CONCURRENCY_BUDGET or `client.concurrency_budget` in the Vigil config (~/.config/vigil/config.json), the environment winning; a value that is not a positive integer is ignored with a warning.",
+                "ADVISORY: the JSON's `concurrency` object reports the engagement's in-progress dispatches, the total with this swarm (`with_this_swarm`), how many in-progress rows are past their role's stale threshold, and the client concurrency budget with its source; an unreadable listing is reported as `unavailable`, never as zero. When the workers plus the in-progress dispatches exceed the budget, stderr warns that the excess specialists queue in the native client rather than run in parallel; every row is still recorded. The budget defaults to 20 (Claude Code's concurrent-subagent limit, the only client limit Vigil records) and is set with VIGIL_CLIENT_CONCURRENCY_BUDGET or `client.concurrency_budget` in the Vigil config (~/.config/vigil/config.json), the environment winning; a value that is not a positive integer is ignored with a warning.",
+                "Each worker's authorized_phase, threat-model and source-identity checks are the `agent start` ones, so a refusal there stops the swarm before any row is recorded. `--finding-slugs frozen` on a code-variant-hunter swarm freezes the current Phase 2 root set once for every worker, as `agent start` does.",
             ),
         )
     if verb in {"register", "start"}:
@@ -2472,11 +2499,11 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
             ),
             schema_name="backend DispatchCreate (POST /dispatches)",
             preferred_invocations=(
-                "vigil assess agent start --agent-id <id> --role <role> "
-                "--task \"...\" [--application-unit-id <id>] "
+                "vigil assess agent start --role <role> "
+                "--task \"...\" [--agent-id <id>] [--application-unit-id <id>] "
                 "[--code-repo-id <repo-id>] "
-                "--model <name> --reasoning <level> "
-                "--dispatch-mode <mode> --skills \"<skill>[,<skill>...]\" "
+                "[--model <name>] [--reasoning <level>] "
+                "[--dispatch-mode <mode>] [--skills \"<skill>[,<skill>...]\"] "
                 "[--assessment-mode code|web] "
                 "(--rate-budget \"<authored>\" | --no-target-traffic) "
                 "[--prompt-context-json <context.json>] [--packet-file <assignment.md>] [--standing-brief-file <brief.md>]",
@@ -2484,50 +2511,58 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
                 "vigil assess agent start --from-json <payload.json> --dry-run ",
             ),
             author_supplied_fields=(
-                "--agent-id (unique per dispatch)",
+                "--agent-id (optional; unique per dispatch; generated as <role>-<8 hex> when omitted)",
                 "--role (specialist role; operator role is reserved for phase coordination)",
-                "--dispatch-mode (hypothesis-driven|item-iterating|deep-manual|variant-rotation)",
+                "--dispatch-mode (optional; hypothesis-driven|item-iterating|deep-manual|variant-rotation|swarm; default: the role's first declared mode, reported in the receipt's `defaults`)",
                 "--assessment-mode code|web (required for exploit-developer and source-analyzer; proof-work supplies its authoritative route)",
-                "--skills (comma-separated; optional — omitting it WARNs, never blocks)",
+                "--skills (comma-separated; optional — omitted, the receipt reports `skills: self-selected`, never blocks)",
+                "--model / --reasoning (optional; the recipe you selected; an unset one is listed in the receipt's `not_recorded`)",
                 "--task (one-line objective)",
                 "--standing-brief-file (optional engagement-contained shared briefing; or JSON prompt_context.standing_brief_file; the flag wins)",
                 "--application-unit-id (optional concrete application-unit identity for depth attribution)",
                 "--code-repo-id (code roles: selects the active analysis repository used to render Code Source Identity; required when several analysis repositories exist; reference repositories are navigation pointers)",
-                "--finding-slugs (optional canonical related/input finding set; required for a receipt-bearing code-variant-hunter dispatch, whose set the CLI sorts and refuses with a slug listed twice)",
+                "--finding-slugs (optional canonical related/input finding set; required for a receipt-bearing code-variant-hunter dispatch, whose set the CLI sorts and refuses with a slug listed twice; `--finding-slugs frozen` on a code-variant-hunter freezes the current Phase 2 root set for its repository)",
                 "exactly one traffic declaration: --rate-budget <authored text> or --no-target-traffic (JSON: top-level rate_budget string or no_target_traffic=true)",
                 "--prompt-context-json (optional partial context; or JSON: prompt_context). The two are NOT mutually exclusive: supplying both SHALLOW-MERGES them, with the flag's keys winning key by key, under the same rule as every other CLI flag here. So shared wave boilerplate (target, prior_state, coverage, cleanup, oob) is authored once in --from-json and overridden per lane by --prompt-context-json; validation then runs on the merged object, so an unknown key from either side is still rejected by name. --packet-file captures an engagement-contained UTF-8 assignment supplement; canonical identity and authority cannot be overridden",
-                "--dry-run to perform the same validation and rendering without persisting a dispatch row",
+                "--dry-run to perform the same validation and rendering without persisting a dispatch row; it prints the receipt facts and then the rendered packet",
             ),
             helper_defaults=(
                 ("status", "in-progress (set on insert)"),
                 ("dispatched_at", "now() when omitted"),
                 ("--allow-duplicate", "off — bounded ranked overlap history is checked by default"),
                 ("packet capture", "always — atomic with dispatch registration; launch receipt follows immutable local materialization"),
+                ("--dispatch-mode", "the role's first declared mode (receipt `defaults.dispatch_mode`)"),
+                ("hunt_scope", "per-role constant when omitted: " + ", ".join(f"{role} {value}" for role, value in sorted(ROLE_DEFAULT_HUNT_SCOPE.items())) + "; stamped into the packet, echoed on stderr and in receipt `defaults`"),
+                ("mindset_lens", "per-role constant when omitted: " + ", ".join(f"{role} {value}" for role, value in sorted(ROLE_DEFAULT_MINDSET_LENS.items())) + "; no other role is stamped a lens"),
+                ("--agent-id", "<role>-<8 hex>"),
             ),
             notes=(
                 "This command only writes the backend dispatch row; it does not spawn or "
                 "launch the specialist. After its launch_required=true receipt succeeds, launch the specialist in the active "
-                "client using only launch_message, which points to the captured packet and SHA-256, then run "
+                "client using only launch_message, which names the dispatch_id, the captured packet path and SHA-256, and tells the specialist to run `vigil assess agent packet <agent-id>` first (it verifies the packet and standing brief against the row and prints the packet), then run "
                 "`vigil assess agent bind-client-handle <agent-id> ...` so the row names the "
                 "session you launched — the handle cannot be supplied here because it does not "
                 "exist yet, and it is never a precondition for starting a dispatch. For code "
                 "roles the helper validates one active indexed repository before recording and "
                 "captures the backend-derived Code Source Identity block immediately after "
                 "Runtime Identity.",
-                "Every start captures a canonical packet before native launch. Success receipts identify its immutable local path, SHA-256, bytes, lines, short launch_message, and the `authorized_phase` the packet shipped — read that back before launching, because it is the authority grant the role gates enforce. --dry-run validates without capture or launch permission. Exact registration retries recover the same dispatch with launch_required=false; changed input under the same ID conflicts (a lane_file's content counts as input). Local materialization failures print no success receipt. The helper does not attest whether a native process started; inspect client bindings and execution before recovering an uncertain launch.",
-                "`authorized_phase` is NOT ordinary optional context — it is the authority grant the code role gates enforce, so it is always established before the packet renders. An explicit value always wins, because a dispatch is routinely authorized for a phase other than the campaign's current one (a proof-route packet is, by contract); a code audit tag (`code-hunt`, `code-verify`, ...) is stored as the code track phase it tags (`hunt`, `verify-variant`, ...) and that is echoed on stderr; any other spelling outside the canonical roster earns an ADVISORY and is recorded as authored, never refused. When the key is omitted — or carries a placeholder like 'not supplied' — `agent start` resolves the engagement's own track phase from scope.json (through the same roster reader `transition-phase` uses), stamps it, and echoes on stderr which track it came from. When scope.json cannot answer unambiguously — a two-track engagement dispatching a role that belongs to neither, or a track sitting at unknown/repair-required/complete — the field carries the literal marker \"MISSING (malformed dispatch)\" and a WARN, and the code role gates stop that dispatch before it reads source. A phase is never guessed: supply it in --prompt-context-json.",
+                "Every start captures a canonical packet before native launch. Success receipts identify its immutable local path, SHA-256, bytes, lines, short launch_message, the `authorized_phase` the packet shipped (read that back before launching, because it is the authority grant the role gates enforce), `defaults` (each value the dispatch left to a default: dispatch_mode, a stamped hunt_scope or mindset_lens, self-selected skills), `not_recorded` (requested_model / requested_reasoning left unset), and `concurrency`: the in-progress dispatch count, `with_this_dispatch`, how many in-progress rows are past their role's stale threshold, and the client concurrency budget with its source. The budget defaults to 20, Claude Code's concurrent-subagent limit and the only client limit Vigil records, and is set with VIGIL_CLIENT_CONCURRENCY_BUDGET or `client.concurrency_budget`; past it stderr warns once and the dispatch is still recorded (advisory, never a refusal); an unreadable listing is reported as `unavailable`. --dry-run validates without capture or launch permission and prints the same facts followed by the rendered packet. Exact registration retries recover the same dispatch with launch_required=false; changed input under the same ID conflicts (a lane_file's content counts as input). Local materialization failures print no success receipt. The helper does not attest whether a native process started; inspect client bindings and execution before recovering an uncertain launch.",
+                "`authorized_phase` is NOT ordinary optional context — it is the authority grant the code role gates enforce, so it is always established before the packet renders. An explicit value always wins, because a dispatch is routinely authorized for a phase other than the campaign's current one (a proof-route packet is, by contract); a code audit tag (`code-hunt`, `code-verify`, ...) is stored as the code track phase it tags (`hunt`, `verify-variant`, ...) and that is echoed on stderr; any other spelling outside the canonical roster earns an ADVISORY and is recorded as authored, never refused. When the key is omitted — or carries a placeholder like 'not supplied' — `agent start` resolves the engagement's own track phase from scope.json (through the same roster reader `transition-phase` uses), stamps it, and echoes on stderr which track it came from. When scope.json cannot answer unambiguously — it is missing, two tracks are live and the role belongs to neither, or the track sits at unknown/repair-required/complete — a code-track or lease-bearing dispatch is REFUSED before anything is recorded, naming what scope.json held; any other dispatch carries the literal marker \"MISSING (malformed dispatch)\" and a WARN, and its packet's Authority block tells the specialist to ask for the phase before phase-gated work. `agent continue` of a packet captured with the marker keeps it the same way. A phase is never guessed: supply it in --prompt-context-json.",
                 "Traffic classification remains explicit. Optional context fields include authorized_phase, target, hunt_scope, mindset_lens, depth_expectation, oob, auth_context, credential_id, prior_state, coverage, cleanup, human_reach_decision, role_specific_additions. "
-                f"hunt_scope is {' or '.join(HUNT_SCOPES)}: a {', '.join(sorted(HUNT_SCOPE_REQUIRED_ROLES))} dispatch without it, or a breadth-carrying role ({', '.join(sorted(HUNT_SCOPE_ROLES))}) with another value, is refused before registration. "
-                f"On {', '.join(sorted(MINDSET_LENS_ROLES))} dispatches mindset_lens leads with a packet path under agent/rules/mindsets/ (`vigil assess list-mindsets`); a name with no packet draws a WARN."
+                f"hunt_scope is {' or '.join(HUNT_SCOPES)}: a {', '.join(sorted(HUNT_SCOPE_REQUIRED_ROLES))} dispatch without it (the role has no default breadth), or a breadth-carrying role ({', '.join(sorted(HUNT_SCOPE_ROLES))}) with another value, is refused before registration; an omitted value on a role with a per-role default is stamped (see helper defaults). "
+                f"On {', '.join(sorted(MINDSET_LENS_ROLES))} dispatches mindset_lens leads with a packet path under agent/rules/mindsets/ (`vigil assess list-mindsets`); a name with no packet draws a WARN; only a role whose lens is a constant is stamped one when it is omitted. "
+                "credential_id takes `assessment_credentials` row ids (`vigil assess fetch credentials`): a value made only of integer ids is resolved, an id no row holds is refused before registration, and each hit renders its kind, principal, status and linked identity in the packet; that store records no liveness, so the packet points at the identity's `auth status --probe` instead of claiming one. Free text is kept as authored; auth_context stays free text; an unreadable store warns and the value is carried unchecked."
                 " Unknown keys are rejected by name; the objective belongs in --task or --packet-file. Omitted fields remain unknown and grant no authority. Blue tenant refs are validated and injected before capture. --packet-file is bounded to 64KiB, UTF-8, regular, engagement-contained inputs. A rendered packet over 12,000 bytes draws a size advisory; it never blocks.",
                 "prompt_context prior_state is losslessly contained data with a 16384-character safety limit; prefer compact working-state pointers. Optional queue_item_ids (1–20 current code queue IDs) are resolved against the selected analysis repository into a backend-derived file/status manifest before dispatch through exact selected-ID reads. Optional lane_file names a generated code queue-fetch JSON file or newline list of indexed paths; it is validated before the write and rendered as exact item/LOC totals with bounded file/directory previews; a queue-fetch preview names each leased item's scratch_dir and current backend family floor. Required families render as one common list plus each file's additions, whose union is the complete per-file floor; suggested families remain hints. Exact path selections read only the selected file facts; paths whose encoded selector exceeds the URL batch bound use the read-only code/files/lookup body endpoint. The ledger total uses a count-only projection. Optional prior_agent_id quotes a bounded `agent render-handoff` result inside the untrusted prior-state boundary. Missing/stale queue IDs, an invalid lane file, or a missing handoff fail before the dispatch row is written.",
                 "--standing-brief-file captures an engagement-contained regular UTF-8 file, up to the same 64KiB input bound as --packet-file, once under tools/dispatch-briefs/<sha256>.md. The packet and launch receipt carry its path and SHA-256, not its body. The specialist reads the captured briefing before work; identity, scope, approval and proof authority retain precedence. Changing the authoring file creates a new capture for a new start; continuation retains and validates its predecessor's capture. A missing or changed captured brief refuses launch/continuation. Dry run validates and renders the reference without publishing its local capture. Captured metadata is helper-owned, not authorable prompt_context.standing_brief.",
                 "`--prompt-context-json` and a `prompt_context` object inside `--from-json` are not mutually exclusive: supplying both SHALLOW-MERGES them key by key, with the flag winning each key it names and leaving the rest of the JSON object intact. Author the wave's shared boilerplate (target, prior_state, coverage, cleanup, oob) once in --from-json and override per lane with --prompt-context-json. Validation runs on the MERGED object, so an unknown key from either side is still rejected by name.",
                 "`--vuln-classes` must name canonical vuln class tokens. A token the taxonomy does not know is refused before the dispatch row is written, and the refusal names the nearest canonical class for each bad token so a typo is recoverable at the keyboard — list them with `vigil assess list-skills --json` or read agent/references/runtime-guides/vuln-taxonomy.md. The value is the dispatch's own declaration and the depth ledger never reads it for coverage, but every class-keyed view does, so an unresolvable token is stored nowhere.",
                 "`--role` is checked against the installed role roster (agent/agents/<role>.md) before the row is written: an unregistered role is REFUSED, with the nearest registered role and the full registered list, because the packet would send the specialist to a prompt that does not exist and it would run with no role prompt and none of its mandatory references. When the roster directory itself does not resolve — a deployment without the agent tree — nothing is provable, so that case WARNs and proceeds instead, the same way unresolvable instruction-identity files report rather than block.",
-                "Runtime Identity always states `assigned_finding_slugs`: the --finding-slugs set as JSON, or `none`. Authored guidance (prompt_context.role_specific_additions or the --packet-file text) is the operator's and is never rewritten or scanned, so scope any per-finding obligation in it to that set. A proof-bearing variant dispatch (web verify `variant-rotation`, code `verify-variant`) without --finding-slugs is refused.",
-                "`skills` on a specialist dispatch is a WARNING when missing, never a rejection. Explicitly supplied names must resolve to installed skill directories; unknown names are rejected by the CLI before dispatch creation. A specialist picks its skills from what it observes, so the honest list is often known only after the dispatch runs. Set it when the applicable skill is already clear; otherwise name it in the handoff.",
-                "requested_model and requested_reasoning record the recipe YOU selected on the dispatch row; specialist packets carry actionable assignment context without model/reasoning placeholders or empty optional rows. An ordinary dispatch carries no launcher-effective or provider-observed model/reasoning — no trusted launcher integration attests them — so the row is an asserted recipe, never measured truth, and caller-supplied actual_/launcher_effective_ fields are dropped rather than stored. Leaving either unset is visible warning debt: the dispatch stays usable but is not replayable. Never invent a runtime model the client does not expose.",
+                "Runtime Identity always states `assigned_finding_slugs`: the --finding-slugs set as JSON, or `none`. Authored guidance (prompt_context.role_specific_additions or the --packet-file text) is the operator's and is never rewritten or scanned, so scope any per-finding obligation in it to that set. A proof-bearing variant dispatch (web verify `variant-rotation`, code `verify-variant`) without --finding-slugs is refused. `--finding-slugs frozen` on a code-variant-hunter reads the `variant_parent_finding_slugs` of the repository's `variant_checks_incomplete` blocker on `code/readiness?target_phase=fuzz` (the exact set the backend binds receipts to), freezes it sorted and echoes it; with no such blocker no variant check is owed and the dispatch is refused.",
+                "The Authority block names the one constraints bundle a role with alternatives loads: exploit-developer and source-analyzer get the bundle their --assessment-mode selects, read from the role prompt's exactly-one-bundle group; osint-analyst and report-writer on a blue engagement get agent/shared-constraints-blue.md. The skills block names, per skill, the `--technique` tag(s) its `vuln_class:` frontmatter credits.",
+                "Code Source Identity is rendered for every code role and for exploit-developer / source-analyzer in code mode (a web-mode dispatch only with --code-repo-id). Every one of those but code-architect needs the repository's threat model for its active generation: a missing or stale one is REFUSED before registration, naming the Classify + Map step that records it. Web-mode work is never refused for it.",
+                "`skills` on a specialist dispatch is optional and never a rejection; omitted, the receipt reports `defaults.skills: self-selected`. Explicitly supplied names must resolve to installed skill directories; unknown names are rejected by the CLI before dispatch creation. A specialist picks its skills from what it observes, so the honest list is often known only after the dispatch runs. Set it when the applicable skill is already clear; otherwise name it in the handoff.",
+                "requested_model and requested_reasoning record the recipe YOU selected on the dispatch row; specialist packets carry actionable assignment context without model/reasoning placeholders or empty optional rows. An ordinary dispatch carries no launcher-effective or provider-observed model/reasoning — no trusted launcher integration attests them — so the row is an asserted recipe, never measured truth, and caller-supplied actual_/launcher_effective_ fields are dropped rather than stored. Leaving either unset is listed in the receipt's `not_recorded`: the dispatch stays usable but is not replayable. Never invent a runtime model the client does not expose.",
                 "Discover skill names with `vigil assess list-skills` — each value must match a directory under `agent/skills/<name>/`.",
                 "On return, render the handoff and use `agent close` for ready/blocked handoffs; rows left `in-progress` past the dispatch's actual lifetime corrupt dedup checks. Use `agent done --status ...` for an explicit raw recovery write.",
             ),
@@ -2791,6 +2826,7 @@ def _dispatch_verb_contract(verb: str) -> CommandContract | None:
                 "A payload carrying `expected_handoff_version` always takes the UPDATE route, even when it also carries a summary — the guard is a statement about an existing row, so it is refused when the agent_id has no handoff yet. Without the guard, a payload with a summary is an idempotent upsert (POST, then PATCH on a duplicate agent_id). Anything less is a partial update.",
                 "The receipt lists every `working_artifacts` path with its state (`present` / `missing` / `out-of-engagement`) and warns per unverifiable path. `checkpointed` and `blocked` keep that a warning — an aborted write legitimately names a file it never finished. A `ready` write that claims an absent path exits NON-ZERO, and the row is stored first: the exit reports an unsubstantiated artifact claim, not a failed write, so re-run the same command once the files exist rather than re-authoring the handoff.",
                 "`render-handoff <agent-id>` reads this row, fetches each named finding, and emits the bounded markdown blob the next dispatch pastes.",
+                "ADVISORY: for a `blocked` handoff, and for any `blocker`-severity runtime issue, each `tool_or_target` is looked up as a command-run `tool_bin` attributed to this dispatch; runs that exist are named on stderr (count, ids, the `command-run list --agent-id <id> --tool-bin <bin>` that lists them), because a tool that executed is slow, dry or failing, not blocked. The handoff is written either way and nothing is refused.",
                 "JSON payload schema: agent/references/runtime-guides/handoff-schema.md.",
                 "agent_role is optional; the handoff records the dispatch's registered role. An absent one is filled from the dispatch and named on the response's `derived` list; one that differs is refused (409) rather than replaced, so omit it or send the registered role.",
                 "`handoff_status` and `closed_dispatch_status` words fold case and separator (`Ready` -> `ready`).",

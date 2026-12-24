@@ -25,8 +25,14 @@ class _FakeClient(StubClient):
     def get_dispatch(self, _agent_id: str) -> dict[str, object] | None:
         return self.dispatch
 
+    credentials: object = ()
+
     def get(self, endpoint: str) -> object:
         self.fetched.append(endpoint)
+        if endpoint == "credentials":
+            if isinstance(self.credentials, Exception):
+                raise self.credentials
+            return list(self.credentials)
         if endpoint.endswith("/prompt-packet"):
             if self.packet is None:
                 raise AssessError(f"GET {endpoint} failed: HTTP 404")
@@ -34,9 +40,6 @@ class _FakeClient(StubClient):
         slug = endpoint.removeprefix("findings/")
         return {"slug": slug, "title": f"Finding {slug}", "severity": "medium"}
 
-    def get_engagement(self, endpoint: str) -> object:
-        assert endpoint == "credentials"
-        return []
 
 
 def _run_renderer(
@@ -50,6 +53,7 @@ def _run_renderer(
     present_paths: tuple[str, ...] = (),
     dispatch_extra: dict[str, object] | None = None,
     packet_context: dict[str, object] | None = None,
+    credentials: object = (),
 ) -> _FakeClient:
     engagement_dir = tmp_path / "engagement"
     engagement_dir.mkdir()
@@ -80,6 +84,7 @@ def _run_renderer(
     _FakeClient.packet = (
         None if packet_context is None else {"schema": "dispatch-prompt/v1", "context": packet_context}
     )
+    _FakeClient.credentials = credentials
     client = _FakeClient("", "")
     monkeypatch.setattr(handoff_renderer, "AssessmentClient", lambda *_args: client)
     monkeypatch.setattr(
@@ -552,3 +557,67 @@ def test_render_handoff_reports_the_queue_lease_a_covering_lane_held(
     assert "**Lane basis:**" in output
     assert "44, 45" in output
     assert "non-covering" not in output
+
+
+def test_every_omission_marker_names_the_complete_render(tmp_path, monkeypatch, capsys):
+    _run_renderer(
+        monkeypatch, tmp_path, dispatch_slugs=[f"F-{index:02d}" for index in range(12)], handoff_slugs=[],
+        handoff_extra={
+            "working_artifacts": [{"path": f"scans/acme/a-{index}.json", "kind": "data"} for index in range(9)],
+            "runtime_issues": [{"kind": "acme-control", "detail": f"control {index}"} for index in range(6)],
+        },
+        max_lines=22,
+    )
+
+    markers = [line for line in capsys.readouterr().out.splitlines()
+               if "more" in line.lower() or "omitted" in line.lower()]
+    assert markers
+    for line in markers:
+        assert "vigil assess agent render-handoff agent-1 --max-lines 0" in line, line
+
+
+def test_a_variant_hunter_without_a_parent_set_is_named_as_phase_2_discovery(
+    tmp_path, monkeypatch, capsys
+):
+    _run_renderer(
+        monkeypatch, tmp_path, dispatch_slugs=[], handoff_slugs=[], max_lines=0,
+        dispatch_extra={"agent_role": "code-variant-hunter"},
+        packet_context={"authorized_phase": "hunt"},
+    )
+
+    [basis] = [line for line in capsys.readouterr().out.splitlines() if "**Lane basis:**" in line]
+    assert "no parent finding set" in basis
+    assert "Phase 2 discovery" in basis
+    assert "non-covering" in basis
+
+
+def test_a_scoped_variant_hunter_names_its_frozen_parent_set(tmp_path, monkeypatch, capsys):
+    _run_renderer(
+        monkeypatch, tmp_path, dispatch_slugs=["CH-001", "CH-004"], handoff_slugs=[], max_lines=0,
+        dispatch_extra={"agent_role": "code-variant-hunter"},
+        packet_context={"authorized_phase": "verify-variant"},
+    )
+
+    [basis] = [line for line in capsys.readouterr().out.splitlines() if "**Lane basis:**" in line]
+    assert "CH-001, CH-004" in basis
+    assert "non-covering" not in basis
+
+
+def test_captured_credentials_are_counted_from_the_credential_rows(tmp_path, monkeypatch, capsys):
+    _run_renderer(
+        monkeypatch, tmp_path, dispatch_slugs=[], handoff_slugs=[], max_lines=0,
+        credentials=[{"id": 12, "secret": "x"}, {"id": 15, "secret": "y"}],
+    )
+
+    assert "- **Credentials captured:** 2 rows (ids: 12, 15)" in capsys.readouterr().out
+
+
+def test_an_unreadable_credential_listing_is_not_reported_as_zero(tmp_path, monkeypatch, capsys):
+    _run_renderer(
+        monkeypatch, tmp_path, dispatch_slugs=[], handoff_slugs=[], max_lines=0,
+        credentials=AssessError("GET credentials failed: HTTP 503"),
+    )
+
+    [line] = [line for line in capsys.readouterr().out.splitlines() if "Credentials captured" in line]
+    assert "0 rows" not in line
+    assert "HTTP 503" in line and "vigil assess fetch credentials" in line

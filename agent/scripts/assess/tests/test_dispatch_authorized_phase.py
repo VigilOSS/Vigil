@@ -80,18 +80,45 @@ def test_start_establishes_the_phase_from_scope_state_and_echoes_what_it_stamped
     assert json.loads(captured.out.splitlines()[0])["authorized_phase"] == "hunt"
 
 
-def test_an_unestablishable_phase_renders_as_malformed_not_as_ordinary_missing_context(
+def test_an_unestablishable_phase_refuses_a_code_track_dispatch_before_it_is_recorded(
     monkeypatch, tmp_path, capsys
 ):
+    """A code lane with no authorized phase cannot write a receipt, so it is never recorded."""
+    args, client = _start_args(
+        monkeypatch, tmp_path, scope={"engagement_type": "code", "current_phase": "complete"},
+    )
+    with pytest.raises(SystemExit):
+        agent._start(args)
+    err = capsys.readouterr().err
+    assert client.writes == []
+    assert "authorized_phase" in err and "--prompt-context-json" in err
+    # The refusal names what scope.json actually holds, not a generic guess.
+    assert "complete" in err
+
+
+def test_a_missing_scope_file_refuses_a_lease_bearing_dispatch(monkeypatch, tmp_path, capsys):
     args, client = _start_args(monkeypatch, tmp_path)
+    with pytest.raises(SystemExit):
+        agent._start(args)
+    assert client.writes == []
+    assert "scope.json" in capsys.readouterr().err
+
+
+def test_a_web_role_on_a_two_track_engagement_still_starts_with_the_marker(
+    monkeypatch, tmp_path, capsys
+):
+    """Only code-track and lease-bearing dispatches are refused; a role neither track owns starts."""
+    args, client = _start_args(
+        monkeypatch, tmp_path, role="recon-specialist", mode="",
+        scope={"engagement_type": "both", "current_phase": "verify", "code_phase": "hunt"},
+    )
     agent._start(args)
     captured = capsys.readouterr()
     packet = client.writes[0]["prompt_packet"]
-
     assert packet["context"]["authorized_phase"] == agent._UNSET_AUTHORIZED_PHASE
     assert f"authorized_phase: {agent._UNSET_AUTHORIZED_PHASE}" in packet["rendered_prompt"]
     assert "authorized_phase: not supplied" not in packet["rendered_prompt"]
-    assert "authorized_phase" in captured.err
+    assert "WARN agent start" in captured.err and "authorized_phase" in captured.err
 
 
 def test_an_explicitly_authored_phase_is_never_restamped_from_scope_state(
@@ -119,17 +146,36 @@ def test_an_off_roster_phase_is_advised_rather_than_refused(monkeypatch, tmp_pat
     assert "phase-2b" in err
 
 
-@pytest.mark.parametrize("source", [
-    "agent/shared-constraints-code.md",
-    "agent/agents/code-variant-hunter.md",
-])
-def test_the_malformed_phase_marker_is_named_where_the_code_roles_gate_on_it(source):
-    """The gate and the renderer must use the same token, or the stop is unreachable.
+def test_a_continued_legacy_packet_keeps_the_marker_and_its_stop_names_that_token(
+    monkeypatch, tmp_path, capsys
+):
+    """`agent continue` inherits a legacy packet whose phase nobody granted.
 
-    The role gate is the only thing that converts the marker into a refusal, so
-    the token the CLI renders is pinned against the prompt sources that name it.
+    Continuation is not refused (the predecessor already exists), so the packet
+    itself has to carry the stop: Runtime Identity shows the marker and the
+    Authority block's stop names the same token, or the stop is unreachable.
     """
-    assert agent._UNSET_AUTHORIZED_PHASE in (REPO_ROOT / source).read_text(encoding="utf-8")
+    hashlib_mod = hashlib
+    args, client = _start_args(monkeypatch, tmp_path)
+    prior = {"id": 3, "agent_id": "acme-prior", "agent_role": "recon-specialist",
+             "status": "failed", "assessment_mode": None}
+    old_text = "## Runtime Identity\nagent_id: acme-prior\n"
+    packet = {"context": {"authorized_phase": "not supplied",
+                          "traffic_declaration": {"no_target_traffic": True, "rate_budget": None}},
+              "rendered_prompt": old_text,
+              "sha256": hashlib_mod.sha256(old_text.encode()).hexdigest()}
+    client.get_dispatch = lambda _: prior
+    client.get = lambda endpoint: packet if endpoint.endswith("prompt-packet") else {}
+    args.extra = ["acme-prior"]
+    args.task = "Finish the recon pass"
+    args.agent_id = "acme-replacement"
+    args.assessment_mode = None
+    agent._continue(args)
+    rendered = client.writes[0]["prompt_packet"]["rendered_prompt"]
+    identity, _, rest = rendered.partition("## Authority")
+    assert f"authorized_phase: {agent._UNSET_AUTHORIZED_PHASE}" in identity
+    assert agent._UNSET_AUTHORIZED_PHASE in rest.split("## Dispatch Mindset")[0]
+    assert "WARN agent continue" in capsys.readouterr().err
 
 
 def test_a_hunter_lane_with_no_queue_lease_is_flagged_as_receiptless(monkeypatch, tmp_path, capsys):

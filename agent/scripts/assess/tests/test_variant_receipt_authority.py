@@ -222,6 +222,7 @@ def test_each_swarm_worker_packet_carries_its_own_receipt_binding(monkeypatch, t
     client = _RecordingClient()
     _wire_dispatch(monkeypatch, tmp_path, client)
     monkeypatch.setattr(agent, "_code_source_identity_lines", lambda *_a, **_k: [])
+    (tmp_path / "scope.json").write_text('{"engagement_type": "code", "current_phase": "hunt"}', encoding="utf-8")
     items = tmp_path / "files.txt"
     items.write_text("src/a.c\nsrc/b.c\n", encoding="utf-8")
     parser = argparse.ArgumentParser()

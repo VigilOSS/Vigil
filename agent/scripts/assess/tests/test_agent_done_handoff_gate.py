@@ -118,3 +118,16 @@ def test_done_allows_explicit_status_for_recovery(monkeypatch, capsys):
     assert raw == [["VERIFY-1"]]
     assert client.decisions == []
     assert "dispatch_closed_from_handoff" in capsys.readouterr().err
+
+
+def test_the_explicit_status_note_states_what_happened_and_the_alternative(monkeypatch, capsys):
+    """The caller already passed --status; the note says the write was raw and names `close`."""
+    client = _Client({"VERIFY-1": {"agent_id": "VERIFY-1", "handoff_status": "blocked"}})
+    _install(monkeypatch, client)
+
+    agent._done(_args("VERIFY-1", status="blocked"))
+
+    [note] = [line for line in capsys.readouterr().err.splitlines() if "VERIFY-1" in line]
+    assert "you passed --status blocked" in note
+    assert "raw status write" in note
+    assert "vigil assess agent close VERIFY-1" in note

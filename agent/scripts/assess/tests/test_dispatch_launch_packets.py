@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -32,6 +33,10 @@ def setup_start(monkeypatch, tmp_path, *, role='vulnerability-analyst', mode='we
                              '--task', 'Investigate the assigned trust boundary', '--no-target-traffic'])
     args.engagement_dir = str(tmp_path)
     args.allow_duplicate = True
+    # A code-track dispatch is refused without an authorized phase it can stamp.
+    (tmp_path / 'scope.json').write_text(json.dumps(
+        {'engagement_type': 'code', 'current_phase': 'hunt'} if mode == 'code'
+        else {'engagement_type': 'web', 'current_phase': 'consume-test'}), encoding='utf-8')
     # A vulnerability-analyst dispatch is refused without its breadth.
     args.prompt_context = {'hunt_scope': 'wide'} if role == 'vulnerability-analyst' else None
     client = Client()
@@ -289,3 +294,44 @@ def test_start_does_not_refuse_a_role_when_the_roster_does_not_resolve(monkeypat
     agent._start(args)
 
     assert client.writes[0]['agent_role'] == 'vulnerability-analist'
+
+
+_AGENT_ROOT = __import__('pathlib').Path(__file__).resolve().parents[3]
+
+
+@pytest.mark.parametrize(('mode', 'expected', 'other'), [
+    ('code', 'agent/shared-constraints-code.md', 'agent/shared-constraints.md'),
+    ('web', 'agent/shared-constraints.md', 'agent/shared-constraints-code.md'),
+])
+def test_a_mixed_role_packet_names_the_one_constraints_bundle_its_mode_selects(mode, expected, other):
+    lines = agent._constraints_bundle_lines(
+        'exploit-developer', assessment_mode=mode, engagement_type='code' if mode == 'code' else 'web',
+        agent_root=_AGENT_ROOT,
+    )
+    [line] = lines
+    assert line.startswith('constraints: ')
+    assert expected in line
+    assert f'{other},' not in line and not line.rstrip().endswith(other)
+
+
+def test_a_blue_osint_packet_names_the_blue_constraints_bundle():
+    [line] = agent._constraints_bundle_lines(
+        'osint-analyst', assessment_mode=None, engagement_type='blue', agent_root=_AGENT_ROOT,
+    )
+    assert 'agent/shared-constraints-blue.md' in line
+
+
+def test_a_single_bundle_role_gets_no_constraints_line():
+    assert agent._constraints_bundle_lines(
+        'recon-specialist', assessment_mode=None, engagement_type='web', agent_root=_AGENT_ROOT,
+    ) == []
+
+
+def test_the_constraints_line_is_in_the_rendered_authority_block(monkeypatch, tmp_path):
+    args, client = setup_start(monkeypatch, tmp_path, role='source-analyzer', mode='web')
+    monkeypatch.setattr(agent.dispatch, '_client_for', lambda _: (client, SimpleNamespace(
+        engagement_dir=str(tmp_path), agent_root=str(_AGENT_ROOT))))
+    agent._start(args)
+    rendered = client.writes[0]['prompt_packet']['rendered_prompt']
+    authority = rendered.split('## Authority', 1)[1].split('\n## ', 1)[0]
+    assert 'constraints: agent/shared-constraints.md' in authority

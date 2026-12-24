@@ -15,6 +15,8 @@ import pytest
 from assess.commands import agent
 from test_cli_canonical_shapes import _agent_parser, _DispatchClient
 
+_CODE_SCOPE = {"engagement_type": "code", "current_phase": "hunt"}
+
 
 class _BusyClient(_DispatchClient):
     def __init__(self, in_progress: int) -> None:
@@ -34,6 +36,7 @@ class _BusyClient(_DispatchClient):
 
 
 def _run(monkeypatch, tmp_path, *, workers: int, in_progress: int) -> _BusyClient:
+    (tmp_path / "scope.json").write_text(json.dumps(_CODE_SCOPE), encoding="utf-8")
     items = tmp_path / "items.txt"
     items.write_text("\n".join(f"item-{i}" for i in range(workers)), encoding="utf-8")
     args = _agent_parser().parse_args([
@@ -110,6 +113,7 @@ def test_an_unreadable_dispatch_listing_skips_the_advisory_and_records_the_swarm
         def list_dispatches(self, **filters) -> list[dict]:
             raise RuntimeError("listing unavailable")
 
+    (tmp_path / "scope.json").write_text(json.dumps(_CODE_SCOPE), encoding="utf-8")
     items = tmp_path / "items.txt"
     items.write_text("a\nb\n", encoding="utf-8")
     args = _agent_parser().parse_args([
@@ -164,6 +168,7 @@ class _PagedBusyClient(_BusyClient):
 
 def test_the_in_progress_count_reads_every_page(monkeypatch, tmp_path, capsys):
     monkeypatch.delenv("VIGIL_CLIENT_CONCURRENCY_BUDGET", raising=False)
+    (tmp_path / "scope.json").write_text(json.dumps(_CODE_SCOPE), encoding="utf-8")
     items = tmp_path / "items.txt"
     items.write_text("item-0", encoding="utf-8")
     args = _agent_parser().parse_args([

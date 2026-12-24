@@ -397,6 +397,10 @@ def _agent_parser() -> argparse.ArgumentParser:
 def _swarm(monkeypatch, tmp_path, *, items: int, extra: list[str]) -> _SwarmClient:
     items_file = tmp_path / "items.txt"
     items_file.write_text("\n".join(f"src/file_{i}.c" for i in range(items)), encoding="utf-8")
+    # A code-track swarm stamps its phase from scope.json (or is refused without one).
+    (tmp_path / "scope.json").write_text(
+        json.dumps({"engagement_type": "code", "current_phase": "hunt"}), encoding="utf-8"
+    )
     client = _SwarmClient()
     monkeypatch.setattr(agent.dispatch, "_client_for",
                         lambda _args: (client, SimpleNamespace(engagement_dir=str(tmp_path))))

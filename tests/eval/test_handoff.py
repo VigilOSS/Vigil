@@ -21,6 +21,7 @@ import pytest
 
 from assess.lib.contracts import (
     SPECIALIST_DISPATCH_MODES,
+    specialist_dispatch_facts,
     validate_specialist_dispatch_contract,
 )
 
@@ -168,8 +169,8 @@ def test_invalid_dispatch_mode_value_warns_not_rejected():
 # ---------------------------------------------------------------------------
 
 
-def test_specialist_role_without_skills_warns_but_is_not_rejected():
-    """Missing skills WARNs and proceeds; it never blocks a dispatch.
+def test_specialist_role_without_skills_is_a_receipt_fact_not_a_rejection():
+    """Missing skills is reported as self-selection; it never blocks a dispatch.
 
     A specialist picks its skills from what it observes on the surface, so the
     honest list is only known once the dispatch has run — requiring it up front
@@ -179,13 +180,12 @@ def test_specialist_role_without_skills_warns_but_is_not_rejected():
         "role": "vulnerability-analyst",
         "dispatch_mode": "hypothesis-driven",
     }
-    errors, warnings = _dispatch(payload)
+    errors, _warnings = _dispatch(payload)
     assert not any("skills" in e.lower() for e in errors), (
         f"Missing skills must not error, got: {errors}"
     )
-    assert any("skills" in w.lower() for w in warnings), (
-        f"Expected a skills warning, got: {warnings}"
-    )
+    defaults, _not_recorded = specialist_dispatch_facts(payload)
+    assert defaults["skills"].startswith("self-selected"), defaults
 
 
 # ---------------------------------------------------------------------------

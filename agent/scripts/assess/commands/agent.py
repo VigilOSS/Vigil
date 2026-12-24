@@ -41,6 +41,7 @@ from assess.lib.contracts import (
     MIXED_ASSESSMENT_ROLES,
     current_dispatch_role,
     role_declares_no_skills,
+    specialist_dispatch_facts,
 )
 from assess.lib.code_snapshot import engagement_sealed_source
 from assess.lib.code_snapshot_binding import is_analysis_repository
@@ -50,7 +51,11 @@ from assess.lib.contract_registry import (
     HUNT_SCOPE_REQUIRED_ROLES,
     HUNT_SCOPE_ROLES,
     HUNT_SCOPES,
+    BLUE_BUNDLE_ROLES,
+    BLUE_CONSTRAINTS_PATH,
     MINDSET_LENS_ROLES,
+    ROLE_DEFAULT_HUNT_SCOPE,
+    ROLE_DEFAULT_MINDSET_LENS,
 )
 from assess.lib.phases import (
     AUDIT_PHASE_TAGS,
@@ -167,7 +172,14 @@ def register(subparsers) -> None:
         action="store_true",
         help="Suppress the default advisory overlap read when duplication is intentional.",
     )
-    start.add_argument("--finding-slugs", default=None)
+    start.add_argument(
+        "--finding-slugs",
+        default=None,
+        help=(
+            "Comma-list of related or input finding slugs. On a code-variant-hunter, "
+            f"`{FROZEN_PARENT_SET}` freezes the current Phase 2 root set the backend computes."
+        ),
+    )
     traffic = start.add_mutually_exclusive_group()
     traffic.add_argument(
         "--rate-budget",
@@ -183,7 +195,10 @@ def register(subparsers) -> None:
     start.add_argument(
         "--dry-run",
         action="store_true",
-        help="Validate and render the dispatch without persisting a row.",
+        help=(
+            "Validate and render the dispatch without persisting a row; prints the "
+            "receipt facts, then the rendered packet."
+        ),
     )
     start.add_argument(
     "--prompt-context-json",
@@ -209,7 +224,11 @@ def register(subparsers) -> None:
         choices=REASONING_CHOICES,
     )
     swarm.add_argument("--code-repo-id", dest="code_repo_id", type=int, default=None)
-    swarm.add_argument("--finding-slugs", default=None)
+    swarm.add_argument(
+        "--finding-slugs",
+        default=None,
+        help=f"As for `agent start`; `{FROZEN_PARENT_SET}` freezes the current Phase 2 root set once for every worker.",
+    )
     swarm.add_argument("--vuln-classes", default=None)
     swarm.add_argument("--identity", dest="dispatch_identity", default=None)
     swarm.add_argument("--application-unit-id", type=int, default=None)
@@ -321,6 +340,16 @@ def register(subparsers) -> None:
     render.add_argument("extra", nargs="+", metavar="agent-id")
     render.add_argument("--max-lines", type=int, default=40, help="Context excerpt line cap; 0 renders the complete recorded handoff.")
     render.add_argument("--include-evidence", action="store_true")
+
+    packet_parser = actions.add_parser(
+        "packet",
+        help=(
+            "Check a dispatch's captured packet and standing brief against the SHA-256 its "
+            "dispatch row recorded, then print the verified packet; refuses on any difference."
+        ),
+        allow_abbrev=False,
+    )
+    packet_parser.add_argument("extra", nargs=1, metavar="agent-id")
 
     continue_parser = actions.add_parser(
         "continue", help="Create a linked replacement from a saved dispatch packet.", allow_abbrev=False
@@ -482,6 +511,8 @@ def run(args) -> None:
         dispatch._render_handoff(args, _agent_id_extra(args))  # noqa: SLF001
     elif action == "continue":
         _continue(args)
+    elif action == "packet":
+        _verify_packet(args)
     elif action == "close":
         _close(args)
     elif action == "reconcile-stale":
@@ -573,12 +604,14 @@ def _continue(args) -> None:
             verb="agent continue",
             normalise=False,
         )
+        stamped = _stamp_role_mindset_defaults(role, context, verb="agent continue")
         source_identity = prior_context.get("source_identity") or []
         if source_identity:
             old_source = dict(line.split(": ", 1) for line in source_identity if ": " in line)
             current = _code_source_identity_lines(
                 client, agent_role=role, requested_repo_id=int(old_source["repo_id"]),
                 engagement_dir=_cfg.engagement_dir, verb="agent continue",
+                assessment_mode=assessment_mode,
             )
             current_source = dict(line.split(": ", 1) for line in current if ": " in line)
             if any(current_source.get(key) != old_source.get(key) for key in ("repo_id", "repo_generation", "source_manifest_digest")):
@@ -623,10 +656,15 @@ def _continue(args) -> None:
             quote_finding_ledger=True)
         payload["prompt_packet"]["rendered_prompt"] = continued_prompt
         _packet_advisories(payload, context, continued_prompt)
+        concurrency = _concurrency_report(client, verb="agent continue", adding=1,
+                                          adding_text="this replacement dispatch")
         row = client.record_dispatch({key: value for key, value in payload.items() if value is not None})
     finally:
         client.close()
-    _emit_launch_receipt(row, _cfg, expected_identity=payload)
+    _emit_launch_receipt(row, _cfg, expected_identity=payload, facts={
+        "defaults": {field: f"{value} (role default)" for field, value in stamped.items()},
+        "concurrency": concurrency,
+    })
 
 
 def _done(args) -> None:
@@ -734,10 +772,10 @@ def _check_handoff_before_raw_done(args, *, explicit_status: bool) -> str:
         if not explicit_status:
             return status_value
         print(
-            f"WARN agent done: handoff for {args.agent_id} is handoff_status={status_value!r}; "
-            f"`vigil assess agent close {args.agent_id}` would write a dispatch_closed_from_handoff "
-            "decision row for the audit ledger. Proceeding with raw done — pass --status explicitly "
-            "and ignore this warning if that is intended.",
+            f"NOTE agent done: {args.agent_id} has a {status_value} handoff and you passed "
+            f"--status {args.dispatch_status}, so this is a raw status write with no "
+            "dispatch_closed_from_handoff decision row; "
+            f"`vigil assess agent close {args.agent_id}` would record one.",
             file=sys.stderr,
         )
     return ""
@@ -1241,12 +1279,14 @@ def _start(args) -> None:
             agent_role=str(payload.get("agent_role") or ""),
             requested_repo_id=getattr(args, "code_repo_id", None),
             engagement_dir=cfg.engagement_dir,
+            assessment_mode=payload.get("assessment_mode"),
         )
+        _freeze_variant_parent_set(payload, client, source_identity, verb="agent start")
         context = _load_prompt_context(args)
         _establish_authorized_phase(
             context, engagement_dir=cfg.engagement_dir, payload=payload, verb="agent start"
         )
-        _check_dispatch_mindset(payload, context, verb="agent start")
+        stamped = _check_dispatch_mindset(payload, context, verb="agent start")
         _bind_lane_file_digest(context)
         context["source_identity"] = source_identity
         context["traffic_declaration"] = {"rate_budget": getattr(args, "rate_budget", None), "no_target_traffic": bool(getattr(args, "no_target_traffic", False))}
@@ -1277,6 +1317,11 @@ def _start(args) -> None:
         _packet_advisories(payload, context, emitted_prompt)
         if not getattr(args, "allow_duplicate", False):
             dispatch._warn_on_overlapping_dispatch(client, payload)  # noqa: SLF001
+        facts = {
+            **_dispatch_facts(args, payload, stamped),
+            "concurrency": _concurrency_report(client, verb="agent start", adding=1,
+                                               adding_text="this dispatch"),
+        }
         dry_run = bool(getattr(args, "dry_run", False))
         if brief_bytes is not None and not dry_run:
             _materialize_capture(cfg.engagement_dir, ("tools", "dispatch-briefs"), brief_bytes,
@@ -1285,9 +1330,29 @@ def _start(args) -> None:
     finally:
         client.close()
     if dry_run:
-        print(json.dumps({"dry_run": True, "launch_required": False, "packet_sha256": hashlib.sha256(emitted_prompt.encode()).hexdigest(), "packet_bytes": len(emitted_prompt.encode())}))
+        raw = emitted_prompt.encode("utf-8")
+        print(json.dumps({"dry_run": True, "launch_required": False,
+                          "authorized_phase": context.get("authorized_phase"),
+                          "packet_sha256": hashlib.sha256(raw).hexdigest(), "packet_bytes": len(raw),
+                          "packet_lines": len(emitted_prompt.splitlines()), **facts}, ensure_ascii=False))
+        print("\n## Dry-run packet (nothing was recorded or captured; `agent start` without "
+              "--dry-run records this dispatch)\n" + emitted_prompt)
         return
-    _emit_launch_receipt(row, cfg, expected_identity=payload)
+    _emit_launch_receipt(row, cfg, expected_identity=payload, facts=facts)
+
+
+def _dispatch_facts(args, payload: dict, stamped: dict[str, str]) -> dict:
+    """What the dispatch left to a default, for the launch receipt.
+
+    The role-default dispatch_mode, a stamped breadth or lens, self-selected
+    skills and an unrecorded model recipe are legitimate paths, so they are
+    reported as facts rather than warned about on every start.
+    """
+    defaults = dict(getattr(args, "dispatch_defaults", None) or {})
+    defaults.update({field: f"{value} (role default)" for field, value in stamped.items()})
+    skills_default, not_recorded = specialist_dispatch_facts(payload)
+    defaults.update(skills_default)
+    return {"defaults": defaults, "not_recorded": not_recorded}
 
 
 def _role_roster_dir(cfg) -> Path | None:
@@ -1405,25 +1470,53 @@ _MINDSET_LENS_NAME = re.compile(
 )
 
 
-def _check_dispatch_mindset(payload: dict, context: dict, *, verb: str) -> None:
-    """Refuse a hunt_scope the role cannot read; name a lens the library lacks.
+def _stamp_role_mindset_defaults(role: str, context: dict, *, verb: str) -> dict[str, str]:
+    """Fill an omitted hunt_scope / mindset_lens from the role's constant default.
+
+    `agent continue` calls this alone: a packet captured before the defaults were
+    stamped still renders the breadth and lens its role works under.
+    """
+    stamped: dict[str, str] = {}
+    for field, defaults in (("hunt_scope", ROLE_DEFAULT_HUNT_SCOPE),
+                            ("mindset_lens", ROLE_DEFAULT_MINDSET_LENS)):
+        default = defaults.get(role)
+        if default and not _packet_value_supplied(context.get(field)):
+            context[field] = default
+            stamped[field] = default
+    if stamped:
+        print(
+            f"{verb}: stamped "
+            + ", ".join(f"{field}={value}" for field, value in stamped.items())
+            + f" (the {role} default; the packet names it). Pass it in "
+            "--prompt-context-json to dispatch with another.",
+            file=sys.stderr,
+        )
+    return stamped
+
+
+def _check_dispatch_mindset(payload: dict, context: dict, *, verb: str) -> dict[str, str]:
+    """Stamp role-default breadth and lens; refuse a hunt_scope the role cannot read.
 
     ``hunt_scope`` is a closed vocabulary the breadth-carrying role prompts
-    branch on, so a missing value on a role that blocks without it, or a value
-    outside it, is refused before the dispatch is recorded. On the lens-carrying
-    roles ``mindset_lens`` leads with the packet path
-    (``agent/rules/mindsets/<name>.md``, optionally followed by a qualifier and
-    the reason); a name with no packet is a WARN, because the lens text after the
-    path is free.
+    branch on. An omitted value on a role with a per-role constant default
+    (``ROLE_DEFAULT_HUNT_SCOPE``) is stamped into the packet and echoed, the way
+    an omitted dispatch_mode is; the vulnerability-analyst has no default breadth,
+    so a missing value is refused, as is any value outside the vocabulary. An
+    omitted lens is stamped only for a role whose lens is a constant
+    (``ROLE_DEFAULT_MINDSET_LENS``). On the lens-carrying roles ``mindset_lens``
+    leads with the packet path (``agent/rules/mindsets/<name>.md``, optionally
+    followed by a qualifier and the reason); a name with no packet is a WARN,
+    because the lens text after the path is free. Returns what was stamped.
     """
     role = str(payload.get("agent_role") or "")
+    stamped = _stamp_role_mindset_defaults(role, context, verb=verb)
     hunt_scope = context.get("hunt_scope")
     supplied = _packet_value_supplied(hunt_scope)
     if not supplied and role in HUNT_SCOPE_REQUIRED_ROLES:
         fail(
             verb,
             f"a {role} dispatch needs prompt_context.hunt_scope ({', '.join(HUNT_SCOPES)}); "
-            "its role prompt returns a blocked handoff without one. Pass it in "
+            "the role has no default breadth, so nothing was recorded. Pass it in "
             "--prompt-context-json, e.g. '{\"hunt_scope\": \"wide\"}' for a Pass-1 sweep "
             "or 'deep' with a mindset_lens for a Pass-2 lane.",
         )
@@ -1435,14 +1528,14 @@ def _check_dispatch_mindset(payload: dict, context: dict, *, verb: str) -> None:
         )
     lens = context.get("mindset_lens")
     if role not in MINDSET_LENS_ROLES or not _packet_value_supplied(lens):
-        return
+        return stamped
     from assess.commands.list_mindsets import mindset_names
 
     known = mindset_names()
     match = _MINDSET_LENS_NAME.match(str(lens).strip())
     name = match.group(1) if match else str(lens).strip()
     if not known or name in known:
-        return
+        return stamped
     print(
         f"WARN {verb}: mindset_lens names {name!r}, which has no packet under "
         f"agent/rules/mindsets/ ({', '.join(known)}; `vigil assess list-mindsets` "
@@ -1450,6 +1543,7 @@ def _check_dispatch_mindset(payload: dict, context: dict, *, verb: str) -> None:
         "exist. Lead the value with one of those packet paths.",
         file=sys.stderr,
     )
+    return stamped
 
 
 def _require_proof_variant_parent_set(payload: dict, engagement_dir: Path) -> None:
@@ -1480,8 +1574,66 @@ def _require_proof_variant_parent_set(payload: dict, engagement_dir: Path) -> No
         fail(
             "agent start",
             "proof-bearing variant dispatch requires --finding-slugs "
-            "with the parent finding set",
+            "with the parent finding set"
+            + (f"; pass `--finding-slugs {FROZEN_PARENT_SET}` to freeze the current Phase 2 "
+               "root set the backend computes" if code_proof else ""),
         )
+
+
+#: `--finding-slugs frozen` on a code-variant-hunter: freeze the current Phase 2
+#: root set the backend computes instead of transcribing it.
+FROZEN_PARENT_SET = "frozen"
+
+
+def _freeze_variant_parent_set(payload: dict, client, source_identity: list[str], *, verb: str) -> None:
+    """Replace ``--finding-slugs frozen`` with the backend's current parent set.
+
+    The backend binds a code-variant-hunter's ``finding_slugs`` to the exact
+    current Phase 2 root set of one repository and refuses any other set, so the
+    set is read from the readiness blocker that owes it
+    (``variant_checks_incomplete`` on ``code/readiness?target_phase=fuzz``, its
+    ``variant_parent_finding_slugs``) for the repository in Code Source Identity,
+    sorted the way the backend stores it, and echoed. No such blocker means no
+    variant check is owed, so no variant dispatch is needed, and that is refused.
+    """
+    slugs = payload.get("finding_slugs")
+    if slugs != [FROZEN_PARENT_SET]:
+        return
+    role = str(payload.get("agent_role") or "")
+    if role not in IMMUTABLE_FINDING_SCOPE_ROLES:
+        fail(verb, f"--finding-slugs {FROZEN_PARENT_SET} freezes a code-variant-hunter's parent "
+                   f"set; a {role or 'dispatch'} takes explicit finding slugs.")
+    identity = dict(line.split(": ", 1) for line in source_identity if ": " in line)
+    if not str(identity.get("repo_id") or "").isdigit():
+        fail(verb, f"--finding-slugs {FROZEN_PARENT_SET} needs the dispatch's Code Source Identity "
+                   "repository; pass --code-repo-id.")
+    repo_id = int(identity["repo_id"])
+    readiness = client.get("code/readiness?target_phase=fuzz")
+    blockers = readiness.get("blockers") if isinstance(readiness, dict) else None
+    if not isinstance(blockers, list):
+        fail(verb, "code/readiness?target_phase=fuzz returned no blocker list, so the parent set "
+                   "cannot be frozen; pass --finding-slugs with the explicit set.")
+    owed = [
+        blocker for blocker in blockers
+        if isinstance(blocker, dict) and blocker.get("code") == "variant_checks_incomplete"
+        and blocker.get("repo_id") == repo_id
+    ]
+    parents = owed[0].get("variant_parent_finding_slugs") if owed else None
+    if not isinstance(parents, list) or not parents or not all(isinstance(slug, str) and slug for slug in parents):
+        fail(
+            verb,
+            f"no variant check is owed for repo {repo_id}: `vigil assess fetch "
+            "\"code/readiness?target_phase=fuzz\"` reports no variant_checks_incomplete blocker "
+            "with a parent set for it, so every admitted file's variant check is done or no "
+            "Phase 2 root exists. No variant dispatch is needed; nothing was recorded.",
+        )
+    payload["finding_slugs"] = sorted(dict.fromkeys(parents))
+    print(
+        f"{verb}: froze finding_slugs={json.dumps(payload['finding_slugs'])}, the current Phase 2 "
+        f"root set for repo {repo_id} (variant_parent_finding_slugs on its "
+        "variant_checks_incomplete readiness blocker).",
+        file=sys.stderr,
+    )
 
 
 def _packet_advisories(payload: dict, context: dict, rendered: str) -> None:
@@ -1493,17 +1645,16 @@ def _packet_advisories(payload: dict, context: dict, rendered: str) -> None:
     # cannot write a single receipt for anything it reads. That lane is
     # legitimate (pre-queue discovery) but it is NON-COVERING: it adds no
     # coverage for any file it reads, so a file no other lane covers is read
-    # again by a later wave. See agent/agents/code-vuln-hunter.md "Non-covering
-    # discovery mode".
+    # again by a later wave. `agent render-handoff` derives the same fact from
+    # the packet, so the handoff carries it without the specialist typing it.
     if role in LEASE_BEARING_ROLES and not lane_coverage_basis(context):
         print(
             f"ADVISORY dispatch packet: this {role} lane carries no "
             "queue_item_ids and no lane_file, so it holds no lease and "
             "`code-record analysis` is unreachable for every file it reads — the "
-            "dispatch is non-covering. Pass the fetched queue items to make it "
-            "covering, or keep it as discovery and require the handoff to label "
-            "the work `non-covering discovery` and list each file read so the "
-            "operator can queue them.",
+            "dispatch is non-covering, and `agent render-handoff` will say so. Pass "
+            "the fetched queue items to make it covering; otherwise the files it "
+            "reads keep their `code-coverage` status and need a covering lane.",
             file=sys.stderr,
         )
 
@@ -1616,7 +1767,96 @@ def _require_standing_brief(engagement_dir: str, context: dict) -> dict | None:
     return reference
 
 
-def _build_launch_receipt(row: dict, cfg, *, expected_identity: dict, packet: dict | None = None, launch_required: bool | None = None) -> dict:
+#: The largest captured packet `agent packet` reads. A packet is bounded by its
+#: inputs (64 KiB supplement, 16 KiB prior state, capped manifests), far below this.
+_PACKET_READ_LIMIT = 4 * 1024 * 1024
+_PACKET_REFUSAL_TAIL = (
+    "Do not start work; report this refusal to the operator. (Operator: an exact retry "
+    "of the same `agent start` registration republishes the capture from the backend "
+    "copy once the altered or misplaced file is removed; otherwise close this dispatch.)"
+)
+
+
+def _read_verified_capture(root: Path, relative: Path, expected: str, *, label: str, agent_id: str) -> bytes:
+    """The captured bytes at ``relative`` when they hash to ``expected``, else a refusal."""
+    from assess.commands.export_triage_packet import _read_regular_at
+
+    path = root / relative
+    try:
+        raw = _read_regular_at(root, relative, label=label, max_bytes=_PACKET_READ_LIMIT)
+    except (SystemExit, ValueError) as exc:
+        reason = str(exc).removeprefix("export triage-packet: ")
+        fail("agent packet", f"the captured {label} for dispatch {agent_id} at {path} cannot be read ({reason}). {_PACKET_REFUSAL_TAIL}")
+    actual = hashlib.sha256(raw).hexdigest()
+    if actual != expected:
+        fail(
+            "agent packet",
+            f"the captured {label} at {path} has SHA-256 {actual}, but dispatch {agent_id} "
+            f"recorded {expected}: it changed after capture. {_PACKET_REFUSAL_TAIL}",
+        )
+    return raw
+
+
+def _verify_packet(args) -> None:
+    """Check the captured packet and standing brief against the dispatch row.
+
+    The row's prompt packet records the packet's SHA-256 and, in its context, the
+    standing brief's path and SHA-256. Both captures are read without following
+    symlinks and hashed here, so the specialist never hashes them by hand. Any
+    difference or absence refuses (exit 1) with nothing on stdout; on success the
+    first stdout line is the JSON verification and the verified bytes follow, so
+    the specialist reads exactly what was checked.
+    """
+    agent_id = str(args.extra[0]).strip()
+    if not agent_id:
+        fail("agent packet", "agent id required")
+    client, cfg = dispatch._client_for(args)  # noqa: SLF001
+    try:
+        row = client.get_dispatch(agent_id)
+        if not row:
+            fail("agent packet", f"no dispatch has agent_id {agent_id!r}; use the agent_id your launch message names. {_PACKET_REFUSAL_TAIL}")
+        try:
+            packet = client.get(f"dispatches/{agent_id}/prompt-packet")
+        except AssessError as exc:
+            fail("agent packet", f"the saved packet for dispatch {agent_id} could not be read ({str(exc).splitlines()[0]}). {_PACKET_REFUSAL_TAIL}")
+    finally:
+        client.close()
+    dispatch_id = row.get("id")
+    digest = packet.get("sha256") if isinstance(packet, dict) else None
+    if type(dispatch_id) is not int or dispatch_id < 1 or not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+        fail("agent packet", f"dispatch {agent_id} records no captured packet identity, so there is nothing to verify against. {_PACKET_REFUSAL_TAIL}")
+    rendered = packet.get("rendered_prompt")
+    if isinstance(rendered, str) and hashlib.sha256(rendered.encode("utf-8")).hexdigest() != digest:
+        fail("agent packet", f"the backend's saved packet for dispatch {agent_id} does not hash to its own recorded SHA-256 {digest}. {_PACKET_REFUSAL_TAIL}")
+    root = Path(cfg.engagement_dir).resolve()
+    packet_relative = Path("tools", "dispatch-packets", str(dispatch_id), f"{digest}.md")
+    packet_raw = _read_verified_capture(root, packet_relative, digest, label="dispatch packet", agent_id=agent_id)
+    context = packet.get("context") if isinstance(packet.get("context"), dict) else {}
+    reference = context.get("standing_brief")
+    brief_result = None
+    brief_raw = b""
+    if reference is not None:
+        brief_digest = reference.get("sha256") if isinstance(reference, dict) else None
+        if not isinstance(brief_digest, str) or re.fullmatch(r"[0-9a-f]{64}", brief_digest) is None or reference.get("path") != f"tools/dispatch-briefs/{brief_digest}.md":
+            fail("agent packet", f"dispatch {agent_id} records a malformed standing brief reference. {_PACKET_REFUSAL_TAIL}")
+        brief_raw = _read_verified_capture(root, Path(reference["path"]), brief_digest, label="standing brief", agent_id=agent_id)
+        brief_result = {"path": reference["path"], "sha256": brief_digest, "verified": True}
+    status = str(row.get("status") or "")
+    print(json.dumps({
+        "verified": True, "agent_id": agent_id, "dispatch_id": dispatch_id, "status": status,
+        "packet_path": str(root / packet_relative), "packet_sha256": digest, "packet_bytes": len(packet_raw),
+        **({"standing_brief": brief_result} if brief_result else {}),
+    }, ensure_ascii=False))
+    if status != "in-progress":
+        print(f"NOTE agent packet: dispatch {agent_id} is {status or 'of unknown status'}, not in-progress; "
+              "ask the operator before starting work under it.", file=sys.stderr)
+    print("\n## Dispatch packet (verified)\n" + packet_raw.decode("utf-8"))
+    if brief_result:
+        print("\n## Standing brief (verified)\n" + brief_raw.decode("utf-8"))
+
+
+def _build_launch_receipt(row: dict, cfg, *, expected_identity: dict, packet: dict | None = None,
+                          launch_required: bool | None = None, facts: dict | None = None) -> dict:
     if any(not isinstance(row.get(key), str) or not row[key].strip() or row[key] != expected_identity.get(key) for key in ("agent_id", "agent_role")):
         raise AssessError("dispatch receipt identity does not match the requested assignment")
     permission = row.get("launch_required") if launch_required is None else launch_required
@@ -1631,8 +1871,13 @@ def _build_launch_receipt(row: dict, cfg, *, expected_identity: dict, packet: di
     path = _materialize_packet(cfg.engagement_dir, row.get("id"), packet)
     required = permission
     role = str(row.get("agent_role") or "")
+    agent_id = row.get("agent_id")
     message = (
-        f"Read the captured dispatch packet {path}; verify SHA-256 {packet['sha256']}. "
+        f"You are dispatch {agent_id} (dispatch_id {row.get('id')}). First run "
+        f"`vigil assess agent packet {agent_id}`: it checks the captured dispatch packet {path} "
+        f"(SHA-256 {packet['sha256']})" + (" and its standing brief" if brief else "")
+        + " against the dispatch row and prints the packet; follow that packet, and if it "
+        "refuses, do not start work and report the refusal to the operator. "
         f"Use registered role {role}; if it is not already loaded, read {_role_prompt_reference(cfg, role)}, then load its required references before work."
         f"{_application_root_note(cfg)} "
         "Follow the packet's single Runtime Identity and inherited scope/approval boundaries; do not replace it with a second prompt."
@@ -1648,6 +1893,7 @@ def _build_launch_receipt(row: dict, cfg, *, expected_identity: dict, packet: di
                "packet_path": str(path), "packet_sha256": packet['sha256'],
                "packet_bytes": len(packet['rendered_prompt'].encode('utf-8')), "packet_lines": len(packet['rendered_prompt'].splitlines()),
                **({"standing_brief": brief} if brief else {}),
+               **(facts or {}),
                "launch_message": message if required else None,
                "bind_client_handle_command": f"vigil assess agent bind-client-handle {row.get('agent_id')} --client <client> --session-namespace <scope> --handle <native-handle>"}
     return receipt
@@ -1701,6 +1947,7 @@ def _dispatch_prompt(
     silently missing tenant context.
     """
     tenant_lines: list[str] = []
+    scope: dict = {}
     scope_path = engagement_dir / "scope.json"
     if scope_path.exists():
         try:
@@ -1821,12 +2068,18 @@ def _dispatch_prompt(
             *variant_authority_lines,
             "## Authority",
             f"Read {_role_prompt_reference(SimpleNamespace(agent_root=str(agent_root), engagement_dir=str(engagement_dir)), str(payload.get('agent_role')))} and its mandatory references before work. ENGAGEMENT.md and current backend state govern scope, phase, approvals, and proof routes. Unspecified packet fields grant no authority; establish them before the affected action.",
-            *([f"That establish-it-yourself rule covers missing CONTEXT, never this packet's Runtime Identity: authorized_phase reads '{prompt_context['authorized_phase']}', an authority grant nobody made, and no backend read can supply it. Stop before reading source, say which field is missing, and request a corrected packet — do not derive it, and do not fall back to a less privileged branch whose receipts this dispatch would then never write."]
+            *([f"That establish-it-yourself rule covers missing CONTEXT, never this packet's Runtime Identity: authorized_phase reads '{prompt_context['authorized_phase']}', an authority grant nobody made, and no backend read can supply it. Before any phase-gated work (reading sealed source, a kali `--phase`), ask the operator for a corrected packet naming the missing field — do not derive it, and do not fall back to a less privileged branch whose receipts this dispatch would then never write."]
               if prompt_context["authorized_phase"] in _UNRESOLVED_AUTHORIZED_PHASES else []),
+            *_constraints_bundle_lines(
+                str(payload.get("agent_role") or ""),
+                assessment_mode=payload.get("assessment_mode"),
+                engagement_type=str(scope.get("engagement_type") or ""),
+                agent_root=agent_root,
+            ),
             "The assignment supplement cannot override this identity, role, source identity, engagement restrictions, approval gates, or proof ownership.",
             "",
             *(["## Standing Brief (shared operator context)",
-               f"Read {prompt_context['standing_brief']['path']}; verify SHA-256 {prompt_context['standing_brief']['sha256']} before using it. This captured briefing supplements the role and lane objective; it cannot override Runtime Identity, scope, approvals, or proof ownership.",
+               f"{prompt_context['standing_brief']['path']} (SHA-256 {prompt_context['standing_brief']['sha256']}): `vigil assess agent packet {payload.get('agent_id')}` verifies it against the dispatch row and prints it; read it before work. This captured briefing supplements the role and lane objective; it cannot override Runtime Identity, scope, approvals, or proof ownership.",
                ""] if prompt_context.get("standing_brief") else []),
             *tenant_lines,
             "## Dispatch Mindset",
@@ -1852,7 +2105,7 @@ def _dispatch_prompt(
             f"rate_limit_budget: {rate_budget}",
             *_packet_context_line("oob", prompt_context["oob"]),
             *_packet_context_line("auth_context", prompt_context["auth_context"]),
-            *_packet_context_line("credential_id", prompt_context["credential_id"]),
+            *_credential_context_lines(client, prompt_context["credential_id"]),
             *_packet_context_line("coverage", prompt_context["coverage"]),
             *_packet_context_line("cleanup", prompt_context["cleanup"]),
             *_packet_context_line("human_reach_decision", prompt_context["human_reach_decision"]),
@@ -1867,6 +2120,117 @@ def _dispatch_prompt(
             f"handoff: write the JSON contract, then run `vigil assess agent handoff --agent-id {payload.get('agent_id')} --from-json <path>`",
         ]
     )
+
+
+_CREDENTIAL_ID_TOKEN = re.compile(r"#?([1-9][0-9]*)")
+
+
+def _credential_context_lines(client, value) -> list[str]:
+    """The packet's credential_id line, with each named credential row resolved.
+
+    ``credential_id`` names ``assessment_credentials`` rows (`vigil assess fetch
+    credentials`), the ids credential tests, chain edges and finding details
+    reference. A value made only of integer ids is resolved: an id no row holds
+    is refused before the dispatch is recorded, and each hit renders what that
+    row records. That store records no liveness, so none is claimed; a row linked
+    to a named identity points at the probe that checks the identity. Free text
+    is kept as authored, and an unreadable store is warned about, never refused.
+    """
+    if not _packet_value_supplied(value):
+        return []
+    text = str(value).strip()
+    tokens = [token for token in re.split(r"[\s,;]+", text) if token]
+    matches = [_CREDENTIAL_ID_TOKEN.fullmatch(token) for token in tokens]
+    if client is None or not tokens or not all(matches):
+        return [f"credential_id: {text}"]
+    ids = list(dict.fromkeys(int(match.group(1)) for match in matches if match))
+    try:
+        rows = client.get("credentials")
+        if not isinstance(rows, list):
+            raise ValueError("the credential listing is not a list")
+    except Exception as exc:  # noqa: BLE001 - an unreadable store never blocks a dispatch
+        print(
+            f"WARN agent start: credential_id {text!r} could not be resolved ({exc}); the "
+            "packet carries it as authored, unchecked. `vigil assess fetch credentials` "
+            "lists the credential rows.",
+            file=sys.stderr,
+        )
+        return [f"credential_id: {text} (unresolved: the credential store could not be read)"]
+    by_id = {row.get("id"): row for row in rows if isinstance(row, dict)}
+    missing = [credential for credential in ids if credential not in by_id]
+    if missing:
+        held = ", ".join(str(key) for key in sorted(key for key in by_id if isinstance(key, int))) or "none"
+        fail(
+            "agent start",
+            f"credential_id names {', '.join(map(str, missing))}, which no credential row "
+            f"holds (rows: {held}); nothing was recorded. `vigil assess fetch credentials` "
+            "lists them; credential_id takes those row ids, and auth_context carries a "
+            "named identity as free text.",
+        )
+    lines = [f"credential_id: {text}"]
+    for credential in ids:
+        row = by_id[credential]
+        facts = [f"kind={contain_separators(str(row.get('kind') or 'unrecorded'))}"]
+        if row.get("principal"):
+            facts.append(f"principal={contain_separators(str(row['principal']))}")
+        facts.append(f"status={contain_separators(str(row.get('status') or 'unrecorded'))}")
+        identity = str(row.get("identity") or "").strip()
+        if identity:
+            facts.append(f"identity={contain_separators(identity)}")
+            liveness = (
+                "liveness is not recorded on this row; probe the identity with "
+                f"`vigil assess auth status --probe --identity {contain_separators(identity)} "
+                "--probe-url <an-authenticated-url>`"
+            )
+        else:
+            liveness = "liveness is not recorded on this row and it names no identity; prove it before relying on it"
+        lines.append(f"  - credential {credential}: {', '.join(facts)}; {liveness}")
+    return lines
+
+
+def _constraints_bundle_lines(role: str, *, assessment_mode, engagement_type: str, agent_root: Path) -> list[str]:
+    """Name the one constraints bundle a role with alternative bundles loads.
+
+    exploit-developer and source-analyzer hold an exactly-one-of code/web bundle
+    group in their MANDATORY block; `agent start` already refuses them without
+    --assessment-mode, so the packet names the bundle that mode selects, read
+    from the role prompt itself (`prompt_census`, the reader proof-work claims
+    use). The roles whose prompt holds a blue incident bundle get the blue
+    constraints file on a blue engagement. A role prompt that does not resolve
+    names no bundle (the roster check already warned); one that resolves without
+    exactly one matching option is warned about.
+    """
+    if engagement_type == "blue" and role in BLUE_BUNDLE_ROLES:
+        return [
+            f"constraints: {BLUE_CONSTRAINTS_PATH} — a blue engagement: load your role's blue "
+            "incident bundle instead of the red set, and no red constraints bundle."
+        ]
+    mode = str(assessment_mode or "")
+    if role not in MIXED_ASSESSMENT_ROLES or mode not in {"code", "web"}:
+        return []
+    roster = _role_roster_dir(SimpleNamespace(agent_root=str(agent_root), engagement_dir=""))
+    role_path = roster / f"{role}.md" if roster is not None else None
+    if role_path is None or not role_path.is_file():
+        return []
+    from assess.lib.prompt_census import census_role
+
+    census = census_role(roster.parent, role_path, None)
+    matches = [
+        option
+        for group in census["mandatory_alternative_groups"]
+        for option in group["options"]
+        if option["label"].lower().startswith(mode + " ")
+    ]
+    if len(matches) != 1:
+        print(
+            f"WARN agent start: {role_path} holds {len(matches)} {mode} constraints bundle "
+            "option(s) in its MANDATORY block, not one, so the packet names no bundle and "
+            "the role prompt's own selection governs.",
+            file=sys.stderr,
+        )
+        return []
+    paths = ", ".join(reference["path"] for reference in matches[0]["references"])
+    return [f"constraints: {paths} — assessment_mode {mode}; load this bundle and not the other mode's."]
 
 
 def _variant_receipt_authority_lines(payload: dict) -> list[str]:
@@ -1924,11 +2288,29 @@ def _dispatch_skill_lines(value, role: str | None = None) -> list[str]:
             "skills: self-selected; record the loaded skill names in the handoff under "
             f"extras.{HANDOFF_SKILLS_KEY} (the key `render-handoff` reads)"
         ]
+    from assess.lib.vuln_taxonomy import skill_default_techniques
+
+    techniques = skill_default_techniques()
     return [
         "skills (read and follow each before beginning work; for procedural steps a "
         "skill outranks this packet):",
-        *(f"  - {name}: agent/skills/{name}/SKILL.md" for name in names),
+        *(f"  - {name}: agent/skills/{name}/SKILL.md{_skill_technique_note(techniques.get(name, ()))}"
+          for name in names),
     ]
+
+
+def _skill_technique_note(techniques: tuple[str, ...]) -> str:
+    """The `--technique` tags that credit a skill's declared vuln classes.
+
+    Derived from the skill's `vuln_class:` frontmatter (`vuln_taxonomy`), so a
+    probe tagged as printed credits the class the skill tests. A probe that tests
+    a downstream sink is tagged with that sink's class instead.
+    """
+    if not techniques:
+        return ""
+    if len(techniques) == 1:
+        return f" (--technique {techniques[0]})"
+    return f" (--technique {techniques[0]}; {', '.join(techniques[1:])} for its other classes)"
 
 
 #: What Runtime Identity carries when no phase could be established at all.
@@ -1941,9 +2323,12 @@ def _dispatch_skill_lines(value, role: str | None = None) -> list[str]:
 #: therefore produced a packet that simultaneously told the agent to stop (the
 #: role gate) and to establish the value itself (the Authority block), and lanes
 #: resolved that three different ways, one of them silently downgrading to the
-#: less privileged branch with no receipts. The marker is deliberately a refusal
-#: sentence rather than a value, and ``agent/shared-constraints-code.md`` plus
-#: ``agent/agents/code-variant-hunter.md`` name this exact token as the stop.
+#: less privileged branch with no receipts. A code-track or lease-bearing
+#: dispatch is therefore refused at `agent start` when no phase resolves; the
+#: marker remains for the dispatches that still start without one (a role
+#: neither track owns, an `agent continue` of a legacy packet). It is
+#: deliberately a refusal sentence rather than a value, and the packet's own
+#: Authority block names this exact token as the stop.
 _UNSET_AUTHORIZED_PHASE = "MISSING (malformed dispatch)"
 
 #: Values a stamped phase is never read out of: scope state that has not been
@@ -2019,12 +2404,24 @@ def _scope_track_phase(engagement_dir, *, assessment_mode: str, agent_role: str)
     track cannot be identified unambiguously — a two-track engagement dispatching
     a role that belongs to neither track must not have a phase guessed for it.
     """
+    phase, track, _reason = _scope_track_resolution(
+        engagement_dir, assessment_mode=assessment_mode, agent_role=agent_role
+    )
+    return phase, track
+
+
+def _scope_track_resolution(engagement_dir, *, assessment_mode: str, agent_role: str) -> tuple[str, str, str]:
+    """``_scope_track_phase`` plus, when no phase resolves, what scope.json held instead."""
+    scope_path = Path(engagement_dir) / "scope.json"
     try:
-        scope = json.loads((Path(engagement_dir) / "scope.json").read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        return "", ""
+        scope = json.loads(scope_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return "", "", f"{scope_path} does not exist"
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        detail = exc.strerror if isinstance(exc, OSError) and exc.strerror else exc
+        return "", "", f"{scope_path} could not be read ({detail})"
     if not isinstance(scope, dict):
-        return "", ""
+        return "", "", f"{scope_path} does not hold a JSON object"
     phases = track_phases(scope)
     track = ""
     if assessment_mode in phases:
@@ -2034,9 +2431,17 @@ def _scope_track_phase(engagement_dir, *, assessment_mode: str, agent_role: str)
     elif len(phases) == 1:
         track = next(iter(phases))
     if not track:
-        return "", ""
+        if not phases:
+            return "", "", "scope.json names no track phase"
+        listed = ", ".join(f"{name}={value or 'unset'}" for name, value in sorted(phases.items()))
+        return "", "", (
+            f"scope.json holds more than one track ({listed}) and this "
+            f"{agent_role or 'dispatch'} belongs to none of them by --assessment-mode or role"
+        )
     phase = str(phases.get(track) or "").strip()
-    return ("", "") if phase in _UNSTAMPABLE_PHASES else (phase, track)
+    if phase in _UNSTAMPABLE_PHASES:
+        return "", "", f"the {track} track in scope.json is at {phase or 'no phase'!r}, which authorizes nothing"
+    return phase, track, ""
 
 
 def _is_code_track_dispatch(payload: dict, engagement_dir) -> bool:
@@ -2109,8 +2514,12 @@ def _establish_authorized_phase(
     packet is, by contract). When the key was omitted the helper establishes it
     once, from durable scope state, and echoes what it stamped, so the packet
     never ships an authority field the specialist is told both to stop on and to
-    derive for itself. When scope state cannot answer, the marker stays and the
-    operator is warned: an invented phase would grant authority nobody declared.
+    derive for itself. When scope state cannot answer, a code-track or
+    lease-bearing dispatch is refused before it is recorded: its role gates stop
+    before reading source, so the row could never write a receipt. Any other
+    dispatch, and an `agent continue` of a packet captured before the refusal,
+    carries the marker and a warning: an invented phase would grant authority
+    nobody declared.
     """
     supplied = str(context.get("authorized_phase") or "").strip()
     if supplied and supplied not in _UNRESOLVED_AUTHORIZED_PHASES:
@@ -2119,10 +2528,11 @@ def _establish_authorized_phase(
             engagement_dir=engagement_dir,
         )
         return
-    phase, track = _scope_track_phase(
+    role = str(payload.get("agent_role") or "")
+    phase, track, reason = _scope_track_resolution(
         engagement_dir,
         assessment_mode=str(payload.get("assessment_mode") or ""),
-        agent_role=str(payload.get("agent_role") or ""),
+        agent_role=role,
     )
     if phase:
         context["authorized_phase"] = phase
@@ -2134,11 +2544,24 @@ def _establish_authorized_phase(
             file=sys.stderr,
         )
         return
+    code_track = _is_code_track_dispatch(payload, engagement_dir)
+    if verb != "agent continue" and (code_track or role in LEASE_BEARING_ROLES):
+        example = "hunt" if code_track else WEB_PHASES[0]
+        roster = ", ".join(CODE_PHASES) if code_track else _TRACK_ROSTER_TEXT
+        fail(
+            verb,
+            f"authorized_phase could not be established for this {role} "
+            f"{'code-track' if code_track else 'lease-bearing'} dispatch: {reason}. "
+            "Its role gates stop before reading source without one, so nothing was "
+            "recorded. Pass the phase this lane is authorized for in "
+            f"--prompt-context-json, e.g. '{{\"authorized_phase\": \"{example}\"}}' "
+            f"({roster}); it is an authority grant, so it is never guessed.",
+        )
     context["authorized_phase"] = _UNSET_AUTHORIZED_PHASE
     print(
-        f"WARN {verb}: authorized_phase could not be established from scope.json, so "
-        f"Runtime Identity reads {_UNSET_AUTHORIZED_PHASE!r} and the code role gates "
-        "will stop this dispatch before it reads source. Supply it in "
+        f"WARN {verb}: authorized_phase could not be established ({reason}), so "
+        f"Runtime Identity reads {_UNSET_AUTHORIZED_PHASE!r} and the packet tells the "
+        "specialist to ask for it before any phase-gated work. Supply it in "
         "--prompt-context-json; it is an authority grant, so it is never guessed.",
         file=sys.stderr,
     )
@@ -2357,7 +2780,8 @@ def _selected_queue_facts(client, item_ids: list[int], *, repo_id: int, repo_gen
     return found
 
 
-def _backend_file_locs(client, repo_id: int, paths: list[str], *, repo_generation: int | None = None) -> dict[str, int]:
+def _backend_file_locs(client, repo_id: int, paths: list[str], *, repo_generation: int | None = None,
+                       structural: dict[str, dict | None] | None = None) -> dict[str, int]:
     """Read only selected file facts, validating the complete filtered page.
 
     A `code/files` row carries no generation of its own: the listing holds the
@@ -2399,7 +2823,80 @@ def _backend_file_locs(client, repo_id: int, paths: list[str], *, repo_generatio
                     or row["loc"] < 0):
                 fail("agent start", "selected code file facts returned invalid data")
             index[row["file_path"]] = row["loc"]
+            if structural is not None:
+                structural[row["file_path"]] = _structural_fields(row)
     return index
+
+
+_STRUCTURAL_FIELDS = (
+    "structural_analysis_status",
+    "structural_artifact_truncated",
+    "structural_unavailable_dimensions",
+    "structural_truncated_dimensions",
+)
+
+
+def _structural_fields(row: dict) -> dict | None:
+    """The file's structural-index facts from a backend row, or None when it reports none."""
+    if "structural_analysis_status" not in row:
+        return None
+    return {field: row.get(field) for field in _STRUCTURAL_FIELDS}
+
+
+def _structural_debt_text(fields: dict | None) -> str:
+    """Why a file's structural artifact cannot stand in for reading it, or "".
+
+    A degraded, unsupported, not-yet-indexed or truncated artifact omits signal,
+    so its absent arrays are not evidence and the file needs a direct read of the
+    whole sealed source (`shared-constraints-code.md` structural-index rules).
+    """
+    if not fields:
+        return ""
+    status = str(fields.get("structural_analysis_status") or "unrecorded")
+    parts = [] if status == "complete" else [status]
+    if fields.get("structural_artifact_truncated"):
+        parts.append("artifact truncated")
+    for field, label in (("structural_unavailable_dimensions", "unavailable"),
+                         ("structural_truncated_dimensions", "truncated")):
+        values = fields.get(field)
+        if isinstance(values, list) and values:
+            parts.append(f"{label}: {','.join(str(value) for value in values)}")
+    if status == "complete" and not fields.get("structural_artifact_truncated"):
+        return ""
+    return "; ".join(parts)
+
+
+def _structural_debt_summary(entries: list[tuple[str, dict | None]]) -> list[str]:
+    """Count the structural debt among ``(file_path, fields)`` entries.
+
+    Rows the backend served without structural fields are counted as unreported,
+    never as clean.
+    """
+    reported = [(path, fields) for path, fields in entries if fields is not None]
+    unreported = len(entries) - len(reported)
+    lines = []
+    if reported:
+        debt = [(path, fields) for path, fields in reported if _structural_debt_text(fields)]
+        counts: dict[str, int] = {}
+        for _path, fields in debt:
+            status = str(fields.get("structural_analysis_status") or "unrecorded")
+            if status != "complete":
+                counts[status] = counts.get(status, 0) + 1
+            if fields.get("structural_artifact_truncated"):
+                counts["truncated"] = counts.get("truncated", 0) + 1
+        breakdown = ", ".join(f"{name}={count}" for name, count in sorted(counts.items()))
+        lines.append(
+            f"- structural debt: {len(debt)} of {len(reported)} file(s)"
+            + (f" ({breakdown})" if breakdown else "")
+            + "; each needs a direct read of its whole sealed source, because an absent "
+            "or capped structural signal is not evidence"
+        )
+    if unreported:
+        lines.append(
+            f"- structural status not reported for {unreported} file(s); inspect each "
+            "file's structural artifact before relying on its maps"
+        )
+    return lines
 
 
 def _common_family_floor(families: list[tuple[str, ...]]) -> tuple[str, ...]:
@@ -2411,7 +2908,7 @@ def _common_family_floor(families: list[tuple[str, ...]]) -> tuple[str, ...]:
 
 def _lane_file_line(row: tuple, *, common: tuple[str, ...] = ()) -> str:
     """One manifest bullet: backend file facts plus the families `done` requires."""
-    file_path, loc, item_id, scratch, applicable, suggested, unread_suggested = row
+    file_path, loc, item_id, scratch, applicable, suggested, unread_suggested, structural = row
     detail = f"{json.dumps(file_path, ensure_ascii=False)} ({loc} LOC"
     if item_id is not None:
         detail += f"; queue item {item_id}"
@@ -2424,6 +2921,9 @@ def _lane_file_line(row: tuple, *, common: tuple[str, ...] = ()) -> str:
         detail += "; path_suggested_vuln_classes: " + ",".join(suggested)
     if unread_suggested:
         detail += "; unread_code_suggested_vuln_classes: " + ",".join(unread_suggested)
+    debt = _structural_debt_text(structural)
+    if debt:
+        detail += f"; structural debt: {debt}"
     return f"  - {detail})"
 
 
@@ -2441,7 +2941,8 @@ def _lane_file_manifest(path: Path, *, client, source_identity: list[str]) -> li
     if not stripped:
         fail("agent start", "lane_file is empty")
     rows: list[tuple[
-        str, int, int | None, str | None, tuple[str, ...], tuple[str, ...], tuple[str, ...]
+        str, int, int | None, str | None, tuple[str, ...], tuple[str, ...], tuple[str, ...],
+        dict | None,
     ]]
     if resolved.suffix.lower() == ".json" or stripped.startswith(("[", "{")):
         try:
@@ -2493,6 +2994,7 @@ def _lane_file_manifest(path: Path, *, client, source_identity: list[str]) -> li
                 _vuln_class_names(backend_row.get("applicable_vuln_classes")),
                 _vuln_class_names(backend_row.get("path_suggested_vuln_classes")),
                 _vuln_class_names(backend_row.get("unread_code_suggested_vuln_classes")),
+                _structural_fields(backend_row),
             ))
     else:
         paths = [line.strip() for line in raw.splitlines() if line.strip()]
@@ -2501,15 +3003,17 @@ def _lane_file_manifest(path: Path, *, client, source_identity: list[str]) -> li
         identity = {key: value for line in source_identity if ": " in line for key, value in [line.split(": ", 1)]}
         if client is None or not identity.get("repo_id"):
             fail("agent start", "newline lane_file paths require an active Code Source Identity")
+        structural: dict[str, dict | None] = {}
         indexed = _backend_file_locs(client, int(identity["repo_id"]), paths,
-                                     repo_generation=int(identity["repo_generation"]) if identity.get("repo_generation") else None)
+                                     repo_generation=int(identity["repo_generation"]) if identity.get("repo_generation") else None,
+                                     structural=structural)
         missing = [item for item in paths if item not in indexed]
         if missing:
             fail(
                 "agent start",
                 "lane_file paths missing from selected repository: " + ", ".join(missing[:20]),
             )
-        rows = [(item, indexed[item], None, None, (), (), ()) for item in paths]
+        rows = [(item, indexed[item], None, None, (), (), (), structural.get(item)) for item in paths]
     if len(rows) > 5000 or len({item[0] for item in rows}) != len(rows):
         fail("agent start", "lane_file must contain at most 5000 distinct file paths")
     directories: dict[str, list[int]] = {}
@@ -2528,16 +3032,31 @@ def _lane_file_manifest(path: Path, *, client, source_identity: list[str]) -> li
         if any(row[4] or row[5] or row[6] for row in rows[:25])
         else []
     )
+    unlisted_debt = [
+        (row[0], debt) for row in rows[25:] if (debt := _structural_debt_text(row[7]))
+    ]
+    debt_lines = []
+    if unlisted_debt:
+        debt_lines = [
+            f"- structural debt among the files not listed above ({min(25, len(unlisted_debt))} "
+            f"of {len(unlisted_debt)} shown):",
+            *(f"  - {json.dumps(path, ensure_ascii=False)}: {debt}" for path, debt in unlisted_debt[:25]),
+            *([f"  - {len(unlisted_debt) - 25} more structural-debt files omitted; each file's "
+               "structural facts are on its `vigil assess fetch \"code/files?repo_id=<repo_id>&file_path=<path>\"` row"]
+              if len(unlisted_debt) > 25 else []),
+        ]
     return [
         f"Lane file manifest (resolved from {json.dumps(str(resolved), ensure_ascii=False)}; file facts):",
         f"- items: {len(rows)}; total LOC: {sum(loc for _, loc, *_ in rows)}",
         *family_note,
+        *_structural_debt_summary([(row[0], row[7]) for row in rows]),
         "- directory breakdown:",
         *directory_lines[:25],
         *([f"  - {len(directory_lines) - 25} more directories omitted"] if len(directory_lines) > 25 else []),
         "- files:",
         *file_lines,
         *([f"  - {len(rows) - 25} more files omitted; full selection is in {json.dumps(str(resolved), ensure_ascii=False)}"] if len(rows) > 25 else []),
+        *debt_lines,
     ]
 
 
@@ -2553,11 +3072,14 @@ def _backend_queue_manifest(client, item_ids: list[int], *, repo_id: int, repo_g
                              _vuln_class_names(row.get("path_suggested_vuln_classes")),
                              _vuln_class_names(row.get("unread_code_suggested_vuln_classes")))
     common = _common_family_floor([families[item_id][0] for item_id in item_ids])
+    structural = {item_id: _structural_fields(found[item_id]) for item_id in item_ids}
     return [
         "Backend queue manifest (selected current-generation items; each item's family floor is "
         "common_applicable_vuln_classes plus additional_applicable_vuln_classes; "
         "path_suggested_vuln_classes and unread_code_suggested_vuln_classes are hints):",
         "- common_applicable_vuln_classes=" + (",".join(common) or "none"),
+        *_structural_debt_summary([(str(found[item_id].get("file_path") or ""), structural[item_id])
+                                   for item_id in item_ids]),
         *(
             f"- queue_item_id={item_id} file_path={json.dumps(str(found[item_id].get('file_path') or ''), ensure_ascii=False)} "
             f"status={found[item_id].get('status')} classification={found[item_id].get('classification')} "
@@ -2568,6 +3090,8 @@ def _backend_queue_manifest(client, item_ids: list[int], *, repo_id: int, repo_g
                 if families[item_id][2]
                 else ""
             )
+            + (f" structural_debt={json.dumps(debt, ensure_ascii=False)}"
+               if (debt := _structural_debt_text(structural[item_id])) else "")
             for item_id in item_ids
         ),
     ]
@@ -2638,8 +3162,19 @@ def _code_source_identity_lines(
     requested_repo_id: int | None,
     engagement_dir: str | Path,
     verb: str = "agent start",
+    assessment_mode: str | None = None,
 ) -> list[str]:
-    if agent_role not in _CODE_SOURCE_IDENTITY_ROLES and requested_repo_id is None:
+    """The Code Source Identity block a source-reading dispatch carries, or [].
+
+    Code roles always read sealed source, and so does a mixed role
+    (exploit-developer, source-analyzer) in code mode, so both resolve one active
+    analysis repository; any other role resolves one only when --code-repo-id
+    names it. Every source-reading role but the architect needs the current
+    generation's threat model: without it the lane stops before reading source,
+    so the dispatch is refused here instead of recorded.
+    """
+    code_mode = assessment_mode == "code"
+    if agent_role not in _CODE_SOURCE_IDENTITY_ROLES and not code_mode and requested_repo_id is None:
         return []
 
     repos = client.get("code/repos")
@@ -2715,11 +3250,16 @@ def _code_source_identity_lines(
         ):
             ctags_path = str(ctags["tags_path"])
 
-    # Every code role but the architect needs the current generation's threat
-    # model and stops before reading source without it; Classify + Map records it.
+    # Every source-reading role but the architect needs the current generation's
+    # threat model and stops before reading source without it; Classify + Map
+    # records it. Web-mode work is never held to it.
     threat_generation = repo.get("threat_model_generation")
     threat_generation = int(threat_generation) if str(threat_generation or "").isdigit() else None
-    if agent_role in _CODE_SOURCE_IDENTITY_ROLES - {"code-architect"} and threat_generation != generation:
+    needs_threat_model = (
+        agent_role in _CODE_SOURCE_IDENTITY_ROLES - {"code-architect"}
+        or (agent_role in MIXED_ASSESSMENT_ROLES and code_mode)
+    )
+    if needs_threat_model and threat_generation != generation:
         from assess.lib.phases import CODE_CLASSIFY_PHASE, CODE_PHASES, code_phase_doc
 
         recorded = (
@@ -2727,14 +3267,15 @@ def _code_source_identity_lines(
             else f"has a threat model recorded for generation {threat_generation}, not its active generation {generation}"
         )
         after = CODE_PHASES[CODE_PHASES.index(CODE_CLASSIFY_PHASE) + 1]
-        print(
-            f"WARN {verb}: repo {repo_id} ({required['repo_key']}) {recorded}, so this "
-            f"{agent_role} lane will stop before reading source. Run Code Phase "
-            f"{CODE_PHASES.index(CODE_CLASSIFY_PHASE)} ({CODE_CLASSIFY_PHASE}) first: dispatch "
-            f"code-architect per {code_phase_doc(CODE_CLASSIFY_PHASE)}, which records it with "
+        fail(
+            verb,
+            f"repo {repo_id} ({required['repo_key']}) {recorded}, and this {agent_role} "
+            "lane stops before reading source without the current one, so nothing was "
+            f"recorded. Run Code Phase {CODE_PHASES.index(CODE_CLASSIFY_PHASE)} "
+            f"({CODE_CLASSIFY_PHASE}) first: dispatch code-architect per "
+            f"{code_phase_doc(CODE_CLASSIFY_PHASE)}, which records it with "
             f"`vigil assess code-record threat-model`; `vigil assess code-coverage "
             f"--require-transition-ready {after}` names what else is unclassified.",
-            file=sys.stderr,
         )
 
     lines = [
@@ -2765,17 +3306,29 @@ def _code_source_identity_lines(
 
 
 #: How many subagents the operator's native client runs at once. The default is
-#: Claude Code's concurrent-subagent ceiling; set ``VIGIL_CLIENT_CONCURRENCY_BUDGET``
-#: or ``client.concurrency_budget`` in the Vigil config for another client.
+#: Claude Code's concurrent-subagent ceiling, the only client limit Vigil
+#: records; set ``VIGIL_CLIENT_CONCURRENCY_BUDGET`` or ``client.concurrency_budget``
+#: in the Vigil config for another client. The budget is advisory: nothing
+#: refuses a dispatch past it.
 DEFAULT_CLIENT_CONCURRENCY_BUDGET = 20
 CLIENT_CONCURRENCY_BUDGET_ENV = "VIGIL_CLIENT_CONCURRENCY_BUDGET"
 CLIENT_CONCURRENCY_BUDGET_CONFIG_KEY = "client.concurrency_budget"
+#: The client whose limit the default is (``VIGIL_CLIENT_NAME`` spelling).
+_DEFAULT_BUDGET_CLIENT = "claude"
 
 
-def _client_concurrency_budget() -> int:
-    """The configured budget: environment first, then Vigil config, then default.
+def _client_concurrency_budget(verb: str = "agent start-swarm") -> int:
+    """The configured budget: environment first, then Vigil config, then default."""
+    return _client_concurrency_budget_with_source(verb)[0]
 
-    An empty or whitespace-only environment value counts as unset.
+
+def _client_concurrency_budget_with_source(verb: str = "agent start-swarm") -> tuple[int, str]:
+    """The budget and where it came from: environment, Vigil config, or default.
+
+    An empty or whitespace-only environment value counts as unset. The default is
+    Claude Code's limit; when ``VIGIL_CLIENT_NAME`` names another client the
+    source says no limit is recorded for it and how to set one, rather than
+    presenting Claude Code's number as that client's.
     """
     source = CLIENT_CONCURRENCY_BUDGET_ENV
     raw = (os.environ.get(CLIENT_CONCURRENCY_BUDGET_ENV) or "").strip() or None
@@ -2785,53 +3338,88 @@ def _client_concurrency_budget() -> int:
             raw = _read_vigil_config_value(CLIENT_CONCURRENCY_BUDGET_CONFIG_KEY)
         except SystemExit as exc:
             # The reader exits on a malformed config file; this advisory never
-            # blocks the swarm, so it says why and uses the default instead.
+            # blocks a dispatch, so it says why and uses the default instead.
             print(
-                f"WARN agent start-swarm: cannot read {source} ({exc}); using the "
+                f"WARN {verb}: cannot read {source} ({exc}); using the "
                 f"default of {DEFAULT_CLIENT_CONCURRENCY_BUDGET}.",
                 file=sys.stderr,
             )
-            return DEFAULT_CLIENT_CONCURRENCY_BUDGET
+            return DEFAULT_CLIENT_CONCURRENCY_BUDGET, _default_budget_source()
     if raw is None:
-        return DEFAULT_CLIENT_CONCURRENCY_BUDGET
+        return DEFAULT_CLIENT_CONCURRENCY_BUDGET, _default_budget_source()
     try:
         budget = int(str(raw).strip())
     except ValueError:
         budget = 0
     if budget < 1:
         print(
-            f"WARN agent start-swarm: ignoring {source}={raw!r} (not a positive "
+            f"WARN {verb}: ignoring {source}={raw!r} (not a positive "
             f"integer); using the default of {DEFAULT_CLIENT_CONCURRENCY_BUDGET}.",
             file=sys.stderr,
         )
-        return DEFAULT_CLIENT_CONCURRENCY_BUDGET
-    return budget
+        return DEFAULT_CLIENT_CONCURRENCY_BUDGET, _default_budget_source()
+    return budget, source
 
 
-def _warn_past_concurrency_budget(client, workers: int) -> None:
-    """Advise when this swarm plus live dispatches exceeds the client's budget.
+def _default_budget_source() -> str:
+    client = (os.environ.get("VIGIL_CLIENT_NAME") or "").strip().lower()
+    claude_limit = f"default {DEFAULT_CLIENT_CONCURRENCY_BUDGET}: Claude Code's concurrent-subagent limit"
+    if client and client != _DEFAULT_BUDGET_CLIENT:
+        return (
+            f"{claude_limit}; Vigil records no limit for client {client}, so set "
+            f"{CLIENT_CONCURRENCY_BUDGET_ENV} or {CLIENT_CONCURRENCY_BUDGET_CONFIG_KEY} to its actual limit"
+        )
+    return claude_limit
 
-    ADVISORY only: every row is still recorded. Specialists past the budget
-    queue inside the native client instead of running, which the operator
-    should plan for rather than discover. A listing that cannot be read, for
-    any reason, skips the advisory: it never blocks the swarm.
+
+def _concurrency_report(client, *, verb: str, adding: int, adding_text: str,
+                        total_key: str = "with_this_dispatch") -> dict:
+    """Live in-progress dispatches against the client budget, for the receipt.
+
+    ADVISORY only: past the budget it warns once and every row is still
+    recorded. Specialists past the budget queue inside the native client instead
+    of running, which the operator should plan for rather than discover. The
+    in-progress count includes rows that outlived their role's stale threshold
+    (`agent reconcile-stale` closes them), and says how many. A listing that
+    cannot be read is reported as unavailable, never counted as zero.
     """
-    budget = _client_concurrency_budget()
+    budget, source = _client_concurrency_budget_with_source(verb)
+    report: dict[str, Any] = {"in_progress": None, total_key: None, "budget": budget,
+                              "budget_source": source, "stale_in_progress": None}
     try:
-        in_progress = len(_list_every_page(client.list_dispatches, status="in-progress"))
-    except Exception:  # noqa: BLE001 - an advisory read never fails the swarm
-        return
-    if workers + in_progress <= budget:
-        return
+        rows = _list_every_page(client.list_dispatches, status="in-progress")
+    except Exception as exc:  # noqa: BLE001 - an advisory read never blocks a dispatch
+        report["unavailable"] = f"in-progress dispatches could not be listed ({exc})"
+        print(f"NOTE {verb}: {report['unavailable']}; no concurrency advisory.", file=sys.stderr)
+        return report
+    now = datetime.now(timezone.utc)
+    stale = 0
+    for row in rows:
+        started = _parse_iso(str(row.get("dispatched_at") or ""))
+        if started is not None and started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+        threshold = _stale_threshold_for(row.get("agent_role"), override=None)
+        if started is None or (now - started).total_seconds() / 3600.0 >= threshold:
+            stale += 1
+    in_progress = len(rows)
+    report.update({"in_progress": in_progress, total_key: in_progress + adding, "stale_in_progress": stale})
+    if in_progress + adding <= budget:
+        return report
+    stale_note = (
+        f" {stale} of the in-progress rows are past their role's stale threshold; "
+        "`vigil assess agent reconcile-stale --dry-run` lists them."
+        if stale else ""
+    )
     print(
-        f"WARN agent start-swarm: {workers} worker(s) plus {in_progress} in-progress "
-        f"dispatch(es) exceed the client concurrency budget of {budget}; specialists "
-        "past the budget queue in the client rather than run in parallel. Launch the "
-        "rows in waves, lower --workers, or set "
+        f"WARN {verb}: {adding_text} plus {in_progress} in-progress "
+        f"dispatch(es) exceed the client concurrency budget of {budget} ({source}); "
+        "specialists past the budget queue in the client rather than run in parallel. "
+        "Launch in waves, or set "
         f"{CLIENT_CONCURRENCY_BUDGET_ENV} / {CLIENT_CONCURRENCY_BUDGET_CONFIG_KEY} "
-        "to the native client's actual limit.",
+        f"to the native client's actual limit.{stale_note}",
         file=sys.stderr,
     )
+    return report
 
 
 def _start_swarm(args) -> None:
@@ -2916,8 +3504,16 @@ def _start_swarm(args) -> None:
             requested_repo_id=getattr(args, "code_repo_id", None),
             engagement_dir=cfg.engagement_dir,
             verb="agent start-swarm",
+            assessment_mode=getattr(args, "assessment_mode", None),
         )
-        _warn_past_concurrency_budget(client, len(batches))
+        frozen = {"agent_role": role, "finding_slugs": _split_csv(getattr(args, "finding_slugs", None))}
+        if frozen["finding_slugs"] == [FROZEN_PARENT_SET]:
+            _freeze_variant_parent_set(frozen, client, source_identity, verb="agent start-swarm")
+            args.finding_slugs = ",".join(frozen["finding_slugs"])
+        concurrency = _concurrency_report(
+            client, verb="agent start-swarm", adding=len(batches),
+            adding_text=f"{len(batches)} worker(s)", total_key="with_this_swarm",
+        )
         base_uuid_short = uuid.uuid4().hex[:6]
         role_slug = role.replace("_", "-").replace(" ", "-")
         for worker_idx, batch in enumerate(batches, start=1):
@@ -2940,7 +3536,7 @@ def _start_swarm(args) -> None:
                     context, engagement_dir=cfg.engagement_dir, payload=payload,
                     verb="agent start-swarm",
                 )
-                _check_dispatch_mindset(payload, context, verb="agent start-swarm")
+                stamped = _check_dispatch_mindset(payload, context, verb="agent start-swarm")
                 _bind_lane_file_digest(context)
                 context["source_identity"] = source_identity
                 context["traffic_declaration"] = {"rate_budget": getattr(args, "rate_budget", None), "no_target_traffic": bool(getattr(args, "no_target_traffic", False))}
@@ -2951,7 +3547,8 @@ def _start_swarm(args) -> None:
                 rendered = _dispatch_prompt(payload, engagement_dir=Path(cfg.engagement_dir), agent_root=Path(getattr(cfg, "agent_root", "") or Path(cfg.engagement_dir).parent.parent), source_identity=source_identity, args=render_args, client=client, validated_context=context, quote_finding_ledger=True)
                 payload["prompt_packet"] = {"schema": "dispatch-prompt/v1", "context": context, "rendered_prompt": rendered}
                 row = client.record_dispatch(payload)
-                receipt = _build_launch_receipt(row, cfg, expected_identity=payload)
+                receipt = _build_launch_receipt(row, cfg, expected_identity=payload,
+                                                facts=_dispatch_facts(args, payload, stamped))
             except Exception as exc:  # noqa: BLE001 - surface and continue
                 failed_writes += 1
                 print(
@@ -2976,7 +3573,7 @@ def _start_swarm(args) -> None:
         client.close()
 
     # Print summary table the operator pastes into the N spawn commands.
-    print(json.dumps({"swarm": rows_emitted}, ensure_ascii=False))
+    print(json.dumps({"swarm": rows_emitted, "concurrency": concurrency}, ensure_ascii=False))
     print("\n## Swarm Dispatch Table")
     print(f"items_file: {items_file} ({len(items)} items)")
     print(f"workers: {len(rows_emitted)} | batch_size: {batch_size} | mode: swarm | role: {role}")

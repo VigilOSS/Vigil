@@ -1,13 +1,13 @@
-"""One dispatch, one model/reasoning provenance warning.
+"""A dispatch's unset model recipe and self-selected skills are facts, not warnings.
 
-`agent start` used to print three warnings about the same uncertainty: one for a
-missing requested_model, one for a missing requested_reasoning, and one — on every
-dispatch, without exception — saying launcher-effective values are unavailable.
-stderr is the channel real failures arrive on, and a constant that fires on every
-successful run teaches operators to skim past all of it. The actionable part
-(values the caller can still supply) aggregates into a single warning; the
-permanent part (this CLI never observes launcher-effective identity) belongs in
-the contract, which is read once.
+`agent start` used to print warnings about the same legitimate paths on almost
+every dispatch: a missing requested_model / requested_reasoning, omitted skills,
+and a constant "launcher-effective values are unavailable" line. stderr is the
+channel real failures arrive on, and a line that fires on every successful run
+teaches operators to skim past all of it. The unset fields are reported once as
+launch-receipt facts (`specialist_dispatch_facts`); the permanent part (this CLI
+never observes launcher-effective identity) belongs in the contract, which is
+read once.
 """
 from __future__ import annotations
 
@@ -26,48 +26,42 @@ def _recipe_warnings(warnings: list[str]) -> list[str]:
     ]
 
 
-def test_missing_model_and_reasoning_produce_one_aggregated_warning() -> None:
-    _errors, warnings = contracts.validate_specialist_dispatch_contract(
+def test_an_unset_recipe_is_a_fact_naming_each_unset_field_not_a_warning() -> None:
+    payload = {
+        "agent_role": "code-vuln-hunter",
+        "dispatch_mode": "item-iterating",
+        "skills": "code-vulnerability-analysis",
+    }
+    _errors, warnings = contracts.validate_specialist_dispatch_contract(payload)
+    _defaults, not_recorded = contracts.specialist_dispatch_facts(payload)
+
+    assert _recipe_warnings(warnings) == []
+    assert not_recorded == ["requested_model", "requested_reasoning"]
+
+
+def test_a_supplied_recipe_reports_nothing_unrecorded() -> None:
+    _defaults, not_recorded = contracts.specialist_dispatch_facts(
         {
             "agent_role": "code-vuln-hunter",
-            "dispatch_mode": "item-iterating",
-            "skills": "code-vulnerability-analysis",
-        }
-    )
-
-    recipe = _recipe_warnings(warnings)
-    assert len(recipe) == 1, recipe
-    assert "requested_model" in recipe[0]
-    assert "requested_reasoning" in recipe[0]
-
-
-def test_a_supplied_recipe_warns_about_nothing() -> None:
-    _errors, warnings = contracts.validate_specialist_dispatch_contract(
-        {
-            "agent_role": "code-vuln-hunter",
-            "dispatch_mode": "item-iterating",
             "skills": "code-vulnerability-analysis",
             "requested_model": "claude-opus-4-8",
             "requested_reasoning": "high",
         }
     )
 
-    assert _recipe_warnings(warnings) == []
+    assert not_recorded == []
 
 
 def test_only_the_unset_recipe_field_is_named() -> None:
-    _errors, warnings = contracts.validate_specialist_dispatch_contract(
+    _defaults, not_recorded = contracts.specialist_dispatch_facts(
         {
             "agent_role": "code-vuln-hunter",
-            "dispatch_mode": "item-iterating",
             "skills": "code-vulnerability-analysis",
             "model": "claude-opus-4-8",
         }
     )
 
-    (recipe,) = _recipe_warnings(warnings)
-    assert "requested_reasoning" in recipe
-    assert "requested_model" not in recipe
+    assert not_recorded == ["requested_reasoning"]
 
 
 def test_provenance_attach_adds_no_constant_launcher_warning(tmp_path: Path) -> None:
@@ -143,6 +137,8 @@ def test_agent_start_rejects_typo_before_contacting_backend(monkeypatch, tmp_pat
 
 def test_omitted_skills_work_without_catalogue(monkeypatch, tmp_path):
     monkeypatch.setattr(contracts, "_agent_skills_root", lambda: tmp_path / "missing")
-    errors, warnings = contracts.validate_specialist_dispatch_contract({"role": "code-vuln-hunter"})
+    payload = {"role": "code-vuln-hunter"}
+    errors, _warnings = contracts.validate_specialist_dispatch_contract(payload)
     assert errors == []
-    assert any("skills not set" in warning for warning in warnings)
+    defaults, _not_recorded = contracts.specialist_dispatch_facts(payload)
+    assert defaults["skills"].startswith("self-selected")

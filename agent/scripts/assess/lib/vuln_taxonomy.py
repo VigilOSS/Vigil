@@ -270,6 +270,37 @@ TECHNIQUE_TO_CLASS: dict[str, str | None] = {
     "OTHER": None,
 }
 
+def _class_to_technique() -> dict[str, str]:
+    """One ``--technique`` tag per tagged class: the reverse of TECHNIQUE_TO_CLASS.
+
+    Where two tags credit one class (``RCE`` and ``CMDI`` both credit ``cmdi``)
+    the tag spelled like the class wins, else the first listed; either credits
+    the same class, so the choice only fixes which one a packet prints.
+    """
+    reverse: dict[str, str] = {}
+    for technique, cls in TECHNIQUE_TO_CLASS.items():
+        if cls is None:
+            continue
+        if cls not in reverse or technique == cls.upper():
+            reverse[cls] = technique
+    return reverse
+
+
+CLASS_TO_TECHNIQUE: dict[str, str] = _class_to_technique()
+
+# A class an attack skill legitimately tells the agent to probe although it is
+# not one of the skill's own ``vuln_class:`` entries: the skill hands that probe
+# to the class it really tests, so the auto-emitted probe credits that class.
+# Keyed by skill, then class, with the reason. An entry is a decision, never a
+# way to silence drift: a tag that should credit the skill's own class is fixed
+# in the skill instead.
+SKILL_TECHNIQUE_HANDOFFS: dict[str, dict[str, str]] = {
+    "auth-bypass": {
+        "jwt": "token forgery and confusion probes credit the JWT class, which jwt-testing owns",
+        "request-smuggling": "a front-end desync that skips the auth layer is probed as request smuggling",
+    },
+}
+
 # Canonical classes that intentionally have NO ``kali exec --technique`` tag.
 #
 # The reverse drift guard in ``test_vuln_taxonomy.py`` requires every OTHER
@@ -388,6 +419,24 @@ def build_class_to_skills(skills_dir: Path | None = None) -> dict[str, tuple[str
     return {cls: tuple(sorted(set(skills))) for cls, skills in index.items()}
 
 
+def skill_default_techniques(skills_dir: Path | None = None) -> dict[str, tuple[str, ...]]:
+    """Skill name -> the ``--technique`` tags that credit its declared classes.
+
+    Derived from the skill's ``vuln_class:`` frontmatter through
+    ``CLASS_TO_TECHNIQUE``, in frontmatter order; the first is the skill's
+    default. Classes with no tag (``TECHNIQUE_EXEMPT_CLASSES``) contribute none,
+    and a skill whose every class is untagged is absent.
+    """
+    result: dict[str, tuple[str, ...]] = {}
+    for skill, classes in load_skill_vuln_classes(skills_dir).items():
+        techniques = tuple(dict.fromkeys(
+            CLASS_TO_TECHNIQUE[cls] for cls in classes if cls in CLASS_TO_TECHNIQUE
+        ))
+        if techniques:
+            result[skill] = techniques
+    return result
+
+
 def derive_bucket_skills(skills_dir: Path | None = None) -> dict[str, tuple[str, ...]]:
     """Derive the gf-bucket -> skills mapping from the taxonomy + frontmatter.
 
@@ -414,6 +463,8 @@ __all__ = [
     "GF_BUCKET_TO_CLASS",
     "SURFACE_TYPE_TO_CLASSES",
     "TECHNIQUE_TO_CLASS",
+    "CLASS_TO_TECHNIQUE",
+    "SKILL_TECHNIQUE_HANDOFFS",
     "TECHNIQUE_EXEMPT_CLASSES",
     "all_classes",
     "is_valid_class",
@@ -422,5 +473,6 @@ __all__ = [
     "parse_vuln_class_field",
     "load_skill_vuln_classes",
     "build_class_to_skills",
+    "skill_default_techniques",
     "derive_bucket_skills",
 ]

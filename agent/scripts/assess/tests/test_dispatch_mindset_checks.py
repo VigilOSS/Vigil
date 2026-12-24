@@ -149,3 +149,79 @@ def test_a_fuzzer_hunt_scope_is_not_validated(monkeypatch, tmp_path, capsys):
 
     assert len(client.writes) == 1
     assert capsys.readouterr().err.count("WARN agent start: mindset_lens") == 0
+
+
+_CODE_SCOPE = {"engagement_type": "code", "current_phase": "hunt"}
+
+
+@pytest.mark.parametrize(("role", "mode", "scope", "hunt_scope", "lens"), [
+    ("exploit-developer", "web", _WEB_SCOPE, "deep", "agent/rules/mindsets/chain-impact.md"),
+    ("code-vuln-hunter", "code", _CODE_SCOPE, "wide", None),
+    ("code-variant-hunter", "code", _CODE_SCOPE, "deep", None),
+    ("code-architect", "code", _CODE_SCOPE, "wide", None),
+    ("source-analyzer", "web", _WEB_SCOPE, "wide", None),
+    ("fuzzer", "web", _WEB_SCOPE, None, "agent/rules/mindsets/injection-surface.md"),
+])
+def test_an_omitted_breadth_or_lens_is_stamped_from_the_role_default_and_echoed(
+    monkeypatch, tmp_path, capsys, role, mode, scope, hunt_scope, lens
+):
+    from assess.commands import agent
+
+    args, client = _start_args(monkeypatch, tmp_path, role=role, mode=mode, scope=scope)
+
+    agent._start(args)
+
+    packet = client.writes[0]["prompt_packet"]
+    err = capsys.readouterr().err
+    if hunt_scope:
+        assert packet["context"]["hunt_scope"] == hunt_scope
+        assert f"hunt_scope: {hunt_scope}" in packet["rendered_prompt"]
+        assert "hunt_scope" in err and hunt_scope in err
+    else:
+        assert packet["context"]["hunt_scope"] == "not supplied"
+    if lens:
+        assert packet["context"]["mindset_lens"] == lens
+        assert f"mindset lens: {lens}" in packet["rendered_prompt"]
+        assert lens in err
+    else:
+        # The hunter's and variant hunter's lens depend on the pass, and the
+        # survey roles carry none, so nothing is stamped for them.
+        assert packet["context"]["mindset_lens"] == "not supplied"
+        assert "mindset lens:" not in packet["rendered_prompt"]
+
+
+def test_an_authored_breadth_and_lens_are_never_replaced_by_the_role_default(
+    monkeypatch, tmp_path, capsys
+):
+    from assess.commands import agent
+
+    args, client = _start_args(
+        monkeypatch, tmp_path, role="exploit-developer", mode="web", scope=_WEB_SCOPE,
+        prompt_context={"hunt_scope": "wide", "mindset_lens": "agent/rules/mindsets/idor-bac.md"},
+    )
+
+    agent._start(args)
+
+    context = client.writes[0]["prompt_packet"]["context"]
+    assert context["hunt_scope"] == "wide"
+    assert context["mindset_lens"] == "agent/rules/mindsets/idor-bac.md"
+
+
+def test_role_defaults_are_values_the_roles_read_and_lenses_that_exist():
+    from pathlib import Path
+
+    from assess.lib.contract_registry import (
+        HUNT_SCOPE_REQUIRED_ROLES,
+        HUNT_SCOPE_ROLES,
+        HUNT_SCOPES,
+        MINDSET_LENS_ROLES,
+        ROLE_DEFAULT_HUNT_SCOPE,
+        ROLE_DEFAULT_MINDSET_LENS,
+    )
+
+    agent_root = Path(__file__).resolve().parents[3]
+    assert set(ROLE_DEFAULT_HUNT_SCOPE) <= HUNT_SCOPE_ROLES - HUNT_SCOPE_REQUIRED_ROLES
+    assert set(ROLE_DEFAULT_HUNT_SCOPE.values()) <= set(HUNT_SCOPES)
+    assert set(ROLE_DEFAULT_MINDSET_LENS) <= MINDSET_LENS_ROLES
+    for lens in ROLE_DEFAULT_MINDSET_LENS.values():
+        assert (agent_root / lens.removeprefix("agent/")).is_file(), lens

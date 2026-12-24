@@ -826,3 +826,74 @@ def test_code_coverage_and_trigger_vocabularies_are_the_canonical_one():
                 }
             ]
         )
+
+
+def test_every_tagged_class_has_one_default_technique_that_maps_back_to_it():
+    """The reverse of TECHNIQUE_TO_CLASS names one technique per class, and that
+    technique credits exactly the class it was derived for."""
+    mapping = vuln_taxonomy.TECHNIQUE_TO_CLASS
+    reverse = vuln_taxonomy.CLASS_TO_TECHNIQUE
+    tagged = {cls for cls in mapping.values() if cls is not None}
+    assert set(reverse) == tagged
+    for cls, technique in reverse.items():
+        assert technique in audit_enums.TECHNIQUE_ENUM, technique
+        assert mapping[technique] == cls, (cls, technique)
+
+
+def test_each_skill_default_technique_credits_a_class_the_skill_declares():
+    """A skill's default `--technique` is derived from its own `vuln_class:`
+    frontmatter, so following it credits the skill's class, never a neighbour's."""
+    skill_classes = vuln_taxonomy.load_skill_vuln_classes()
+    defaults = vuln_taxonomy.skill_default_techniques()
+    assert defaults, "no skill default technique was derived"
+    for skill, techniques in defaults.items():
+        declared = set(skill_classes[skill])
+        assert techniques, skill
+        for technique in techniques:
+            assert vuln_taxonomy.TECHNIQUE_TO_CLASS[technique] in declared, (skill, technique)
+    # Every skill whose classes have a technique tag gets a default.
+    for skill, classes in skill_classes.items():
+        if any(cls in vuln_taxonomy.CLASS_TO_TECHNIQUE for cls in classes):
+            assert skill in defaults, skill
+
+
+_SKILL_TECHNIQUE_TAG = __import__("re").compile(r"--technique[ =]`?([A-Z][A-Z0-9-]*)")
+
+
+def test_every_technique_an_attack_skill_names_credits_its_own_or_a_declared_handoff_class():
+    """Enum/frontmatter invariant: a `--technique X` an attack skill (one that
+    declares `vuln_class:`) tells the agent to run either names a non-class tag
+    (RECON, DISCOVERY, FUZZ, ...), credits one of the skill's own classes, or
+    credits a class the taxonomy declares as that skill's hand-off. Anything else
+    sends the auto-emitted probe's coverage to a class the skill does not test."""
+    mapping = vuln_taxonomy.TECHNIQUE_TO_CLASS
+    handoffs = vuln_taxonomy.SKILL_TECHNIQUE_HANDOFFS
+    skill_classes = vuln_taxonomy.load_skill_vuln_classes()
+    skills_dir = _REPO_ROOT / "agent" / "skills"
+    offenders: list[str] = []
+    for skill, classes in sorted(skill_classes.items()):
+        allowed = set(classes) | set(handoffs.get(skill, {}))
+        text = (skills_dir / skill / "SKILL.md").read_text(encoding="utf-8")
+        for technique in sorted(set(_SKILL_TECHNIQUE_TAG.findall(text))):
+            if technique not in mapping:
+                offenders.append(f"{skill}: --technique {technique} is not a technique tag")
+                continue
+            credited = mapping[technique]
+            if credited is not None and credited not in allowed:
+                offenders.append(f"{skill}: --technique {technique} credits {credited}")
+    assert not offenders, (
+        "Attack skills name --technique tags whose class is neither declared in "
+        "their vuln_class frontmatter nor listed in "
+        "vuln_taxonomy.SKILL_TECHNIQUE_HANDOFFS for that skill:\n  "
+        + "\n  ".join(offenders)
+    )
+
+
+def test_declared_skill_handoffs_name_real_skills_and_tagged_classes():
+    skill_classes = vuln_taxonomy.load_skill_vuln_classes()
+    for skill, classes in vuln_taxonomy.SKILL_TECHNIQUE_HANDOFFS.items():
+        assert skill in skill_classes, skill
+        for cls, reason in classes.items():
+            assert cls in vuln_taxonomy.CLASS_TO_TECHNIQUE, (skill, cls)
+            assert cls not in skill_classes[skill], (skill, cls)
+            assert reason.strip(), (skill, cls)

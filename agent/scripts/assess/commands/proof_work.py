@@ -111,8 +111,11 @@ def run(args) -> None:
             result = client.patch(endpoint, payload)
         else:
             if action == 'claim':
+                from assess.commands.agent import _concurrency_report
                 work = client.get(f'proof-work/{args.work_id}')
-                _attach_claim_prompt(payload, work, args, cfg, client)
+                facts = _attach_claim_prompt(payload, work, args, cfg, client)
+                facts['concurrency'] = _concurrency_report(
+                    client, verb='proof-work claim', adding=1, adding_text='this claim')
             result = client.post(endpoint, payload)
             if action == 'claim' and isinstance(result, dict):
                 from assess.commands.agent import _build_launch_receipt
@@ -126,7 +129,7 @@ def run(args) -> None:
                     {'id': result.get('owner_dispatch_id'), 'agent_id': owner, 'agent_role': args.agent_role, 'status': result.get('owner_dispatch_status'),
                      'idempotent_replay': not result['launch_required']}, cfg,
                     expected_identity={'agent_id': args.agent_id, 'agent_role': args.agent_role},
-                    packet=packet, launch_required=result['launch_required'],
+                    packet=packet, launch_required=result['launch_required'], facts=facts,
                 )
                 result = {key: value for key, value in result.items() if key != 'prompt_packet'}
                 result['launch'] = launch
@@ -137,9 +140,18 @@ def run(args) -> None:
     print(json.dumps(result, indent=2))
 
 
-def _attach_claim_prompt(payload, work, args, cfg, client) -> None:
-    """Use the normal dispatch renderer before acquiring atomic ownership."""
-    from assess.commands.agent import _code_source_identity_lines, _dispatch_prompt, _load_prompt_context
+def _attach_claim_prompt(payload, work, args, cfg, client) -> dict:
+    """Use the normal dispatch renderer before acquiring atomic ownership.
+
+    Returns the launch-receipt facts: what the claim left to a role default.
+    """
+    from assess.commands.agent import (
+        _code_source_identity_lines,
+        _dispatch_prompt,
+        _load_prompt_context,
+        _stamp_role_mindset_defaults,
+    )
+    from assess.lib.contracts import specialist_dispatch_facts
 
     context = _load_prompt_context(args)
     phase = work['authorized_phase']
@@ -154,7 +166,8 @@ def _attach_claim_prompt(payload, work, args, cfg, client) -> None:
     if source:
         source_identity = _code_source_identity_lines(
             client, agent_role=payload['agent_role'], requested_repo_id=source['repo_id'],
-            engagement_dir=cfg.engagement_dir,
+            engagement_dir=cfg.engagement_dir, verb='proof-work claim',
+            assessment_mode=work['route'],
         )
         observed = dict(line.split(': ', 1) for line in source_identity if ': ' in line)
         if any(str(observed.get(key)) != str(source[key])
@@ -167,6 +180,7 @@ def _attach_claim_prompt(payload, work, args, cfg, client) -> None:
     context['assessment_mode'] = work['route']
     context['source_identity'] = source_identity
     context['traffic_declaration'] = {'rate_budget': args.rate_budget, 'no_target_traffic': args.no_target_traffic}
+    stamped = _stamp_role_mindset_defaults(payload['agent_role'], context, verb='proof-work claim')
     from assess.lib.contracts import validate_specialist_dispatch_contract
     errors, warnings = validate_specialist_dispatch_contract(payload)
     if errors:
@@ -195,6 +209,9 @@ def _attach_claim_prompt(payload, work, args, cfg, client) -> None:
     )
     payload['prompt_packet'] = {'schema': 'dispatch-prompt/v1', 'context': context,
                                 'rendered_prompt': rendered}
+    defaults, not_recorded = specialist_dispatch_facts(payload)
+    defaults = {**{field: f'{value} (role default)' for field, value in stamped.items()}, **defaults}
+    return {'defaults': defaults, 'not_recorded': not_recorded}
 
 
 def _mandatory_load_lines(agent_root: Path, role: str, route: str) -> str:

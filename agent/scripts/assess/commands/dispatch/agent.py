@@ -13,11 +13,13 @@ import json
 import sys
 import uuid
 from typing import Any
+from urllib.parse import urlencode
 
 from assess.lib.client import AssessmentClient, AssessError
 from assess.lib.code_record_input import fail, refuse_duplicates
 from assess.lib.config import load_config
 from assess.lib.contract_registry import HANDOFF_SUMMARY_MAX_CHARS as _HANDOFF_SUMMARY_MAX_CHARS
+from assess.lib.render_containment import contain_separators
 from assess.lib.contracts import (
     MIXED_ASSESSMENT_ROLES,
     current_dispatch_role,
@@ -202,15 +204,13 @@ def _build_register_payload(args) -> dict:
             )
         args.rate_budget = rate_budget or None
         args.no_target_traffic = no_target_traffic
+    # A defaulted value is a fact the launch receipt reports, not a warning: the
+    # role default is the documented path. `agent start` reads it back here.
+    args.dispatch_defaults = {}
     if not payload.get("dispatch_mode"):
         _defaulted_mode = default_dispatch_mode_for_role(payload.get("agent_role"))
         payload["dispatch_mode"] = _defaulted_mode
-        print(
-            f"WARN agent start: dispatch_mode not set; defaulting to "
-            f"'{_defaulted_mode}' for role '{payload.get('agent_role')}'. "
-            "Pass --dispatch-mode explicitly to override.",
-            file=sys.stderr,
-        )
+        args.dispatch_defaults["dispatch_mode"] = f"{_defaulted_mode} (role default)"
     if payload.get("agent_role") in MIXED_ASSESSMENT_ROLES and not payload.get("assessment_mode"):
         fail("agent start", f"{payload.get('agent_role')} requires --assessment-mode code|web")
     from assess.commands.agent import _CODE_SOURCE_IDENTITY_ROLES
@@ -761,6 +761,7 @@ def _record_handoff(args) -> None:
             if not patch:
                 fail("agent handoff", "supply at least one handoff field to update")
             row = client.update_handoff(agent_id, patch)
+        tool_notes = _blocked_tool_run_notes(client, agent_id, row, payload)
     finally:
         client.close()
     artifact_states = _handoff_artifact_states(cfg.engagement_dir, row, payload)
@@ -782,11 +783,60 @@ def _record_handoff(args) -> None:
     for entry in row.get("derived") or []:
         if isinstance(entry, dict):
             print(f"agent handoff: derived {entry.get('field')} — {entry.get('detail')}", file=sys.stderr)
+    for note in tool_notes:
+        print(note, file=sys.stderr)
     _report_handoff_artifact_states(
         artifact_states,
         handoff_status=str(row.get("handoff_status") or payload.get("handoff_status") or ""),
         handoff_version=row.get("handoff_version"),
     )
+
+
+_BLOCKED_TOOL_RUN_LIMIT = 100
+
+
+def _blocked_tool_run_notes(client: AssessmentClient, agent_id: str, row: dict, payload: dict) -> list[str]:
+    """Name this dispatch's audited runs of a tool its handoff calls blocked.
+
+    "Blocked" means a tool never executed. For a `blocked` handoff, and for any
+    `blocker`-severity runtime issue, each ``tool_or_target`` is looked up as a
+    command-run ``tool_bin`` attributed to this dispatch; runs that exist mean
+    the tool ran and was slow, dry or failing. ADVISORY: the handoff is already
+    written and nothing is refused; a failed lookup says so and moves on.
+    """
+    status = str(row.get("handoff_status") or payload.get("handoff_status") or "")
+    issues = payload.get("runtime_issues")
+    if not isinstance(issues, list):
+        issues = row.get("runtime_issues") if isinstance(row.get("runtime_issues"), list) else []
+    tools = list(dict.fromkeys(
+        str(issue.get("tool_or_target") or "").strip()
+        for issue in issues
+        if isinstance(issue, dict) and (status == "blocked" or issue.get("severity") == "blocker")
+        and str(issue.get("tool_or_target") or "").strip()
+    ))
+    notes: list[str] = []
+    for tool in tools:
+        shown = contain_separators(tool)
+        try:
+            runs = client.get("command-runs?" + urlencode(
+                {"agent_name": agent_id, "tool_bin": tool, "limit": _BLOCKED_TOOL_RUN_LIMIT}))
+            if not isinstance(runs, list):
+                raise ValueError("the command-run listing is not a list")
+        except Exception as exc:  # noqa: BLE001 - advisory only; the handoff is already written
+            notes.append(f"NOTE agent handoff: could not check this dispatch's runs of {shown} ({exc}); "
+                         "the handoff is recorded unchanged.")
+            continue
+        if not runs:
+            continue
+        ids = ", ".join(str(run.get("id")) for run in runs[:10] if isinstance(run, dict))
+        count = f"{len(runs)}+" if len(runs) >= _BLOCKED_TOOL_RUN_LIMIT else str(len(runs))
+        notes.append(
+            f"NOTE agent handoff: {count} command run(s) attributed to this dispatch ran tool_bin "
+            f"{shown} (ids {ids}{', ...' if len(runs) > 10 else ''}; `vigil assess command-run list "
+            f"--agent-id {agent_id} --tool-bin {shown}`): a tool that executed is slow, dry or "
+            "failing, not blocked. The handoff is recorded as written."
+        )
+    return notes
 
 
 def _handoff_artifact_states(

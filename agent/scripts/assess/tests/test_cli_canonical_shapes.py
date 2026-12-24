@@ -206,6 +206,7 @@ def test_agent_start_default_output_preserves_authored_rate_budget(
 def test_agent_start_swarm_output_preserves_authored_traffic_declaration(
     monkeypatch, capsys, tmp_path
 ) -> None:
+    (tmp_path / "scope.json").write_text(json.dumps({"engagement_type": "code", "current_phase": "hunt"}), encoding="utf-8")
     items = tmp_path / "items.txt"
     items.write_text("one\ntwo\n", encoding="utf-8")
     args = _agent_parser().parse_args(
@@ -251,6 +252,7 @@ def test_agent_start_swarm_output_preserves_authored_traffic_declaration(
 def test_agent_start_swarm_reports_partial_dispatch_and_exits_nonzero(
     monkeypatch, capsys, tmp_path
 ) -> None:
+    (tmp_path / "scope.json").write_text(json.dumps({"engagement_type": "code", "current_phase": "hunt"}), encoding="utf-8")
     items = tmp_path / "items.txt"
     items.write_text("one\ntwo\n", encoding="utf-8")
     args = _agent_parser().parse_args(
@@ -354,6 +356,7 @@ class _CodeDispatchClient(_DispatchClient):
 def test_agent_start_code_role_renders_backend_derived_source_identity(
     monkeypatch, capsys, tmp_path
 ) -> None:
+    (tmp_path / "scope.json").write_text(json.dumps({"engagement_type": "code", "current_phase": "hunt"}), encoding="utf-8")
     digest = "a" * 64
     client = _CodeDispatchClient(
         [
@@ -366,6 +369,7 @@ def test_agent_start_code_role_renders_backend_derived_source_identity(
                 "source_manifest_digest": digest,
                 "structural_index_schema": STRUCTURAL_INDEX_SCHEMA,
                 "structural_index_manifest_path": "/sealed/example/index/manifest.json",
+                "threat_model_generation": 3,
                 "lsp_config": {
                     "ctags": {
                         "available": True,

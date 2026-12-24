@@ -108,7 +108,8 @@ def test_claim_persists_canonical_source_prompt_before_atomic_ownership(tmp_path
     work = _work() | {'binding': {'source_binding': source}}
     repo = source | {'id': 7, 'active_generation': 2, 'repo_key': 'acme',
                      'repo_path': 'source/acme/sealed', 'structural_index_schema': 'v7',
-                     'structural_index_manifest_path': 'indexes/acme/manifest.json'}
+                     'structural_index_manifest_path': 'indexes/acme/manifest.json',
+                     'threat_model_generation': 2}
     stored = {}
     def get(_c, endpoint):
         if endpoint == 'proof-work/3':
@@ -163,6 +164,8 @@ def test_successful_claim_does_not_require_a_second_packet_read(tmp_path, monkey
 
     def get(_client, endpoint):
         reads.append(endpoint)
+        if endpoint.startswith('dispatches?'):
+            return [{'agent_id': 'acme-busy', 'agent_role': 'recon-specialist', 'status': 'in-progress'}]
         assert endpoint == 'proof-work/3'
         return _work()
 
@@ -176,7 +179,10 @@ def test_successful_claim_does_not_require_a_second_packet_read(tmp_path, monkey
     result = json.loads(capsys.readouterr().out)
     assert Path(result['launch']['packet_path']).read_text() == packet['rendered_prompt']
     assert result['launch']['packet_sha256'] == packet['sha256']
-    assert reads == ['proof-work/3']
+    assert [read for read in reads if 'prompt-packet' in read] == []
+    # The claim reports the live lanes it joins, as `agent start` does.
+    assert result['launch']['concurrency']['in_progress'] == 1
+    assert result['launch']['concurrency']['with_this_dispatch'] == 2
 
 
 def test_claim_refuses_a_source_packet_from_another_generation(tmp_path, monkeypatch, capsys):

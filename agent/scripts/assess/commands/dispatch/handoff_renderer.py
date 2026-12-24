@@ -11,7 +11,7 @@ pulls from durable state (the orchestrator's assessment_dispatches +
 assessment_dispatch_handoffs tables) and emits a markdown blob the operator
 pastes verbatim into the next dispatch prompt. The context excerpt is capped at
 --max-lines (default 40, also bounded to 8000 characters; 0 renders the complete recorded handoff); the findings list collapses to "... and N more"
-before any fixed sections drop.
+before any fixed sections drop, and every omission names the --max-lines 0 render.
 """
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ import sys
 
 from assess.commands.dispatch._shared import (
     ARTIFACT_PRESENT,
+    IMMUTABLE_FINDING_SCOPE_ROLES,
     LEASE_BEARING_ROLES,
     lane_coverage_basis,
     resolve_engagement_artifact_path,
@@ -177,16 +178,21 @@ def _render_handoff(args, extra: list[str]) -> None:
             else:
                 finding_rows.append({"slug": slug, "_error": "non-dict response"})
 
-        credential_rows: list[dict] = []
+        # The captured-credential rows (`vigil assess fetch credentials`, the
+        # ids credential_id names), for every role: the continuity line
+        # describes what the next worker inherits, whoever captured each row.
+        # A failed read is named, never rendered as zero rows.
+        credential_rows: list[dict] | None = None
+        credential_error = ""
         try:
-            # Credentials are engagement-scoped, not under /assessment. The
-            # continuity line describes the store the next worker inherits,
-            # independent of which role originally captured each identity.
-            creds = client.get_engagement("credentials")
-        except AssessError:
-            creds = []
-        if isinstance(creds, list):
-            credential_rows = [c for c in creds if isinstance(c, dict)]
+            creds = client.get("credentials")
+        except AssessError as exc:
+            credential_error = str(exc).splitlines()[0]
+        else:
+            if isinstance(creds, list):
+                credential_rows = [c for c in creds if isinstance(c, dict)]
+            else:
+                credential_error = "the credential listing is not a list"
 
     # Local-disk presence check for working artifacts. One shared resolver with
     # the handoff WRITE path, so the state the author was told at write time is
@@ -237,6 +243,7 @@ def _render_handoff(args, extra: list[str]) -> None:
         runtime_issues=runtime_issues,
         recommended_next_agent=recommended_next_agent,
         credential_rows=credential_rows,
+        credential_error=credential_error,
         include_evidence=include_evidence,
         max_lines=max_lines,
         extras=extras_payload,
@@ -244,7 +251,8 @@ def _render_handoff(args, extra: list[str]) -> None:
     # Storage is verbatim; only the default context selection is bounded. A long
     # single paragraph must not evade the physical-line budget.
     if max_lines and len(blob) > 8000:
-        marker = "... handoff excerpt: characters omitted; rerun render-handoff with --max-lines 0 for the complete recorded handoff"
+        marker = (f"... handoff excerpt: characters omitted past 8000; `{_complete_render_command(agent_id)}` "
+                  "renders the complete recorded handoff")
         selected = blob[:8000 - len(marker) - 1].splitlines()[:max(0, max_lines - 1)]
         blob = "\n".join([*selected, marker])
     print(blob)
@@ -278,11 +286,12 @@ def _render_handoff_blob(
     artifact_states: list[tuple[str, str]],
     runtime_issues: list[dict],
     recommended_next_agent: str,
-    credential_rows: list[dict],
+    credential_rows: list[dict] | None,
     include_evidence: bool,
     max_lines: int,
     extras: object = None,
     standing_brief: object = None,
+    credential_error: str = "",
 ) -> str:
     """Build the markdown handoff blob with the documented section order.
 
@@ -304,7 +313,8 @@ def _render_handoff_blob(
         _handoff_provenance_line(handoff_status, handoff_version, handoff_written_at),
         _handoff_phase_line(handoff_phase, authorized_phase, packet_available=packet_available),
     ]
-    head.extend(_lane_basis_lines(role, coverage_basis, packet_available=packet_available))
+    head.extend(_lane_basis_lines(role, coverage_basis, packet_available=packet_available,
+                                  finding_slugs=dispatch_finding_slugs))
     if isinstance(standing_brief, dict):
         head.append(
             f"- **Captured standing brief:** {standing_brief.get('path', '(unknown)')}; "
@@ -319,6 +329,7 @@ def _render_handoff_blob(
         head.append("- **Skills loaded:** (not recorded in the handoff)")
 
     summary_lines = _summary_section(summary, confidence)
+    complete = _complete_render_command(agent_id)
     finding_lines = (
         _findings_section(finding_rows, include_evidence=include_evidence)
         if finding_rows
@@ -330,7 +341,7 @@ def _render_handoff_blob(
     if extras:
         open_questions_lines.extend(["- **Specialist observations:**", f"  {json.dumps(extras, ensure_ascii=False, sort_keys=True)}"])
     recommended_line = _recommended_next_agent_section(recommended_next_agent)
-    credentials_line = _credentials_section(credential_rows)
+    credentials_line = _credentials_section(credential_rows, error=credential_error)
 
     # Compose the line list. Trim order: findings → runtime_issues →
     # artifacts. Summary, coverage_gaps, next_steps stay intact.
@@ -343,24 +354,24 @@ def _render_handoff_blob(
         out.extend(summary_lines)
         out.append(
             "- **Finding declarations:** "
-            f"**Dispatch-declared findings:** {_finding_declaration_value(dispatch_finding_slugs)}; "
-            f"**Handoff-declared findings:** {_finding_declaration_value(handoff_finding_slugs)}"
+            f"**Dispatch-declared findings:** {_finding_declaration_value(dispatch_finding_slugs, complete)}; "
+            f"**Handoff-declared findings:** {_finding_declaration_value(handoff_finding_slugs, complete)}"
         )
         out.extend(findings_kept)
         if findings_dropped > 0:
-            out.append(f"  - ... and {findings_dropped} more")
+            out.append(f"  - ... and {findings_dropped} more finding(s) omitted; `{complete}` lists every one")
         out.extend(coverage_lines)
         out.extend(next_steps_lines)
         out.extend(open_questions_lines)
-        out.extend(_artifacts_section(artifacts_kept, omitted_count=artifacts_dropped))
-        out.extend(_runtime_issues_section(runtime_kept, omitted_count=runtime_dropped))
+        out.extend(_artifacts_section(artifacts_kept, omitted_count=artifacts_dropped, complete=complete))
+        out.extend(_runtime_issues_section(runtime_kept, omitted_count=runtime_dropped, complete=complete))
         out.append(recommended_line)
         out.append(credentials_line)
         return out
 
     composed = _compose(finding_lines, 0, artifact_states, runtime_issues, 0, 0)
     if max_lines == 0 or len(composed) <= max_lines:
-        return _join_with_hard_cap(composed, max_lines)
+        return _join_with_hard_cap(composed, max_lines, complete=complete)
 
     # First-pass trim: findings.
     overhead_no_findings = len(_compose([], len(finding_lines), artifact_states, runtime_issues, 0, 0))
@@ -368,7 +379,7 @@ def _render_handoff_blob(
     findings_kept, findings_dropped = _truncate_findings(finding_lines, findings_budget)
     composed = _compose(findings_kept, findings_dropped, artifact_states, runtime_issues, 0, 0)
     if len(composed) <= max_lines:
-        return _join_with_hard_cap(composed, max_lines)
+        return _join_with_hard_cap(composed, max_lines, complete=complete)
 
     # Second-pass trim: runtime issues.
     overhead_no_runtime = len(
@@ -381,7 +392,7 @@ def _render_handoff_blob(
         findings_kept, findings_dropped, artifact_states, runtime_kept, runtime_dropped, 0
     )
     if len(composed) <= max_lines:
-        return _join_with_hard_cap(composed, max_lines)
+        return _join_with_hard_cap(composed, max_lines, complete=complete)
 
     # Third-pass trim: working artifacts.
     overhead_no_artifacts = len(
@@ -399,7 +410,7 @@ def _render_handoff_blob(
         runtime_dropped,
         artifacts_dropped,
     )
-    return _join_with_hard_cap(composed, max_lines)
+    return _join_with_hard_cap(composed, max_lines, complete=complete)
 
 
 def _artifacts_within_budget(
@@ -431,15 +442,20 @@ def _artifacts_within_budget(
     return kept, len(artifact_states) - len(kept)
 
 
-def _join_with_hard_cap(lines: list[str], max_lines: int) -> str:
+def _complete_render_command(agent_id: str) -> str:
+    """The command that renders this handoff with nothing omitted."""
+    return f"vigil assess agent render-handoff {agent_id} --max-lines 0"
+
+
+def _join_with_hard_cap(lines: list[str], max_lines: int, *, complete: str) -> str:
     """Join renderer lines without letting embedded newlines defeat the cap."""
     physical_lines = "\n".join(contain_separators(line) for line in lines).splitlines()
     if max_lines == 0 or len(physical_lines) <= max_lines:
         return "\n".join(physical_lines)
     omitted = len(physical_lines) - max(0, max_lines - 1)
     marker = (
-        f"... handoff truncated: {omitted} line(s) omitted; rerun "
-        "render-handoff with --max-lines 0 for the complete recorded handoff"
+        f"... handoff truncated: {omitted} line(s) omitted; `{complete}` renders the "
+        "complete recorded handoff"
     )
     if max_lines == 1:
         return marker
@@ -520,7 +536,8 @@ def _handoff_phase_line(
     return line
 
 
-def _lane_basis_lines(role: str, coverage_basis: str, *, packet_available: bool) -> list[str]:
+def _lane_basis_lines(role: str, coverage_basis: str, *, packet_available: bool,
+                      finding_slugs: list[str] | None = None) -> list[str]:
     """What this lane's file coverage was anchored to, for lease-bearing roles.
 
     A hunter dispatched with no queue items and no lane file holds no lease, so
@@ -530,7 +547,23 @@ def _lane_basis_lines(role: str, coverage_basis: str, *, packet_available: bool)
     fact, because it is the only thing the next dispatch reads. It cannot say
     what status a file has — another lane may have covered it — so it points at
     ``code-coverage`` for that.
+
+    A code-variant-hunter's basis is its frozen parent finding set (the
+    dispatch row's ``finding_slugs``): with one, its receipts bind to that set;
+    without one it ran Phase 2 discovery, which holds no receipt authority and
+    does not count toward Phase 3 assigned-file variant completeness.
     """
+    if role in IMMUTABLE_FINDING_SCOPE_ROLES:
+        if finding_slugs:
+            return [
+                f"- **Lane basis:** frozen parent finding set {', '.join(finding_slugs)} — "
+                "its `code-record variant-check` receipts bind to this set"
+            ]
+        return [
+            "- **Lane basis:** no parent finding set — Phase 2 discovery: non-covering for "
+            "Phase 3, it held no variant receipt authority, so the files it read do not "
+            "satisfy Phase 3 assigned-file variant completeness"
+        ]
     if role not in LEASE_BEARING_ROLES:
         return []
     if not packet_available:
@@ -579,14 +612,15 @@ def _normalise_finding_slugs(value: object) -> list[str]:
     return [str(slug).strip() for slug in value if str(slug).strip()]
 
 
-def _finding_declaration_value(slugs: list[str]) -> str:
+def _finding_declaration_value(slugs: list[str], complete: str = "") -> str:
     """Render a bounded source summary without defeating --max-lines."""
     if not slugs:
         return "(none declared)"
     preview_limit = 8
     preview = ", ".join(f"`{slug}`" for slug in slugs[:preview_limit])
     remaining = len(slugs) - preview_limit
-    suffix = f" … and {remaining} more" if remaining > 0 else ""
+    suffix = (f" … and {remaining} more omitted" + (f" (`{complete}` lists every one)" if complete else "")
+              if remaining > 0 else "")
     return f"{preview}{suffix}"
 
 
@@ -658,12 +692,13 @@ def _open_questions_section(rows: list) -> list[str]:
     return lines
 
 
-def _runtime_issues_section(rows: list, *, omitted_count: int = 0) -> list[str]:
+def _runtime_issues_section(rows: list, *, omitted_count: int = 0, complete: str = "") -> list[str]:
     if not rows and not omitted_count:
         return []
+    pointer = f"; `{complete}` lists every one" if complete else ""
     lines = ["- **Runtime issues:**"]
     if not rows:
-        lines.append(f"  - ({omitted_count} recorded runtime issue(s) omitted)")
+        lines.append(f"  - ({omitted_count} recorded runtime issue(s) omitted{pointer})")
         return lines
     for row in rows:
         if isinstance(row, dict):
@@ -677,7 +712,7 @@ def _runtime_issues_section(rows: list, *, omitted_count: int = 0) -> list[str]:
         else:
             lines.append(f"  - {row}")
     if omitted_count:
-        lines.append(f"  - ... and {omitted_count} more runtime issue(s) omitted")
+        lines.append(f"  - ... and {omitted_count} more runtime issue(s) omitted{pointer}")
     return lines
 
 
@@ -711,31 +746,40 @@ def _findings_section(finding_rows: list[dict], *, include_evidence: bool) -> li
             if not evidence:
                 evidence = str(row.get("notes") or "").strip()
             if evidence:
-                snippet = evidence.splitlines()[0][:160]
+                first = evidence.splitlines()[0]
+                snippet = first[:160]
+                if len(first) > 160 or len(evidence.splitlines()) > 1:
+                    snippet += f" … (excerpt; `vigil assess fetch findings/{slug}` has the full evidence)"
                 lines.append(f"    - evidence: {snippet}")
     return lines
 
 
 def _artifacts_section(
-    artifact_states: list[tuple[str, str]], *, omitted_count: int = 0
+    artifact_states: list[tuple[str, str]], *, omitted_count: int = 0, complete: str = ""
 ) -> list[str]:
     """Working-artifact bullets with on-disk state and explicit omissions."""
+    pointer = f"; `{complete}` lists every one" if complete else ""
     lines = ["- **Working artifacts:**"]
     if not artifact_states:
         lines.append(
-            f"  - ({omitted_count} recorded artifact(s) omitted)"
+            f"  - ({omitted_count} recorded artifact(s) omitted{pointer})"
             if omitted_count else "  - (none recorded)"
         )
         return lines
     for path, state in artifact_states:
         lines.append(f"  - `{path}` (state: {state})")
     if omitted_count:
-        lines.append(f"  - ... and {omitted_count} more artifact(s) omitted")
+        lines.append(f"  - ... and {omitted_count} more artifact(s) omitted{pointer}")
     return lines
 
 
-def _credentials_section(credential_rows: list[dict]) -> str:
-    """Single-line summary: count + comma-separated ids."""
+def _credentials_section(credential_rows: list[dict] | None, *, error: str = "") -> str:
+    """Single-line summary: count + comma-separated ids, or why it is unknown."""
+    if credential_rows is None:
+        return (
+            f"- **Credentials captured:** unavailable ({error or 'not read'}); "
+            "`vigil assess fetch credentials` lists them"
+        )
     count = len(credential_rows)
     ids = ", ".join(
         str(c.get("id"))

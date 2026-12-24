@@ -43,3 +43,24 @@ def test_a_named_skill_still_renders_its_mandatory_read() -> None:
     lines = _dispatch_skill_lines("okta-investigation", role="investigator")
     assert lines[0].startswith("skills (read and follow each before beginning work")
     assert lines[1:] == ["  - okta-investigation: agent/skills/okta-investigation/SKILL.md"]
+
+
+def test_an_attack_skill_line_names_the_technique_its_vuln_class_credits() -> None:
+    from assess.lib import vuln_taxonomy
+
+    defaults = vuln_taxonomy.skill_default_techniques()
+    lines = _dispatch_skill_lines("deserialization-testing", role="vulnerability-analyst")
+    [line] = [line for line in lines if "deserialization-testing" in line]
+    for technique in defaults["deserialization-testing"]:
+        assert technique in line
+    assert "--technique" in line
+
+
+def test_a_multi_class_skill_line_names_every_technique_it_credits() -> None:
+    from assess.lib import vuln_taxonomy
+
+    defaults = vuln_taxonomy.skill_default_techniques()
+    [skill] = [name for name, techniques in sorted(defaults.items()) if len(techniques) > 1][:1]
+    [line] = [line for line in _dispatch_skill_lines(skill, role="vulnerability-analyst") if skill in line]
+    for technique in defaults[skill]:
+        assert technique in line
