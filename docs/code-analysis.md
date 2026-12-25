@@ -121,6 +121,44 @@ engagement's current location, so a moved or cloned engagement still points at i
 snapshot; a recorded path that differs stays readable as `recorded_repo_path`. `code-index
 build` and `code-index sync` bind only a snapshot that sits under this engagement.
 
+## Refreshing the source
+
+To review a newer revision, update the original directory yourself, for example with `git pull`
+or by replacing the files in the manual `source/` folder; Vigil never fetches. Then tell the
+operator. It shows the path and inventory, asks the same confirmation, previews the change with
+`code-ingest --dry-run`, and publishes a new source generation. Older snapshots stay on disk as
+history.
+
+A new generation makes earlier review non-current
+([ADR 0026](adr/0026-sealed-source-generations-own-current-code-truth.md)). Once the new
+structural index is synced, `vigil assess code-carry` keeps the review of every file whose bytes,
+path, review identity (slot types and language), review anchors, cited callables and obligations
+are unchanged
+([ADR 0051](adr/0051-byte-identical-review-carries-across-source-generations.md)). Carried review
+counts toward coverage and the phase gates, and coverage output and the Code tab label it with the
+generation it came from. A tier or context-tag change made before the carry applies to the
+carried review as it would to any reviewed file: depth-floor triggers are raised for a higher
+floor or a newly required family and retired for a lower floor or a family no longer required. A carried review that recorded a finding counts once that finding is
+rebound or verified again; until then the file is listed as owed with the step that clears it.
+Every other file is refused with one reason and owes a new review, so the architect classifies
+only those files and hunters review only them. The threat model carries once every changed, new
+and renamed file is classified and none of the files that moved is critical. Proofs, variant
+checks and fuzz campaigns are never carried. A generation replaced before Vigil recorded its
+structural index and the per-file tier and review-identity stamps, or one replaced without ever
+syncing its structural index, carries no review (`index_unrecorded`), and without the tier stamps
+no threat model.
+
+Findings bound to the earlier generation read `stale` with a reason. When the cited code is
+unchanged, an independent verifier's source observation rebinds the finding (`finding rebind`): it
+keeps its verdict and still needs any proof it needed before. Every other stale finding is
+verified again.
+
+A refresh waits while hunters hold analysis leases. A different Git checkout of a repository the
+engagement already holds is refused until the operator names the existing repository
+(`--repo-key`) or asks for a separate one (`--new-repo`). A reference ingest is not refused, and
+a checkout that lacks the recorded commit (a shallow clone) is not recognised, so name
+`--repo-key` there.
+
 ## Phase gating
 
 Two independent signals steer the track.

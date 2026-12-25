@@ -126,7 +126,10 @@ authoritative registry, but registration shape depends on the command.
 
 4. If the verb carries durable contract metadata operators should introspect, add its declarative
    entry to `agent/scripts/assess/lib/contract_registry.py`. Dynamic lookup and rendering live in
-   `contracts.py`; `vigil assess contract <verb>` is the operator-facing surface.
+   `contracts.py`; `vigil assess contract <verb>` is the operator-facing surface. A verb whose
+   backend read is an engagement-scale aggregate (`app/aggregate_reads.py:AGGREGATE_READ_ROUTES`)
+   also gets that route in `agent/scripts/assess/lib/client.py`'s aggregate read budget, or the read
+   times out at the default budget.
 
 5. Make the focused test green, then run the assess suite and registry-shape guard:
 

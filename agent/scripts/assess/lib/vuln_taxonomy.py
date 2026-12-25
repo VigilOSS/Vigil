@@ -60,6 +60,34 @@ FAMILIES: dict[str, str] = {
 }
 
 
+# Whether a conclusion in a family can rest on code outside the reviewed file.
+# `cross_file`: the verdict depends on what another file does -- a caller's
+# input, a callee's sink, middleware that authenticates or authorizes, a model a
+# serializer exposes, a parser's caller-supplied size. `file_local`: the file's
+# own bytes decide it. `code-carry` reads this: a file whose carried review
+# covers a cross-file family is refused carry when it has a structural import
+# or call edge into a changed, renamed or retired file; a file-local one carries
+# and is only listed as a dependent. Closed: every family has exactly one
+# scope (pinned by `test_vuln_taxonomy.py`).
+FAMILY_DEPENDENCY_SCOPES: tuple[str, ...] = ("cross_file", "file_local")
+FAMILY_DEPENDENCY_SCOPE: dict[str, str] = {
+    "access-control": "cross_file",
+    "auth": "cross_file",
+    "injection": "cross_file",
+    "ssrf": "cross_file",
+    "file": "cross_file",
+    "disclosure": "cross_file",
+    "business-logic": "cross_file",
+    "client-side": "cross_file",
+    "protocol": "cross_file",
+    "crypto": "file_local",
+    "memory-safety": "cross_file",
+    "error-handling": "file_local",
+    "ai-ml": "cross_file",
+    "infrastructure": "file_local",
+}
+
+
 VULN_CLASSES: dict[str, tuple[str, str]] = {
     "idor": ("access-control", "Insecure direct object reference (object-level authz)."),
     "bola": ("access-control", "Broken object-level authorization (API)."),
@@ -356,6 +384,12 @@ def is_valid_class(name: str) -> bool:
 def family_of(name: str) -> str | None:
     entry = VULN_CLASSES.get(name)
     return entry[0] if entry else None
+
+
+def dependency_scope_of(name: str) -> str | None:
+    """``FAMILY_DEPENDENCY_SCOPE`` of a class's family, or None for an unknown class."""
+    family = family_of(name)
+    return FAMILY_DEPENDENCY_SCOPE.get(family) if family is not None else None
 
 
 def normalize_class(name: str) -> str:

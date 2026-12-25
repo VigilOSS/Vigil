@@ -8,6 +8,7 @@ provenance that makes that identity auditable.
 from __future__ import annotations
 
 import difflib
+import json
 import re
 import sqlite3
 from typing import Any
@@ -36,8 +37,12 @@ SUPERSEDED_CODE_SNAPSHOT_PROVENANCE_KEY = "superseded_code_snapshot"
 # SERVER-SIDE on every write that asserts a binding, from identities the backend
 # resolves itself, so the two cases stop looking alike.
 CODE_SNAPSHOT_ATTESTATION_PROVENANCE_KEY = "code_snapshot_attestation"
-CODE_SNAPSHOT_WRITE_MODES = frozenset({"record", "patch", "verify"})
-_CODE_SNAPSHOT_WRITE_MODES = CODE_SNAPSHOT_WRITE_MODES
+# Every ``write_mode`` an attestation stamps. The finding write path takes
+# record, patch and verify; only `finding rebind` stamps rebind.
+CODE_SNAPSHOT_REBIND_WRITE_MODE = "rebind"
+CODE_SNAPSHOT_WRITE_MODES = frozenset(
+    {"record", "patch", "verify", CODE_SNAPSHOT_REBIND_WRITE_MODE}
+)
 
 
 _LINE_SEGMENT = re.compile(r"([0-9]+)(?:-([0-9]+))?")
@@ -613,6 +618,79 @@ def load_code_repo_snapshot_states(
     }
 
 
+# Why a ``stale`` finding is stale, decided from the sealed generation rosters
+# alone. The order is the triage order: an unchanged citation is the cheap
+# rebind, and an invalid binding cannot be compared at all.
+CODE_SNAPSHOT_STALE_REASONS = (
+    "cited_source_unchanged",
+    "cited_source_changed",
+    "cited_file_removed",
+    "binding_invalid",
+)
+# What each reason means, for refusals that name it; only the first admits a rebind.
+CODE_SNAPSHOT_STALE_REASON_DETAILS = {
+    "cited_source_unchanged": (
+        "the cited file and every anchor of the finding's analysis receipts in its "
+        "bound generation are byte-identical in the active generation"
+    ),
+    "cited_source_changed": (
+        "the cited file or an anchor of the finding's analysis receipts changed, "
+        "or an anchor file left the active generation"
+    ),
+    "cited_file_removed": (
+        "the cited file is not at its cited path in the active generation "
+        "(retired or renamed)"
+    ),
+    "binding_invalid": (
+        "the binding names no sealed generation, repository or cited file the "
+        "active generation can be compared with"
+    ),
+}
+
+
+def _snapshot_classification(
+    connection: sqlite3.Connection,
+    engagement_id: int,
+    record: dict[str, Any],
+    *,
+    repo_states: dict[int, dict[str, Any]] | None,
+) -> tuple[str, Any, dict[str, Any] | None]:
+    """The status, the bound repository row, and the parsed binding."""
+
+    provenance = _finding_provenance(record)
+    if CODE_SNAPSHOT_PROVENANCE_KEY not in provenance:
+        status = (
+            "unbound"
+            if is_file_finding(str(record.get("canonical_location", "")))
+            else "not_applicable"
+        )
+        return status, None, None
+    binding = _code_snapshot_binding(provenance, strict=False)
+    if binding is None:
+        return "stale", None, None
+    repo = (
+        repo_states.get(binding["repo_id"])
+        if repo_states is not None
+        else connection.execute(
+            """
+            SELECT id, name, active_generation, source_manifest_digest,
+                   source_snapshot_quality
+            FROM code_repos
+            WHERE id = ? AND engagement_id = ?
+            """,
+            (binding["repo_id"], engagement_id),
+        ).fetchone()
+    )
+    if repo is None:
+        return "stale", None, binding
+    current = (
+        str(repo["source_snapshot_quality"]) == "verified"
+        and int(repo["active_generation"]) == binding["repo_generation"]
+        and str(repo["source_manifest_digest"]) == binding["source_manifest_digest"]
+    )
+    return ("current" if current else "stale"), repo, binding
+
+
 def finding_code_snapshot_status(
     connection: sqlite3.Connection,
     engagement_id: int,
@@ -620,10 +698,267 @@ def finding_code_snapshot_status(
     *,
     repo_states: dict[int, dict[str, Any]] | None = None,
 ) -> str:
-    status, _ = finding_code_snapshot_metadata(
-        connection, engagement_id, finding, repo_states=repo_states
+    status, _repo, _binding = _snapshot_classification(
+        connection, engagement_id, dict(finding), repo_states=repo_states
     )
     return status
+
+
+def _receipt_anchors(
+    connection: sqlite3.Connection,
+    engagement_id: int,
+    slugs: list[str],
+) -> dict[str, list[tuple[int, int, set[int]]]]:
+    """Each slug's analysis receipts as ``(repo_generation, file_id, anchor file ids)``.
+
+    The anchors are the receipt's own file, every ``callable_refs`` and
+    ``reviewed_spans`` file id, and every linked registry callable's file.
+    """
+
+    anchors: dict[str, list[tuple[int, int, set[int]]]] = {slug: [] for slug in slugs}
+    if not slugs:
+        return anchors
+    rows = connection.execute(
+        """
+        SELECT results.finding_slug, results.repo_generation, results.file_id,
+               results.callable_refs_json, results.reviewed_spans_json,
+               (
+                   SELECT json_group_array(linked.file_id)
+                   FROM code_analysis_result_callables AS linked
+                   WHERE linked.result_id = results.id
+               ) AS callable_file_ids_json
+        FROM code_analysis_results AS results
+        WHERE results.engagement_id = ?
+          AND results.finding_slug IN (SELECT value FROM json_each(?))
+        """,
+        (engagement_id, json.dumps(sorted(set(slugs)))),
+    ).fetchall()
+    for row in rows:
+        file_ids = {int(row["file_id"])}
+        for column in ("callable_refs_json", "reviewed_spans_json", "callable_file_ids_json"):
+            try:
+                entries = json.loads(str(row[column] or "[]"))
+            except json.JSONDecodeError:
+                entries = []
+            for entry in entries if isinstance(entries, list) else []:
+                value = entry.get("file_id") if isinstance(entry, dict) else entry
+                if type(value) is int:
+                    file_ids.add(value)
+        anchors.setdefault(str(row["finding_slug"]), []).append(
+            (int(row["repo_generation"]), int(row["file_id"]), file_ids)
+        )
+    return anchors
+
+
+class StaleReasonReads:
+    """The sealed-roster facts a page of stale findings is explained from.
+
+    Loaded with a fixed number of reads however many findings the page holds:
+    their analysis receipts, the bound generations' manifest digests, the cited
+    files in the bound generations, and the bound and active roster rows of
+    every cited and anchor file. Records that are not stale cost nothing.
+    """
+
+    def __init__(self) -> None:
+        self.anchors: dict[str, list[tuple[int, int, set[int]]]] = {}
+        self.sealed_digests: dict[tuple[int, int], str] = {}
+        self.cited_file_ids: dict[tuple[int, int, str], int] = {}
+        self.rosters: dict[tuple[int, int], dict[int, tuple[str, str]]] = {}
+
+    @classmethod
+    def load(
+        cls,
+        connection: sqlite3.Connection,
+        engagement_id: int,
+        records: list[dict[str, Any]],
+        repo_states: dict[int, dict[str, Any]] | None,
+    ) -> StaleReasonReads:
+        reads = cls()
+        stale: list[tuple[str, int, int, int, str | None]] = []
+        for record in records:
+            status, repo, binding = _snapshot_classification(
+                connection, engagement_id, record, repo_states=repo_states
+            )
+            if status != "stale" or repo is None or binding is None:
+                continue
+            location = str(record.get("canonical_location") or "")
+            stale.append((
+                str(record.get("slug") or ""),
+                binding["repo_id"],
+                binding["repo_generation"],
+                int(repo["active_generation"]),
+                parse_file_location(location)[0] if is_file_finding(location) else None,
+            ))
+        if not stale:
+            return reads
+        reads.anchors = _receipt_anchors(
+            connection, engagement_id, [slug for slug, *_rest in stale]
+        )
+        pairs = sorted({(repo_id, bound) for _slug, repo_id, bound, _active, _path in stale})
+        for row in connection.execute(
+            """
+            SELECT repo_id, repo_generation, source_manifest_digest
+            FROM code_source_generations
+            WHERE engagement_id = ? AND (repo_id, repo_generation) IN (
+                SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]')
+                FROM json_each(?)
+            )
+            """,
+            (engagement_id, json.dumps(pairs)),
+        ).fetchall():
+            reads.sealed_digests[(int(row["repo_id"]), int(row["repo_generation"]))] = str(
+                row["source_manifest_digest"]
+            )
+        cited = sorted({
+            (repo_id, bound, path)
+            for _slug, repo_id, bound, _active, path in stale
+            if path is not None
+        })
+        for row in connection.execute(
+            """
+            SELECT repo_id, repo_generation, file_path, file_id
+            FROM code_source_generation_files
+            WHERE engagement_id = ? AND (repo_id, repo_generation, file_path) IN (
+                SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'),
+                       json_extract(value, '$[2]')
+                FROM json_each(?)
+            )
+            """,
+            (engagement_id, json.dumps(cited)),
+        ).fetchall():
+            reads.cited_file_ids[
+                (int(row["repo_id"]), int(row["repo_generation"]), str(row["file_path"]))
+            ] = int(row["file_id"])
+        wanted: set[tuple[int, int, int]] = set()
+        for slug, repo_id, bound, active, path in stale:
+            file_ids = {
+                file_id
+                for generation, receipt_file_id, anchor_ids in reads.anchors.get(slug, [])
+                if generation == bound
+                for file_id in (receipt_file_id, *anchor_ids)
+            }
+            cited_file_id = reads.cited_file_ids.get((repo_id, bound, path or ""))
+            if cited_file_id is not None:
+                file_ids.add(cited_file_id)
+            for generation in (bound, active):
+                reads.rosters.setdefault((repo_id, generation), {})
+                wanted.update((repo_id, generation, file_id) for file_id in file_ids)
+        if wanted:
+            for row in connection.execute(
+                """
+                SELECT repo_id, repo_generation, file_id, file_path, file_hash
+                FROM code_source_generation_files
+                WHERE engagement_id = ? AND (repo_id, repo_generation, file_id) IN (
+                    SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'),
+                           json_extract(value, '$[2]')
+                    FROM json_each(?)
+                )
+                """,
+                (engagement_id, json.dumps(sorted(wanted))),
+            ).fetchall():
+                reads.rosters[(int(row["repo_id"]), int(row["repo_generation"]))][
+                    int(row["file_id"])
+                ] = (str(row["file_path"]), str(row["file_hash"]))
+        return reads
+
+
+def cited_source_comparison(
+    connection: sqlite3.Connection,
+    engagement_id: int,
+    finding: dict[str, Any] | sqlite3.Row,
+    *,
+    repo_states: dict[int, dict[str, Any]] | None = None,
+    reads: StaleReasonReads | None = None,
+) -> dict[str, Any]:
+    """Compare a finding's cited source in its bound generation with the active one.
+
+    Returns ``status`` and ``source_repository_name`` (as the snapshot status
+    reads them) plus, for a stale finding, ``stale_reason`` and the identity it
+    was decided on: ``cited_path``, ``file_id``, the bound and active
+    ``file_hash`` of the cited file, and the bound and active generations. The
+    cited source is the ``file:`` location's file and every anchor of the
+    finding's analysis receipts recorded in the bound generation; a file is
+    unchanged when the active generation holds the same file id at the same path
+    with the same sealed hash. ``reads`` is a page's preloaded
+    :class:`StaleReasonReads`; without it this finding's are read.
+    """
+
+    record = dict(finding)
+    status, repo, binding = _snapshot_classification(
+        connection, engagement_id, record, repo_states=repo_states
+    )
+    result: dict[str, Any] = {
+        "status": status,
+        "source_repository_name": str(repo["name"]) if repo is not None else None,
+        "stale_reason": None,
+    }
+    if status != "stale":
+        return result
+    result["stale_reason"] = "binding_invalid"
+    if binding is None or repo is None:
+        return result
+    if reads is None:
+        reads = StaleReasonReads.load(
+            connection, engagement_id, [record], {binding["repo_id"]: repo}
+        )
+    repo_id = binding["repo_id"]
+    bound_generation = binding["repo_generation"]
+    active_generation = int(repo["active_generation"])
+    result.update(
+        bound_generation=bound_generation,
+        active_generation=active_generation,
+        cited_path=None,
+        file_id=None,
+        bound_file_hash=None,
+        active_file_hash=None,
+    )
+    if (
+        str(repo["source_snapshot_quality"]) != "verified"
+        or bound_generation >= active_generation
+        or reads.sealed_digests.get((repo_id, bound_generation))
+        != binding["source_manifest_digest"]
+    ):
+        return result
+
+    canonical_location = str(record.get("canonical_location") or "")
+    cited_file_id: int | None = None
+    if is_file_finding(canonical_location):
+        cited_path, _line, _end = parse_file_location(canonical_location)
+        result["cited_path"] = cited_path
+        cited_file_id = reads.cited_file_ids.get((repo_id, bound_generation, cited_path))
+        if cited_file_id is None:
+            return result
+        result["file_id"] = cited_file_id
+
+    bound = reads.rosters.get((repo_id, bound_generation), {})
+    active = reads.rosters.get((repo_id, active_generation), {})
+    # A receipt cites this repository only when its own file is in the bound
+    # roster; generation numbers are per repository.
+    anchor_ids = {
+        file_id
+        for generation, receipt_file_id, file_ids in reads.anchors.get(
+            str(record.get("slug") or ""), []
+        )
+        if generation == bound_generation and receipt_file_id in bound
+        for file_id in file_ids
+    }
+    if cited_file_id is None and not anchor_ids:
+        return result
+    if cited_file_id is not None:
+        result["bound_file_hash"] = bound[cited_file_id][1]
+        active_row = active.get(cited_file_id)
+        if active_row is None or active_row[0] != bound[cited_file_id][0]:
+            result["stale_reason"] = "cited_file_removed"
+            return result
+        result["active_file_hash"] = active_row[1]
+    unchanged = all(
+        file_id in bound and active.get(file_id) == bound[file_id]
+        for file_id in anchor_ids | ({cited_file_id} - {None})
+    )
+    result["stale_reason"] = (
+        "cited_source_unchanged" if unchanged else "cited_source_changed"
+    )
+    return result
 
 
 def finding_code_snapshot_metadata(
@@ -632,41 +967,121 @@ def finding_code_snapshot_metadata(
     finding: dict[str, Any] | sqlite3.Row,
     *,
     repo_states: dict[int, dict[str, Any]] | None = None,
-) -> tuple[str, str | None]:
-    """Return snapshot status and the bound repository's display name."""
+    reads: StaleReasonReads | None = None,
+) -> dict[str, Any]:
+    """The snapshot status, the bound repository's name, and why it is stale.
 
-    record = dict(finding)
-    provenance = _finding_provenance(record)
-    if CODE_SNAPSHOT_PROVENANCE_KEY not in provenance:
-        status = (
-            "unbound"
-            if is_file_finding(str(record.get("canonical_location", "")))
-            else "not_applicable"
+    ``stale_reason`` is one of :data:`CODE_SNAPSHOT_STALE_REASONS` for a stale
+    finding and ``None`` otherwise; the status vocabulary is unchanged.
+    """
+
+    comparison = cited_source_comparison(
+        connection, engagement_id, finding, repo_states=repo_states, reads=reads
+    )
+    return {
+        "status": comparison["status"],
+        "source_repository_name": comparison["source_repository_name"],
+        "stale_reason": comparison["stale_reason"],
+    }
+
+
+_STALE_SAMPLE_ROWS = 20
+
+
+def stale_findings_by_reason(
+    connection: sqlite3.Connection,
+    *,
+    repo_id: int,
+    reason: str | None = None,
+    limit: int = _STALE_SAMPLE_ROWS,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Live findings bound to ``repo_id`` that read stale, counted by reason.
+
+    ``rows`` is a bounded page (``slug``, ``reason``, ``cited_path`` and the
+    finding's severity, verification status and bound generation), unchanged
+    citations first because they are the cheap rebinds, then by severity.
+    ``reason`` narrows the page, never the counts. ``rows_omitted`` counts the
+    matching rows after this page and ``full_list`` is the CLI read that pages
+    them.
+    Merged and killed findings are not counted.
+    """
+
+    if reason is not None and reason not in CODE_SNAPSHOT_STALE_REASONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"unknown stale reason {reason!r}; expected one of "
+                + ", ".join(CODE_SNAPSHOT_STALE_REASONS)
+            ),
         )
-        return status, None
-    binding = _code_snapshot_binding(provenance, strict=False)
-    if binding is None:
-        return "stale", None
-    repo = (
-        repo_states.get(binding["repo_id"])
-        if repo_states is not None
-        else connection.execute(
-            """
-            SELECT name, active_generation, source_manifest_digest, source_snapshot_quality
-            FROM code_repos
-            WHERE id = ? AND engagement_id = ?
-            """,
-            (binding["repo_id"], engagement_id),
-        ).fetchone()
-    )
+    full_list = f"vigil assess code-carry --repo-id {int(repo_id)} --list findings"
+    if reason is not None:
+        full_list += f" --reason {reason}"
+    by_reason = {name: 0 for name in CODE_SNAPSHOT_STALE_REASONS}
+    repo = connection.execute(
+        """
+        SELECT id, engagement_id, name, active_generation, source_manifest_digest,
+               source_snapshot_quality
+        FROM code_repos WHERE id = ?
+        """,
+        (int(repo_id),),
+    ).fetchone()
     if repo is None:
-        return "stale", None
-    current = (
-        str(repo["source_snapshot_quality"]) == "verified"
-        and int(repo["active_generation"]) == binding["repo_generation"]
-        and str(repo["source_manifest_digest"]) == binding["source_manifest_digest"]
-    )
-    return ("current" if current else "stale"), str(repo["name"])
+        return {
+            "stale_total": 0, "by_reason": by_reason, "rows": [],
+            "rows_omitted": 0, "full_list": full_list,
+        }
+    engagement_id = int(repo["engagement_id"])
+    findings = [
+        dict(row)
+        for row in connection.execute(
+            """
+            SELECT id, slug, severity, verification_status, canonical_location,
+                   provenance_json
+            FROM assessment_findings
+            WHERE engagement_id = ?
+              AND status NOT IN ('merged', 'false_positive')
+              AND CASE WHEN json_valid(provenance_json) THEN CAST(json_extract(
+                  provenance_json, '$.code_snapshot.repo_id'
+              ) AS INTEGER) END = ?
+            """,
+            (engagement_id, int(repo_id)),
+        ).fetchall()
+    ]
+    repo_states = {int(repo["id"]): dict(repo)}
+    reads = StaleReasonReads.load(connection, engagement_id, findings, repo_states)
+    stale: list[dict[str, Any]] = []
+    for row in findings:
+        comparison = cited_source_comparison(
+            connection, engagement_id, row, repo_states=repo_states, reads=reads
+        )
+        if comparison["status"] != "stale":
+            continue
+        by_reason[comparison["stale_reason"]] += 1
+        stale.append({
+            "slug": str(row["slug"]),
+            "reason": comparison["stale_reason"],
+            "cited_path": comparison.get("cited_path"),
+            "severity": str(row["severity"]),
+            "verification_status": str(row["verification_status"]),
+            "bound_generation": comparison.get("bound_generation"),
+        })
+    stale.sort(key=lambda item: (
+        CODE_SNAPSHOT_STALE_REASONS.index(item["reason"]),
+        -_common.SEVERITY_RANK.get(str(item["severity"]).lower(), -1),
+        item["slug"],
+    ))
+    matching = [item for item in stale if reason is None or item["reason"] == reason]
+    start = max(0, int(offset))
+    page = matching[start:start + max(0, int(limit))]
+    return {
+        "stale_total": len(stale),
+        "by_reason": by_reason,
+        "rows": page,
+        "rows_omitted": max(0, len(matching) - start - len(page)),
+        "full_list": full_list,
+    }
 
 
 def finding_has_current_code_snapshot(
@@ -685,14 +1100,19 @@ def _serialize_finding_with_code_snapshot_status(
     repo_states: dict[int, dict[str, Any]] | None = None,
     current_receipts: list[dict[str, Any]] | None = None,
     current_plans: dict[int, dict[str, Any]] | None = None,
+    reads: StaleReasonReads | None = None,
 ) -> dict[str, Any]:
     record = _serialize_finding_record(finding)
     validate_stored_reply_sequence_identity(
         record["details"], finding_slug=str(record.get("slug") or "")
     )
-    record["code_snapshot_status"], record["source_repository_name"] = finding_code_snapshot_metadata(
-        connection, engagement_id, record, repo_states=repo_states
+    snapshot = finding_code_snapshot_metadata(
+        connection, engagement_id, record, repo_states=repo_states, reads=reads
     )
+    record["code_snapshot_status"] = snapshot["status"]
+    record["source_repository_name"] = snapshot["source_repository_name"]
+    # Null unless stale; why the binding no longer reads current.
+    record["code_snapshot_stale_reason"] = snapshot["stale_reason"]
     # Beside the binding's currency, how much that binding is WORTH: the gate can
     # only prove the snapshot identity is current for the repo, never that this
     # verifier read these bytes for this finding.
@@ -729,10 +1149,12 @@ def _serialize_findings_with_code_snapshot_status(
         connection, engagement_id, [int(row["id"]) for row in records]
     )
     plans = current_next_tests(connection, engagement_id, records)
+    reads = StaleReasonReads.load(connection, engagement_id, records, repo_states)
     return [
         _serialize_finding_with_code_snapshot_status(
             connection, engagement_id, row, repo_states=repo_states,
             current_receipts=receipts[int(row["id"])], current_plans=plans,
+            reads=reads,
         )
         for row in records
     ]

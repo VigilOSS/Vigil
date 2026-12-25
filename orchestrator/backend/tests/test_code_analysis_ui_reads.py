@@ -242,6 +242,7 @@ def test_repo_review_progress_uses_the_readiness_review_definition(client, isola
         # copy owes no review, so nothing is owed twice.
         "identical_content_repos": [],
         "reviewed_files": 1,
+        "analyzed_carried": 0,
         "finished_files": 1,
         "finished_not_reviewed": [],
     }

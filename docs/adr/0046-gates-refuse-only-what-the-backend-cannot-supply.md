@@ -98,7 +98,11 @@ settle, and each cost a round trip that changed nothing:
    and family; a closeout that reaches the floor resolves the family's pending one, a
    `--supersede` correction is judged again against the corrected coverage, and a settled one
    is not raised again in that source generation. The coverage gate and code readiness
-   (`depth_floor_triggers`, overrideable like `pending_triggers`) name them until then.
+   (`depth_floor_triggers`, overrideable like `pending_triggers`) name them until then. A
+   closeout carried into a new source generation
+   ([ADR 0051](0051-byte-identical-review-carries-across-source-generations.md)) is a current
+   terminal attempt for these gates, and its depth-floor triggers come with it, pending or
+   settled as they were.
    A family the closeout marks not applicable never raises one, and settles a pending one,
    whatever a receipt scored for it: the review has said the family cannot occur in that file
    (a server-side family on a browser bundle). A closeout stored without depth-floor triggers

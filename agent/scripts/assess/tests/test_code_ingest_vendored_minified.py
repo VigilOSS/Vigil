@@ -628,9 +628,11 @@ def test_a_dry_run_previews_without_follow_up_commands(monkeypatch, tmp_path, ca
     """A preview seals nothing, so there is no repo_id or sealed path to index."""
     repo, engagement = _offline_ingest(monkeypatch, tmp_path)
 
-    code_ingest.run(_args(repo, name="acme-reports", dry_run=True, engagement_dir=str(engagement)))
+    code_ingest.run(_args(
+        repo, name="acme-reports", dry_run=True, as_json=True, engagement_dir=str(engagement),
+    ))
 
-    # stdout is exactly the backend preview document.
+    # With --json, stdout is exactly the backend preview document.
     preview = json.loads(capsys.readouterr().out)
     assert preview["files"] == 1
 

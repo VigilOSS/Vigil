@@ -45,6 +45,7 @@ _CODE_ANALYSIS_DDL: tuple[str, ...] = (
                 structural_artifact_truncated_file_paths_json TEXT NOT NULL DEFAULT '[]',
                 structural_analysis_status_counts_json TEXT NOT NULL DEFAULT '{}',
                 threat_model_generation INTEGER,
+                threat_model_carried_from_generation INTEGER,
                 pending_refresh_token TEXT NOT NULL DEFAULT '',
                 pending_refresh_json TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -133,6 +134,7 @@ _CODE_ANALYSIS_DDL: tuple[str, ...] = (
                 branch TEXT NOT NULL DEFAULT '',
                 worktree_dirty INTEGER,
                 promoted_at TEXT NOT NULL,
+                structural_index_manifest_path TEXT NOT NULL DEFAULT '',
                 source_superseded_at TEXT,
                 source_supersession_reason TEXT NOT NULL DEFAULT '',
                 replacement_repo_generation INTEGER,
@@ -154,6 +156,8 @@ _CODE_ANALYSIS_DDL: tuple[str, ...] = (
                 header_snippet TEXT NOT NULL DEFAULT '',
                 git_churn_score INTEGER NOT NULL DEFAULT 0,
                 has_past_cve_fix INTEGER NOT NULL DEFAULT 0,
+                classification_at_supersession TEXT,
+                review_identity_at_supersession TEXT,
                 PRIMARY KEY(engagement_id, repo_id, repo_generation, file_id),
                 UNIQUE(engagement_id, repo_id, repo_generation, file_path),
                 FOREIGN KEY(engagement_id, repo_id, repo_generation)
@@ -189,6 +193,8 @@ _CODE_ANALYSIS_DDL: tuple[str, ...] = (
                 reanalysis_reason TEXT NOT NULL DEFAULT '',
                 reanalysis_of_queue_item_id INTEGER,
                 inserted_by TEXT NOT NULL DEFAULT '',
+                carried_from_queue_item_id INTEGER,
+                carried_from_generation INTEGER,
                 consumed_at TEXT,
                 first_claimed_at TEXT,
                 completed_at TEXT,
@@ -230,6 +236,7 @@ _CODE_ANALYSIS_DDL: tuple[str, ...] = (
                 repo_generation INTEGER NOT NULL DEFAULT 0,
                 result_fingerprint TEXT NOT NULL DEFAULT '',
                 supersedes_result_id INTEGER UNIQUE REFERENCES code_analysis_results(id) ON DELETE RESTRICT,
+                carried_from_result_id INTEGER,
                 superseded_at TEXT,
                 source_superseded_at TEXT,
                 source_supersession_reason TEXT NOT NULL DEFAULT '',
@@ -427,6 +434,7 @@ _CODE_ANALYSIS_DDL: tuple[str, ...] = (
                 status TEXT NOT NULL DEFAULT 'pending',
                 resolved_queue_item_id INTEGER,
                 resolution_note TEXT NOT NULL DEFAULT '',
+                carried_from_trigger_id INTEGER,
                 repo_id INTEGER NOT NULL DEFAULT 0,
                 repo_generation INTEGER NOT NULL DEFAULT 0,
                 source_manifest_digest TEXT NOT NULL DEFAULT '',
@@ -454,6 +462,55 @@ _CODE_ANALYSIS_DDL: tuple[str, ...] = (
         "ON code_analysis_triggers(target_file_path, engagement_id)",
     "CREATE INDEX IF NOT EXISTS idx_code_analysis_triggers_resolved_queue_item "
         "ON code_analysis_triggers(resolved_queue_item_id, engagement_id)",
+    # One row per `code-carry` apply: the repository, the generation the review
+    # was carried from and the active one it was carried into, the counts the
+    # apply reported and who ran it. A second apply for the same three returns
+    # this row (`code_generation_carry.carry_repository_review`).
+    """
+            CREATE TABLE IF NOT EXISTS code_generation_carry_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                engagement_id INTEGER NOT NULL,
+                repo_id INTEGER NOT NULL,
+                from_generation INTEGER NOT NULL,
+                to_generation INTEGER NOT NULL,
+                carried INTEGER NOT NULL DEFAULT 0,
+                refused INTEGER NOT NULL DEFAULT 0,
+                counts_json TEXT NOT NULL DEFAULT '{}',
+                summary_json TEXT NOT NULL DEFAULT '{}',
+                recorded_by TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(engagement_id, repo_id, from_generation, to_generation),
+                FOREIGN KEY(engagement_id) REFERENCES engagements(id) ON DELETE CASCADE,
+                FOREIGN KEY(repo_id) REFERENCES code_repos(id) ON DELETE CASCADE
+            )
+            """,
+    # One row per prior-generation attempt a carry run judged: `carried` with
+    # the current-generation attempt it wrote, or `refused` with one closed
+    # reason and its structured detail (`CARRY_REFUSAL_REASONS`).
+    """
+            CREATE TABLE IF NOT EXISTS code_generation_carry_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                engagement_id INTEGER NOT NULL,
+                carry_run_id INTEGER NOT NULL,
+                repo_id INTEGER NOT NULL,
+                from_generation INTEGER NOT NULL,
+                to_generation INTEGER NOT NULL,
+                file_id INTEGER NOT NULL,
+                file_path TEXT NOT NULL,
+                origin_queue_item_id INTEGER NOT NULL,
+                carried_queue_item_id INTEGER,
+                outcome TEXT NOT NULL CHECK(outcome IN ('carried', 'refused')),
+                reason TEXT NOT NULL DEFAULT '',
+                detail_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(carry_run_id, file_id),
+                FOREIGN KEY(engagement_id) REFERENCES engagements(id) ON DELETE CASCADE,
+                FOREIGN KEY(carry_run_id) REFERENCES code_generation_carry_runs(id) ON DELETE CASCADE,
+                FOREIGN KEY(repo_id) REFERENCES code_repos(id) ON DELETE CASCADE
+            )
+            """,
+    "CREATE INDEX IF NOT EXISTS idx_code_generation_carry_items_run "
+        "ON code_generation_carry_items(carry_run_id, outcome, reason, file_path)",
 )
 # ── End Code Analysis Tables ──────────────────────────────
 

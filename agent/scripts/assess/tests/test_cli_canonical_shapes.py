@@ -1483,23 +1483,33 @@ def test_reanalyze_accepts_every_selector_the_contract_documents() -> None:
         code_dispatch._flatten_queue_specs(412)
 
 
-def test_code_coverage_registers_the_inheritance_view_its_contract_documents() -> None:
-    from assess.commands import code_coverage
+@pytest.mark.parametrize("verb", ["code-coverage", "code-carry"])
+def test_code_read_verbs_register_every_flag_their_contract_documents(verb: str) -> None:
+    import re
+
+    from assess.commands import code_carry, code_coverage
+    from assess.lib.contract_registry import _CONTRACTS
 
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers()
-    code_coverage.register(subparsers)
+    {"code-coverage": code_coverage, "code-carry": code_carry}[verb].register(subparsers)
     registered = {
         option
-        for action in subparsers.choices["code-coverage"]._actions
+        for action in subparsers.choices[verb]._actions
         for option in action.option_strings
         if option.startswith("--")
     }
+    contract = _CONTRACTS[verb]
+    documented = {
+        flag
+        for text in (
+            *contract.preferred_invocations,
+            *(name for name, _default in contract.helper_defaults),
+        )
+        for flag in re.findall(r"(?<![\w-])--[a-z][a-z-]*", text)
+    }
 
-    assert "--inherited-from" in registered, (
-        "the code-coverage contract documents --inherited-from; register it or "
-        "drop the documentation"
-    )
+    assert documented and documented <= registered, sorted(documented - registered)
 
 
 def test_code_record_classify_examples_validate_against_their_schema() -> None:

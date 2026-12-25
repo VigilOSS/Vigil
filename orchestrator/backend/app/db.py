@@ -1542,6 +1542,8 @@ _ENGAGEMENT_SCOPED_TABLES = {
     "code_variant_dispatch_scopes",
     "code_fuzz_decisions",
     "code_fuzz_campaign_receipts",
+    "code_generation_carry_runs",
+    "code_generation_carry_items",
     "intel_tech_components",
     "intel_people",
     "intel_emails",
@@ -3699,6 +3701,56 @@ def _create_http_flow_tables(connection: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_code_source_generation_columns(connection: sqlite3.Connection) -> None:
+    """Per-generation facts `code-carry` compares across a refresh.
+
+    ``structural_index_manifest_path`` is the structural index each generation
+    was last synced from (its indexer identity is a segment of that path);
+    ``classification_at_supersession`` is each file's tier when the generation
+    was replaced, which a refresh's file invalidation would otherwise erase;
+    ``review_identity_at_supersession`` is its review identity then (slot types
+    and language, JSON), which a classification before `code-carry` may change.
+    An upgraded database knows the index of only the generation the repository
+    row still names, so that one is seeded; older generations stay unknown.
+    """
+    generation_columns = _table_columns(connection, "code_source_generations")
+    if generation_columns and "structural_index_manifest_path" not in generation_columns:
+        connection.execute(
+            "ALTER TABLE code_source_generations "
+            "ADD COLUMN structural_index_manifest_path TEXT NOT NULL DEFAULT ''"
+        )
+        connection.execute(
+            """
+            UPDATE code_source_generations
+            SET structural_index_manifest_path = COALESCE((
+                SELECT repos.structural_index_manifest_path
+                FROM code_repos AS repos
+                WHERE repos.engagement_id = code_source_generations.engagement_id
+                  AND repos.id = code_source_generations.repo_id
+                  AND repos.structural_index_generation
+                      = code_source_generations.repo_generation
+            ), '')
+            """
+        )
+    generation_file_columns = _table_columns(connection, "code_source_generation_files")
+    if (
+        generation_file_columns
+        and "classification_at_supersession" not in generation_file_columns
+    ):
+        connection.execute(
+            "ALTER TABLE code_source_generation_files "
+            "ADD COLUMN classification_at_supersession TEXT"
+        )
+    if (
+        generation_file_columns
+        and "review_identity_at_supersession" not in generation_file_columns
+    ):
+        connection.execute(
+            "ALTER TABLE code_source_generation_files "
+            "ADD COLUMN review_identity_at_supersession TEXT"
+        )
+
+
 def _apply_additive_migrations(connection: sqlite3.Connection) -> None:
 
     # Migrate secret_locator → secret in assessment_credentials
@@ -3835,6 +3887,9 @@ def _apply_additive_migrations(connection: sqlite3.Connection) -> None:
         "structural_artifact_truncated_file_paths_json": "TEXT NOT NULL DEFAULT '[]'",
         "structural_analysis_status_counts_json": "TEXT NOT NULL DEFAULT '{}'",
         "threat_model_generation": "INTEGER",
+        # The generation a threat model was re-recorded from by
+        # `code-record threat-model --carried-from`; NULL for an authored one.
+        "threat_model_carried_from_generation": "INTEGER",
         "pending_refresh_token": "TEXT NOT NULL DEFAULT ''",
         "pending_refresh_json": "TEXT NOT NULL DEFAULT '{}'",
         # Every repository ingested before roles existed was ingested to be
@@ -3960,6 +4015,8 @@ def _apply_additive_migrations(connection: sqlite3.Connection) -> None:
             """
         )
 
+    _migrate_code_source_generation_columns(connection)
+
     result_columns = _table_columns(connection, "code_analysis_results")
     if result_columns and "audit_metadata_json" not in result_columns:
         connection.execute(
@@ -4002,6 +4059,10 @@ def _apply_additive_migrations(connection: sqlite3.Connection) -> None:
         # The first lease claim. A return to pending clears the lease fields
         # and keeps this, so a released or reset attempt reads as claimed before.
         "first_claimed_at": "TEXT",
+        # A `generation-carry` attempt names the earlier-generation attempt it
+        # copies and that attempt's generation; NULL on every reviewed attempt.
+        "carried_from_queue_item_id": "INTEGER",
+        "carried_from_generation": "INTEGER",
     }
     for col_name, col_def in queue_new_columns.items():
         if queue_columns and col_name not in queue_columns:
@@ -4065,6 +4126,8 @@ def _apply_additive_migrations(connection: sqlite3.Connection) -> None:
         "source_superseded_at": "TEXT",
         "source_supersession_reason": "TEXT NOT NULL DEFAULT ''",
         "replacement_repo_generation": "INTEGER",
+        # The earlier-generation receipt a carried receipt copies.
+        "carried_from_result_id": "INTEGER",
     }.items():
         if result_columns and col_name not in result_columns:
             connection.execute(
@@ -4101,6 +4164,8 @@ def _apply_additive_migrations(connection: sqlite3.Connection) -> None:
         # (`cross_file`), or the backend when a critical/high closeout left a
         # family below its review-depth floor (`depth_floor`).
         "origin": "TEXT NOT NULL DEFAULT 'cross_file'",
+        # The earlier-generation trigger a carried or re-raised trigger copies.
+        "carried_from_trigger_id": "INTEGER",
     }.items():
         if trigger_columns and col_name not in trigger_columns:
             connection.execute(

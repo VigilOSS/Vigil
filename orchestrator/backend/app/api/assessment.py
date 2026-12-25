@@ -4718,6 +4718,53 @@ class FindingAuthorRepairRequest(BaseModel):
     expected_row_version: int = Field(ge=1)
 
 
+class FindingRebindRequest(BaseModel):
+    """The light rebind of a stale finding whose cited source is unchanged.
+
+    ``agent_id`` is the independent verifier dispatch and ``proof_receipt_id``
+    its source observation of the cited file's active-generation bytes; the
+    write moves only ``provenance.code_snapshot`` and records an audited
+    ``code_snapshot_rebound`` transition.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    agent_id: str = Field(min_length=1, max_length=128)
+    proof_receipt_id: int = Field(ge=1)
+    reason: str | None = Field(default=None, max_length=4096)
+
+
+@router.post("/findings/{finding_slug}/rebind")
+async def rebind_finding_code_snapshot(
+    engagement_key: str,
+    finding_slug: str,
+    request: FindingRebindRequest,
+) -> dict[str, Any]:
+    engagement = await _offload(get_engagement_or_404, engagement_key)
+    record = await _offload(
+        state_manager.rebind_finding_code_snapshot,
+        engagement.id,
+        slug=finding_slug,
+        agent_id=request.agent_id,
+        proof_receipt_id=request.proof_receipt_id,
+        reason_text=request.reason,
+    )
+    await _offload(
+        _audit_assessment_mutation,
+        engagement.id,
+        title="finding-rebind",
+        action=(
+            f"finding={finding_slug} proof_receipt={request.proof_receipt_id} "
+            f"generation={record['finding']['provenance']['code_snapshot']['repo_generation']}"
+        ),
+        actor_name=request.agent_id,
+        result=str(record["transition"]["reason_text"]),
+        metadata={"finding_slug": finding_slug, "proof_receipt_id": request.proof_receipt_id},
+    )
+    await _broadcast(engagement.key, "finding_patch", record)
+    return record
+
+
 @router.put("/findings/{finding_slug}/author")
 async def repair_finding_author(
     engagement_key: str,

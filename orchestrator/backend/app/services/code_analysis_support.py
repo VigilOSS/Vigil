@@ -2230,14 +2230,66 @@ def _valid_nonempty_json_array_sql(expression: str) -> str:
     )
 
 
+def _finding_binding_matches_sql(
+    finding_alias: str, generation_sql: str, digest_sql: str
+) -> str:
+    """The finding's `provenance.code_snapshot` names this generation and digest."""
+    return f"""(
+                  json_type(
+                      {finding_alias}.provenance_json,
+                      '$.code_snapshot.repo_generation'
+                  ) = 'integer'
+                  AND json_extract(
+                      {finding_alias}.provenance_json,
+                      '$.code_snapshot.repo_generation'
+                  ) = {generation_sql}
+                  AND json_type(
+                      {finding_alias}.provenance_json,
+                      '$.code_snapshot.source_manifest_digest'
+                  ) = 'text'
+                  AND json_extract(
+                      {finding_alias}.provenance_json,
+                      '$.code_snapshot.source_manifest_digest'
+                  ) = {digest_sql}
+              )"""
+
+
 def _valid_current_root_finding_result_sql(
     queue_alias: str,
     result_alias: str,
+    *,
+    as_of_promotion: bool = False,
 ) -> str:
+    """The receipt's finding is a reportable root file finding bound to this repository.
+
+    Bound to the active generation, as a current review needs. ``as_of_promotion``
+    judges an attempt of an earlier generation as it stood when that generation
+    was replaced: the finding may be bound to the attempt's own generation, or
+    to the active one when it has since been re-bound there.
+    """
     reportable_statuses = ", ".join(
         f"'{status_value}'"
         for status_value in sorted(_REPORTABLE_FINDING_STATUSES)
     )
+    active_binding = _finding_binding_matches_sql(
+        "linked_finding",
+        "reviewed_repo.active_generation",
+        "reviewed_repo.source_manifest_digest",
+    )
+    if as_of_promotion:
+        attempt_digest = (
+            "(SELECT attempt_generation.source_manifest_digest"
+            " FROM code_source_generations AS attempt_generation"
+            " WHERE attempt_generation.engagement_id = reviewed_file.engagement_id"
+            " AND attempt_generation.repo_id = reviewed_file.repo_id"
+            f" AND attempt_generation.repo_generation = {queue_alias}.repo_generation)"
+        )
+        attempt_binding = _finding_binding_matches_sql(
+            "linked_finding", f"{queue_alias}.repo_generation", attempt_digest
+        )
+        binding = f"({active_binding} OR {attempt_binding})"
+    else:
+        binding = active_binding
     return f"""
         trim({result_alias}.finding_slug) != ''
         AND EXISTS (
@@ -2273,22 +2325,7 @@ def _valid_current_root_finding_result_sql(
                       linked_finding.provenance_json,
                       '$.code_snapshot.repo_id'
                   ) = reviewed_file.repo_id
-                  AND json_type(
-                      linked_finding.provenance_json,
-                      '$.code_snapshot.repo_generation'
-                  ) = 'integer'
-                  AND json_extract(
-                      linked_finding.provenance_json,
-                      '$.code_snapshot.repo_generation'
-                  ) = reviewed_repo.active_generation
-                  AND json_type(
-                      linked_finding.provenance_json,
-                      '$.code_snapshot.source_manifest_digest'
-                  ) = 'text'
-                  AND json_extract(
-                      linked_finding.provenance_json,
-                      '$.code_snapshot.source_manifest_digest'
-                  ) = reviewed_repo.source_manifest_digest
+                  AND {binding}
               ) ELSE 0 END
         )
     """
@@ -2490,10 +2527,27 @@ def _result_not_replaced_sql(result_alias: str) -> str:
     """
 
 
+def receipt_current_at_promotion_sql(result_alias: str) -> str:
+    """The receipt was current when its source generation was replaced.
+
+    Promotion (`code_analysis._record_source_generation`) stamps every receipt
+    of the replaced generation with one instant, as ``source_superseded_at``
+    and as ``superseded_at`` where that was still unset; a receipt superseded
+    earlier keeps its own earlier instant. So equal stamps under the
+    generation-replacement reason mean nothing but promotion retired it.
+    """
+    return f"""(
+            {result_alias}.source_supersession_reason = 'source_generation_replaced'
+            AND {result_alias}.superseded_at IS NOT NULL
+            AND {result_alias}.superseded_at = {result_alias}.source_superseded_at
+        )"""
+
+
 def _successful_terminal_review_row_sql(
     queue_alias: str,
     *,
     include_superseded_results: bool = False,
+    as_of_promotion: bool = False,
 ) -> str:
     """A done attempt whose disposition its own current receipts back.
 
@@ -2502,6 +2556,11 @@ def _successful_terminal_review_row_sql(
     row by either). A suspicious receipt beside a `finding` row is a lead
     awaiting a verdict (`_suspicious_awaiting_verdict_sql`), not a
     contradiction of the review.
+
+    ``as_of_promotion`` asks the same question of an attempt of a replaced
+    generation as that generation stood just before promotion: its receipts
+    count when promotion alone retired them (`receipt_current_at_promotion_sql`),
+    which is how `code-carry` reads the attempt it would copy.
     """
     valid_coverage = _valid_nonempty_json_array_sql(
         f"{queue_alias}.cwe_coverage_json"
@@ -2509,6 +2568,11 @@ def _successful_terminal_review_row_sql(
     def result_is_current(result_alias: str) -> str:
         if include_superseded_results:
             return "1 = 1"
+        if as_of_promotion:
+            return (
+                f"{receipt_current_at_promotion_sql(result_alias)} "
+                f"AND ({_result_not_replaced_sql(result_alias)})"
+            )
         return (
             f"{result_alias}.superseded_at IS NULL "
             f"AND ({_result_not_replaced_sql(result_alias)})"
@@ -2559,7 +2623,8 @@ def _successful_terminal_review_row_sql(
                           OR (
                               {queue_alias}.disposition = 'finding'
                               AND ({_valid_current_root_finding_result_sql(
-                                  queue_alias, "completed_result"
+                                  queue_alias, "completed_result",
+                                  as_of_promotion=as_of_promotion,
                               )})
                           )
                       )
@@ -2821,14 +2886,32 @@ def _file_path_scope_sql(
     return " AND ".join(clauses), params
 
 
-def _current_terminal_review_exists_sql(*, allow_accounted_skip: bool) -> str:
-    accounted_skip = """
-        OR (
-            completed_review.disposition = 'skipped'
-            AND trim(completed_review.skip_reason) != ''
-        )
-    """ if allow_accounted_skip else ""
+def accounted_skip_row_sql(queue_alias: str) -> str:
+    """A done attempt that accounted for its file with a structured skip.
+
+    It explains an exclusion and proves no source review; all-file accounting
+    and `code-carry` count it terminal, semantic review never does.
+    """
+    return f"""(
+            {queue_alias}.status = 'done'
+            AND {queue_alias}.disposition = 'skipped'
+            AND trim({queue_alias}.skip_reason) != ''
+        )"""
+
+
+def _current_terminal_review_exists_sql(
+    *, allow_accounted_skip: bool, carried_only: bool = False
+) -> str:
+    accounted_skip = (
+        f"\n        OR {accounted_skip_row_sql('completed_review')}\n"
+        if allow_accounted_skip else ""
+    )
     successful_review = _successful_terminal_review_row_sql("completed_review")
+    carried = (
+        "\n              AND completed_review.carried_from_generation IS NOT NULL"
+        if carried_only
+        else ""
+    )
     return f"""
         EXISTS (
             SELECT 1
@@ -2838,7 +2921,7 @@ def _current_terminal_review_exists_sql(*, allow_accounted_skip: bool) -> str:
              AND completed_review_repo.engagement_id = files.engagement_id
             WHERE completed_review.engagement_id = files.engagement_id
               AND completed_review.file_id = files.id
-              AND completed_review.status = 'done'
+              AND completed_review.status = 'done'{carried}
               AND completed_review.repo_generation = completed_review_repo.active_generation
               AND completed_review.source_superseded_at IS NULL
               AND ({_latest_current_queue_attempt_sql(
@@ -2865,6 +2948,26 @@ _CURRENT_SUCCESSFUL_REVIEW_EXISTS_SQL = _current_terminal_review_exists_sql(
 _CURRENT_ACCOUNTED_FILE_EXISTS_SQL = _current_terminal_review_exists_sql(
     allow_accounted_skip=True
 )
+# The analyzed files whose current successful review is a `generation-carry`
+# attempt: counted inside every `analyzed` total and named beside it as
+# `analyzed_carried`, so carried coverage is never read as reviewed-now.
+_CURRENT_CARRIED_REVIEW_EXISTS_SQL = _current_terminal_review_exists_sql(
+    allow_accounted_skip=False, carried_only=True
+)
+
+
+def current_attempt_carried_from_sql(files_alias: str) -> str:
+    """The generation a ``files`` row's current attempt was carried from, else NULL."""
+    return f"""(
+            SELECT carried_attempt.carried_from_generation
+            FROM code_analysis_queue AS carried_attempt
+            JOIN code_repos AS carried_attempt_repo
+              ON carried_attempt_repo.id = {files_alias}.repo_id
+             AND carried_attempt_repo.engagement_id = {files_alias}.engagement_id
+            WHERE carried_attempt.engagement_id = {files_alias}.engagement_id
+              AND carried_attempt.file_id = {files_alias}.id
+              AND {canonical_current_attempt_sql("carried_attempt", "carried_attempt_repo")}
+        )"""
 
 
 # Every bucket `_current_analysis_status_sql` can yield, in workflow order.
@@ -3617,6 +3720,12 @@ _FINISHED_NOT_REVIEWED_MESSAGES: dict[str, str] = {
         "{count} finished job(s) recorded a skip; a skip with a reason accounts for "
         "the file but is not a review."
     ),
+    "carried_finding_not_current": (
+        "{count} carried review(s) concluded `finding` on a finding still bound to an "
+        "earlier source generation, so those files do not count as reviewed until the "
+        "finding is rebound to the active generation (`vigil assess finding rebind`) "
+        "or re-verified."
+    ),
     "receipt_requirements": (
         "{count} finished review(s) lack what a counted review needs: a current "
         "receipt bound to the reviewed source with evidence, CWE coverage, and notes "
@@ -3696,7 +3805,12 @@ def repo_review_progress(
                    CASE WHEN files.id IS NOT NULL
                          AND ({_CURRENT_SUCCESSFUL_REVIEW_EXISTS_SQL})
                    THEN 1 ELSE 0 END
-               ), 0) AS reviewed_files
+               ), 0) AS reviewed_files,
+               COALESCE(SUM(
+                   CASE WHEN files.id IS NOT NULL
+                         AND ({_CURRENT_CARRIED_REVIEW_EXISTS_SQL})
+                   THEN 1 ELSE 0 END
+               ), 0) AS analyzed_carried
         FROM code_repos AS repos
         LEFT JOIN code_files AS files
           ON files.repo_id = repos.id
@@ -3733,11 +3847,13 @@ def repo_review_progress(
     reasons: dict[int, dict[str, int]] = {}
     for row in connection.execute(
         f"""
-        SELECT repo_id, reviewed, disposition, receipts, unbound, unmatched, COUNT(*) AS total
+        SELECT repo_id, reviewed, disposition, carried, receipts, unbound, unmatched,
+               COUNT(*) AS total
         FROM (
             SELECT lanes.repo_id,
                    ({_CURRENT_SUCCESSFUL_REVIEW_EXISTS_SQL}) AS reviewed,
                    attempt.disposition,
+                   attempt.carried_from_generation IS NOT NULL AS carried,
                    (SELECT COUNT(*) FROM code_analysis_results AS receipt
                      WHERE {live_receipt}) AS receipts,
                    (SELECT COUNT(*) FROM code_analysis_results AS receipt
@@ -3751,7 +3867,7 @@ def repo_review_progress(
              AND files.engagement_id = attempt.engagement_id
             WHERE lanes.lane = 'done' AND files.retired_at IS NULL
         )
-        GROUP BY repo_id, reviewed, disposition, receipts, unbound, unmatched
+        GROUP BY repo_id, reviewed, disposition, carried, receipts, unbound, unmatched
         """,
         (_UNBOUND_LEGACY_RECEIPT, *_UNMATCHED_LEGACY_RECEIPTS, engagement_id),
     ).fetchall():
@@ -3762,6 +3878,8 @@ def repo_review_progress(
         receipts, unbound, unmatched = int(row["receipts"]), int(row["unbound"]), int(row["unmatched"])
         if row["disposition"] == "skipped":
             code = "skipped"
+        elif row["carried"] and row["disposition"] == "finding":
+            code = "carried_finding_not_current"
         elif receipts and unbound + unmatched == receipts:
             code = "legacy_unmatched_receipts" if unmatched else "legacy_receipts"
         else:
@@ -3779,6 +3897,9 @@ def repo_review_progress(
             "queue_lanes": lanes.get(int(row["repo_id"]), {}),
             "identical_content_repos": identical.get(int(row["repo_id"]), []),
             "reviewed_files": int(row["reviewed_files"]),
+            # The reviewed files whose current review a `code-carry` copied
+            # from an earlier generation (`carried_from_generation`).
+            "analyzed_carried": int(row["analyzed_carried"]),
             "finished_files": finished.get(int(row["repo_id"]), 0),
             "finished_not_reviewed": [
                 {

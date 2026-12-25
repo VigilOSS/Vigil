@@ -897,3 +897,20 @@ def test_declared_skill_handoffs_name_real_skills_and_tagged_classes():
             assert cls in vuln_taxonomy.CLASS_TO_TECHNIQUE, (skill, cls)
             assert cls not in skill_classes[skill], (skill, cls)
             assert reason.strip(), (skill, cls)
+
+
+def test_every_family_declares_exactly_one_dependency_scope():
+    """`code-carry` withholds a cross-file family's review behind structural edges.
+
+    The scope is a closed per-family attribute, so a new family cannot reach the
+    carry predicate without saying whether its conclusions rest on other files.
+    """
+    assert set(vuln_taxonomy.FAMILY_DEPENDENCY_SCOPE) == set(vuln_taxonomy.FAMILIES)
+    assert set(vuln_taxonomy.FAMILY_DEPENDENCY_SCOPE.values()) <= set(
+        vuln_taxonomy.FAMILY_DEPENDENCY_SCOPES
+    )
+    for vuln_class in vuln_taxonomy.VULN_CLASSES:
+        assert vuln_taxonomy.dependency_scope_of(vuln_class) in (
+            vuln_taxonomy.FAMILY_DEPENDENCY_SCOPES
+        ), vuln_class
+    assert vuln_taxonomy.dependency_scope_of("not-a-class") is None

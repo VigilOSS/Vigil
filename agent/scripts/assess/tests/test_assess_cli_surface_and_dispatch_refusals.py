@@ -33,8 +33,8 @@ from assess.lib.parser_boundary import MAX_DEFAULT_PARSER_JOBS
 # not, so an optional-arity positional is recorded by its arity alone.
 # --------------------------------------------------------------------------- #
 
-_EXPECTED_LEAF_COUNT = 213
-_EXPECTED_TREE_DIGEST = "4f4cfa2df95af7be93d0f3f8d82c48fd0d032ba967d7bc8f214f2e0b3be48171"
+_EXPECTED_LEAF_COUNT = 215
+_EXPECTED_TREE_DIGEST = "f3f2ccfbacd9e0702095981760415841e054653ddc52e728a7d78a3da63c31ac"
 
 
 def _stable(value: object) -> object:
@@ -189,9 +189,9 @@ def test_a_root_level_error_reads_as_the_whole_tree_s(capsys) -> None:
 _DISPATCH_VERB_ALIASES = ("register", "update-status", "record-handoff", "record-decision")
 _KALI_BESPOKE_VERBS = ("sweep-orphans", "sweep", "tool-help", "gf")
 _KALI_INLINE_VERBS = ("job", "exec", "browser")
-_EXPECTED_CONTRACT_NAME_COUNT = 159
-_EXPECTED_EPILOG_COUNT = 94
-_EXPECTED_CONTRACT_DIGEST = "43d99c49b91ab0bb372642559d0df532dedcf658c7763e352ae7d697d3b67d6e"
+_EXPECTED_CONTRACT_NAME_COUNT = 161
+_EXPECTED_EPILOG_COUNT = 96
+_EXPECTED_CONTRACT_DIGEST = "e26cacde7f1bb505f98ab2efac9560c4047af3a64b452011d7de1c187e6f2cf8"
 
 
 def _renderable_contract_names() -> list[str]:

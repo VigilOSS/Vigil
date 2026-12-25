@@ -1,8 +1,9 @@
 # Code Phase 1 — Classify + Map
 
-**Read-on-phase-entry.** Read this doc before dispatching `code-architect` and re-read it on a
-method re-anchor. It carries the architect dispatch shape and deliverables, the on-return recording,
-the coverage-gap review, and the exit gate. Cross-phase machinery (Core Loop, mindset flow, roster,
+**Read-on-phase-entry.** Read this doc before dispatching `code-architect` (including the delta
+dispatch after a source refresh) and re-read it on a method re-anchor. It carries the architect
+dispatch shape and deliverables, the on-return recording, the refresh delta dispatch, the
+coverage-gap review, and the exit gate. Cross-phase machinery (Core Loop, mindset flow, roster,
 Dispatch) stays in `agent/operator-core-code.md`.
 
 ### Phase 1: CLASSIFY + MAP
@@ -166,6 +167,49 @@ The backend owns initial-queue idempotency per file/current generation: a retry 
 rows, safely refreshes only unleased pending metadata, reports identical active work, and refuses
 to mutate a live lease or terminal evidence. Review the printed per-file outcomes; the CLI exits
 nonzero after rendering any conflict.
+
+### Refresh: delta dispatch
+
+After a source refresh (`agent/phases/code-phase-0-ingest-index.md` "Refresh"), Phase 1 work covers
+only what the carry left owed. Carried files keep their classification and their current attempt,
+so re-classifying or re-queueing them spends architect and hunter time on bytes already reviewed.
+
+Dispatch one `code-architect` (or split by directory as above when the owed set is large) with:
+- the Code Source Identity block for the active generation, whose structural manifest is the one
+  `code-index sync` just published;
+- the refresh artifacts `tools/analysis-state/refresh/<repo-id>/<generation>/summary.json` and
+  `owed-queue.json` as paths, plus the earlier generation's
+  `tools/analysis-state/architecture/<repo-id>/<earlier-generation>/` directory;
+- the summary's `threat_model` block. Its `carry_refusal` names what blocks re-recording the
+  earlier model, one reason at a time: `unclassified_files` (changed, new or renamed files this
+  dispatch classifies); `critical_files_moved`, `tier_unrecorded` (the earlier generation predates
+  tier stamping) or `model_not_from_generation` (no model on record for that generation), each of
+  which means the model must be re-attested and recorded. `vigil assess contract code-carry` lists
+  every reason.
+
+The architect classifies the owed files that read `unclassified` (changed, renamed and new files),
+revises the call graph and attack hypotheses for the files that changed, and writes them under the
+active generation's architecture directory, because hunters are handed the active generation's
+excerpts. It re-attests the threat model against the change and
+records it for the active generation, or, when no moved file is critical and nothing in the change
+alters the model, says so in its handoff. In that case, once its classifications are recorded,
+record the carry yourself with `vigil assess code-record threat-model <repo-id> --carried-from
+<earlier-generation>` and the active generation's identity (`vigil assess contract code-record
+threat-model` owns the arguments). The model then reads current with a visible
+`carried_from_generation`. The backend allows the carry only when every changed, new and renamed
+file is classified and no moved file is critical in either generation; a refusal names its
+reason, the files and the next step: classify the ones still `unclassified`, or dispatch the
+re-attestation it names. Hunters cannot be dispatched for
+the owed files until the active generation has a current threat model.
+
+On return, after the architect's classifications are recorded:
+```bash
+vigil assess code-dispatch queue "$ENGAGEMENT_DIR/tools/analysis-state/refresh/<repo-id>/<generation>/owed-queue.json"
+vigil assess code-coverage --require-transition-ready hunt
+```
+
+Review the delta handoff's `coverage_gaps` as below, scoped to the owed files and the changed
+edges.
 
 **Before transitioning:** Review code-architect's handoff `coverage_gaps` (`vigil assess agent render-handoff <agent-id> --max-lines 0`). Critical gaps to
 check before proceeding:

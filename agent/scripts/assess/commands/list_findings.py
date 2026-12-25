@@ -65,6 +65,7 @@ _JSON_LIST_FIELDS = (
     "submission_ref",
     "merged_into_slug",
     "code_snapshot_status",
+    "code_snapshot_stale_reason",
     "row_version",
     "created_at",
     "updated_at",

@@ -75,7 +75,9 @@ AGGREGATE_READ_TIMEOUT_SECONDS = 120.0
 #: roll-up with every other resume section; the application-unit depth ledger
 #: and terminal block roll every unit's coverage up the same way; an artifact
 #: search ranks the engagement's whole full-text index and re-observes each
-#: returned file on disk.
+#: returned file on disk; a `code-carry` set page judges every prior attempt of
+#: the repository (``_AGGREGATE_READ_PATTERNS``, mirroring the backend's
+#: `aggregate_reads.AGGREGATE_READ_ROUTES`).
 _AGGREGATE_READ_ENDPOINTS = frozenset(
     {
         "report-readiness",
@@ -90,12 +92,17 @@ _AGGREGATE_READ_ENDPOINTS = frozenset(
     }
 )
 _AGGREGATE_READ_PREFIXES = ("coverage-readiness/",)
+_AGGREGATE_READ_PATTERNS = (re.compile(r"code/repos/\d+/carry"),)
 
 
 def _read_budget(endpoint: str) -> float:
     """The response budget for a GET of assessment ``endpoint``."""
     path = endpoint.strip("/").split("?", 1)[0]
-    if path in _AGGREGATE_READ_ENDPOINTS or path.startswith(_AGGREGATE_READ_PREFIXES):
+    if (
+        path in _AGGREGATE_READ_ENDPOINTS
+        or path.startswith(_AGGREGATE_READ_PREFIXES)
+        or any(pattern.fullmatch(path) for pattern in _AGGREGATE_READ_PATTERNS)
+    ):
         return AGGREGATE_READ_TIMEOUT_SECONDS
     return DEFAULT_READ_TIMEOUT_SECONDS
 

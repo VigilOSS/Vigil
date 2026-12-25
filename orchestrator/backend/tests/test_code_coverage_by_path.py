@@ -183,8 +183,8 @@ def test_directory_rows_carry_the_summary_projections(client, isolate_settings):
     assert billing["files"] == 2
     assert billing["loc"] == loc["src/billing/invoice.py"] + loc["src/billing/api/charge.py"]
     assert billing["by_classification"] == {
-        "critical": {"count": 1, "analyzed": 0},
-        "high": {"count": 1, "analyzed": 0},
+        "critical": {"count": 1, "analyzed": 0, "analyzed_carried": 0},
+        "high": {"count": 1, "analyzed": 0, "analyzed_carried": 0},
     }
     assert billing["uncovered_critical_high"] == 2
     assert billing["by_status"] == {
@@ -197,9 +197,9 @@ def test_directory_rows_carry_the_summary_projections(client, isolate_settings):
 
     assert auth["files"] == 3
     assert auth["by_classification"] == {
-        "critical": {"count": 1, "analyzed": 1},
-        "high": {"count": 1, "analyzed": 0},
-        "medium": {"count": 1, "analyzed": 0},
+        "critical": {"count": 1, "analyzed": 1, "analyzed_carried": 0},
+        "high": {"count": 1, "analyzed": 0, "analyzed_carried": 0},
+        "medium": {"count": 1, "analyzed": 0, "analyzed_carried": 0},
     }
     assert auth["uncovered_critical_high"] == 1
     assert auth["by_status"]["analyzed"] == 1
@@ -211,7 +211,9 @@ def test_directory_rows_carry_the_summary_projections(client, isolate_settings):
     assert auth["accounted_skips"] == 0
 
     assert root["by_status"]["pending"] == 1
-    assert root["by_classification"] == {"unclassified": {"count": 1, "analyzed": 0}}
+    assert root["by_classification"] == {
+        "unclassified": {"count": 1, "analyzed": 0, "analyzed_carried": 0}
+    }
     assert tools["accounted_skips"] == 1
     assert tools["by_status"]["classified"] == 1
 
@@ -234,9 +236,11 @@ def test_directory_rows_sum_to_the_coverage_summary(client, isolate_settings):
         for status, count in row["by_status"].items():
             by_status[status] = by_status.get(status, 0) + count
         for tier, counts in row["by_classification"].items():
-            bucket = by_classification.setdefault(tier, {"count": 0, "analyzed": 0})
-            bucket["count"] += counts["count"]
-            bucket["analyzed"] += counts["analyzed"]
+            bucket = by_classification.setdefault(
+                tier, {"count": 0, "analyzed": 0, "analyzed_carried": 0}
+            )
+            for key in bucket:
+                bucket[key] += counts[key]
     assert {key: value for key, value in by_status.items() if value} == summary["by_status"]
     assert by_classification == summary["by_classification"]
 

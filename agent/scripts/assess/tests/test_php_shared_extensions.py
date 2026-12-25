@@ -69,7 +69,9 @@ def test_ingest_reads_each_shared_extension_by_its_content(monkeypatch, tmp_path
     _PreviewClient.payloads = []
     monkeypatch.setattr(code_ingest, "AssessmentClient", _PreviewClient)
 
-    code_ingest.run(_args(repo, name="acme-reports", dry_run=True, engagement_dir=str(engagement)))
+    code_ingest.run(_args(
+        repo, name="acme-reports", dry_run=True, as_json=True, engagement_dir=str(engagement),
+    ))
 
     assert json.loads(capsys.readouterr().out)["files"] == len(PHP_FRAGMENTS) + len(OTHER_FORMATS) + 1
     languages = {

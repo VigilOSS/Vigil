@@ -623,6 +623,18 @@ describe("CodeAnalysisTab repositories", () => {
     expect(within(referenceList).queryByText("Code index out of date — re-index")).toBeNull();
   });
 
+  it("says how many reviewed files a repository carried from an earlier generation", async () => {
+    vi.mocked(codeApi.listCodeRepoReviewProgress).mockResolvedValue([
+      { repo_id: 7, repo_role: "analysis", admitted_files: 10, reviewed_files: 4, analyzed_carried: 3 },
+      { repo_id: 8, repo_role: "analysis", admitted_files: 10, reviewed_files: 2, analyzed_carried: 0 },
+    ]);
+    renderTab();
+    fireEvent.click(await screen.findByRole("button", { name: /acme-api\s*0123456789ab/ }));
+    expect(screen.getByText("4 of 10 files (3 carried from an earlier generation)")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^▸?▾?\s*acme-web/ }));
+    expect(screen.getByText("2 of 10 files")).toBeTruthy();
+  });
+
   it("opens and focuses a deep-linked repository", async () => {
     go("#/engagements/demo?tab=code&view=repositories&repo=8");
     renderTab();
@@ -753,6 +765,39 @@ describe("CodeAnalysisTab files and quality", () => {
     fireEvent.change(within(section).getByRole("searchbox", { name: "Filter files by path" }), { target: { value: " auth/ " } });
     fireEvent.keyDown(within(section).getByRole("searchbox", { name: "Filter files by path" }), { key: "Enter" });
     await waitFor(() => expect(codeApi.listCodeFiles).toHaveBeenLastCalledWith("demo", expect.objectContaining({ search: "auth/", classification: "critical", offset: 0 })));
+  });
+
+  it("labels each file whose review was carried from an earlier source generation", async () => {
+    go("#/engagements/demo?tab=code&view=files");
+    vi.mocked(api.getCodeReadiness).mockImplementation(async (_key, target) =>
+      readiness({
+        target_phase: target,
+        coverage: {
+          ...coverage,
+          by_classification: { ...coverage.by_classification, critical: { count: 50, analyzed: 30, analyzed_carried: 2 } },
+          analyzed_carried: 2,
+        },
+      }),
+    );
+    vi.mocked(codeApi.listCodeFiles).mockResolvedValue(
+      filePage([fileRow(1, { carried_from_generation: 2 }), fileRow(2, { carried_from_generation: null })]),
+    );
+    renderTab();
+    const risk = (await screen.findByRole("heading", { name: "Files by risk" })).closest("section")!;
+    expect(await within(risk).findByText(/2 of the reviewed files were carried from an earlier source generation/)).toBeTruthy();
+    const section = (await screen.findByRole("heading", { name: "All files" })).closest("section")!;
+    const carried = (await within(section).findByText("src/file_1.py")).closest("tr")!;
+    expect(within(carried).getByText("carried from generation 2")).toBeTruthy();
+    const reviewedHere = within(section).getByText("src/file_2.py").closest("tr")!;
+    expect(within(reviewedHere).queryByText(/carried from generation/)).toBeNull();
+  });
+
+  it("names no carried review when coverage counts none", async () => {
+    go("#/engagements/demo?tab=code&view=files");
+    renderTab();
+    await screen.findByRole("heading", { name: "Files by risk" });
+    await screen.findByText(/critical or high files are left/);
+    expect(screen.queryByText(/carried from an earlier source generation/)).toBeNull();
   });
 
   it("keeps the file list's risk, context-tag and path filters and its page in the URL", async () => {

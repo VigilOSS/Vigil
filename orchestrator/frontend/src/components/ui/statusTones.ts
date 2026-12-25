@@ -72,6 +72,13 @@ const VOCABULARIES = {
     current: entry("Source current", "success", "Bound to the repository generation under review."),
     not_applicable: entry("Source not applicable", "neutral", "Not tied to a source file."),
   },
+  /** Why a code finding's source binding is stale (`state_manager/finding_snapshots.py` CODE_SNAPSHOT_STALE_REASONS). */
+  "finding-source-stale-reason": {
+    cited_file_removed: entry("Cited file removed", "warning", "The cited file was renamed or retired in the repository generation under review; a verifier re-verifies the finding."),
+    cited_source_changed: entry("Cited source changed", "warning", "The cited file or a file its review cited changed in the repository generation under review; a verifier re-verifies the finding."),
+    binding_invalid: entry("Binding unreadable", "warning", "The recorded binding names no verified earlier generation; a verifier re-verifies the finding."),
+    cited_source_unchanged: entry("Cited source unchanged", "info", "The cited file and every file its review cited are byte-identical in the repository generation under review; a verifier can rebind it on a fresh source read, and no earlier proof becomes current."),
+  },
   /** Assessment run ledger (`state_manager/run_accounting.py`). */
   run: {
     failed: entry("Failed", "danger"),

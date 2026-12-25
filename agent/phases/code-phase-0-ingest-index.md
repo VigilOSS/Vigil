@@ -1,8 +1,9 @@
 # Code Phase 0 — Ingest + Index
 
-**Read-on-phase-entry.** Read this doc on entering Code Phase 0 and re-read it on a method re-anchor
-(`agent/operator-core-code.md` Core Loop). It carries the ingest → index → sync → verify walkthrough
-and the exit gate. Phase 0 is operator-mechanical and dispatches no agent.
+**Read-on-phase-entry.** Read this doc on entering Code Phase 0, on a source refresh in any phase
+("Refresh" below), and on a method re-anchor (`agent/operator-core-code.md` Core Loop). It carries
+the ingest → index → sync → verify walkthrough, the refresh walkthrough and the exit gate. Phase 0
+is operator-mechanical and dispatches no agent.
 
 ### Phase 0: INGEST + INDEX
 
@@ -51,7 +52,7 @@ size), and the exact follow-up commands through the Classify + Map step. The bac
 integer `file_id`; read the mapping with `vigil assess fetch "code/files?repo_id=<repo-id>"
 --paginate`, since without `--paginate` the route serves one bounded page and later ids read as
 missing. An exact reingest reuses the snapshot and generation; an analysis-relevant change creates a
-new generation and keeps older snapshots as history. A repository that predates the current
+new generation and keeps older snapshots as history ("Refresh" below). A repository that predates the current
 snapshot format must be reingested, reindexed, and have its threat model rebound before readiness.
 
 **What the index records.** `code-index build` parses the exact sealed bytes, one resource-limited
@@ -81,6 +82,82 @@ its exact generation. Degraded, unsupported, or truncated artifacts remain visib
 do not block Classify + Map or Hunt; route those files through direct sealed-source review in Phase
 2, whose durable receipts are a non-overrideable requirement before Verify + Variant. ctags stays
 advisory.
+
+### Refresh
+
+A refresh is any re-ingest that creates a new generation of a repository the track already
+reviews: a newer revision the human placed in the original directory, or a changed admission
+boundary (`--include-path`, `--exclude-path`). The goal is the new generation fully accounted for at
+the least re-review: every file whose bytes, path and review anchors are unchanged keeps its review
+through carry, and every other file gets a normal attempt. It applies in any phase, after the
+human has answered `agent/operator-core-code.md` "Source confirmation".
+
+```bash
+# 1. Preview: counted changed, metadata-only, renamed, new and retired sets, plus open leases
+#    (--json lists the paths)
+vigil assess code-ingest "<confirmed-source-directory>" --name <project-name> --dry-run
+
+# 2. Publish the new generation; the same directory and name refresh the same repository
+vigil assess code-ingest "<confirmed-source-directory>" --name <project-name>
+
+# 3. Index the new generation, as the ingest summary prints under "Next:"
+vigil assess code-index build --repo-id <repo-id> <sealed-source-path>
+vigil assess code-index sync --repo-id <repo-id>
+
+# 4. When "Next:" names code-carry (the earlier generation left terminal attempts):
+#    preview the carry, read the summary, then apply it
+vigil assess code-carry --repo-id <repo-id> --dry-run
+vigil assess code-carry --repo-id <repo-id>
+```
+
+- **Drain leases first.** The refresh commit and the carry apply are both refused while the
+  repository has `processing` analysis leases, and the dry run warns about them early. Let each
+  lane finish, or recover it per `agent/operator-core-code.md` "Queue, leases, and leads": a lease
+  claimed against the replaced generation can no longer close, so its work would be lost.
+- **Keep one repository per codebase.** When the directory is a different checkout of a
+  repository this engagement already holds, ingest refuses and names both choices: `--repo-key
+  <existing>` refreshes that repository; `--new-repo` creates a separate one, which owes every file
+  again and is right only for a deliberately separate review. A reference ingest (repository role
+  `reference`) of the same project is never refused. The check needs the recorded commit in the new checkout; a shallow
+  clone passes unchecked, so name `--repo-key <existing>` yourself when you know it is the same
+  codebase.
+- **Metadata-only files are not reopened.** Churn or CVE-history that moved on identical bytes
+  changes ranking only: the file keeps its classification, is not counted as changed, and carry
+  judges it like any unchanged file.
+- **Read the carry summary before applying.** `kept` files will hold a current attempt labelled
+  `carried_from_generation`. `refused` gives each refused file one reason (`by_reason`); each is
+  owed a normal attempt. `owed` is every current file with no accounted terminal attempt (new,
+  changed, renamed, refused, never queued), each row with its `owed_reason`. A kept file whose
+  carried review recorded a finding that still reads stale counts only once that finding is
+  current: it is kept (`kept_pending_rebind`) and also owed with `owed_reason:
+  finding_not_current`, and its row names the `finding rebind` or `finding verify` that clears it.
+  A file whose current attempt is done but does not count (a kept review whose finding was killed,
+  merged or linked as a variant) is owed with `owed_reason: reanalysis_required`; its row names
+  the `code-dispatch reanalyze` that re-reviews it, and the summary prints those commands beside
+  the owed queue. The owed queue leaves both kinds out: it holds only files an initial
+  `code-dispatch queue` accepts. `dependents` lists kept files with an import or call edge into a
+  changed file: a pointer for a directed re-review where you judge it worthwhile, never an
+  obligation. `threat_model.carry_allowed` says whether the earlier model may be re-recorded.
+  `stale_planning_artifacts` names the Phase 1 artifacts that exist only for the earlier
+  generation. `variants_stale` and `fuzz_stale` count Phase 3 variant checks and Phase 4 fuzz work
+  that do not carry and are owed again in their phases. Each set prints a bounded sample and its
+  `full_list`; `code-carry --list <set>` pages the rest. `vigil assess contract code-carry` owns
+  the summary and set shapes.
+- **A repository-wide refusal has a structured cause.** `indexer_changed` means the structural
+  indexer differs between the two indexes (a Vigil upgrade), so callable identities cannot be
+  matched and nothing carries. `index_unrecorded` means the replaced generation lacks a recorded
+  index or a per-file tier or review-identity stamp (`cause: predates_recording`, a generation
+  promoted before Vigil recorded them, or `index_never_synced`), so nothing carries from it
+  either; without the tier stamps its threat model cannot carry. `boundary_changed` means the admission boundary moved; carry still
+  proceeds for every file whose admission did not change.
+- **Applying writes the hand-off files.** The apply writes `summary.json` and `owed-queue.json`
+  under `tools/analysis-state/refresh/<repo-id>/<generation>/`. Continue with
+  `agent/phases/code-phase-1-classify-map.md` "Refresh: delta dispatch", then route stale findings
+  per `agent/operator-core-code.md` "Source confirmation".
+
+The refresh is done when `vigil assess code-coverage --require-transition-ready hunt` reports the
+active generation's index, threat model, classifications and queue complete. Then continue the
+phase the track is in.
 
 ---
 

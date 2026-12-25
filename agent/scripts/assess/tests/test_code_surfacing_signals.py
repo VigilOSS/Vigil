@@ -14,6 +14,7 @@ something the operator needs, and the CLI drops it on the floor.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -516,100 +517,58 @@ def test_coverage_names_by_path_as_the_wave_planning_read(capsys):
     assert "code-coverage --by-path" in capsys.readouterr().out
 
 
-def test_inherited_from_is_a_read_labelled_as_inherited(monkeypatch, tmp_path, capsys):
-    """Unchanged-hash files keep a readable prior verdict; never a currency claim."""
-    requested: list[str] = []
-
-    class _Client(StubClient):
-        def get(self, endpoint: str):
-            requested.append(endpoint)
-            return {
-                "origin_generation": 3,
-                "active_generation": 4,
-                "total": 2,
-                "offset": 0,
-                "count": 2,
-                "has_more": False,
-                "files": [
-                    {
-                        "file_id": 7,
-                        "file_path": "src/auth/login.py",
-                        "repo_id": 1,
-                        "repo_key": "acme-api",
-                        "classification": "critical",
-                        "file_hash_unchanged": True,
-                        "inherited": True,
-                        "origin_generation": 3,
-                        "disposition": "clean",
-                        "recorded_at": "2026-10-01T00:00:00Z",
-                    },
-                    {
-                        "file_id": 8,
-                        "file_path": "src/auth/session.py",
-                        "repo_id": 1,
-                        "classification": "high",
-                        "file_hash_unchanged": True,
-                        "inherited": True,
-                        "origin_generation": 3,
-                        "disposition": "finding",
-                        "recorded_at": "2026-10-02T00:00:00Z",
-                    },
-                ],
-            }
-
-    monkeypatch.setattr(code_coverage, "AssessmentClient", _Client)
-    monkeypatch.setattr(
-        code_coverage,
-        "load_config",
-        lambda engagement_dir: SimpleNamespace(
-            base_url="http://example.test",
-            engagement_key="eng",
-            engagement_dir=str(engagement_dir),
-        ),
+def test_coverage_labels_carried_reviews_beside_analyzed(capsys):
+    """A review `code-carry` copied forward counts, and says where it came from."""
+    code_coverage._print_coverage(
+        {
+            "total_files": 4,
+            "analyzed_carried": 3,
+            "by_classification": {
+                "critical": {"count": 2, "analyzed": 2, "analyzed_carried": 2},
+                "high": {"count": 2, "analyzed": 1, "analyzed_carried": 1},
+            },
+            "repo_progress": [
+                {"repo_id": 3, "name": "acme-api", "admitted_files": 4, "queued_files": 4,
+                 "finished_files": 3, "reviewed_files": 3, "analyzed_carried": 3,
+                 "queue_lanes": {"done": 4}},
+            ],
+        }
     )
 
-    code_coverage.run(
-        SimpleNamespace(
-            engagement_dir=str(tmp_path),
-            repo_id=None,
-            inherited_from=3,
-            by_path=False,
-            depth=None,
-            path_prefix=None,
-            limit=None,
-            offset=None,
-            as_json=False,
-            cwe_matrix=False,
-            require_gate_pass=False,
-            require_transition_ready=None,
-            debt_paths=False,
-        )
-    )
-
-    assert requested == ["code/coverage/inherited?generation=3"]
     out = capsys.readouterr().out
-    assert "inherited" in out.lower()
-    assert "generation 3" in out
-    assert "src/auth/login.py" in out and "clean" in out
-    assert "src/auth/session.py" in out and "finding" in out
-    # A path alone does not identify a file when several repositories are read.
-    assert "acme-api" in out
-    # A read, never a currency claim: it must not read as satisfying the gate.
-    assert "does not satisfy" in out or "not current" in out
+    assert re.search(r"critical\s*:\s+2 files \|\s+2 analyzed \(2 carried\)", out)
+    assert re.search(r"high\s*:\s+2 files \|\s+1 analyzed \(1 carried\)", out)
+    assert "3 reviewed (3 carried)" in out
+    assert "carried_from_generation" in out and "code-carry" in out
 
 
-def test_inherited_from_cannot_combine_with_the_by_path_view(capsys):
-    with pytest.raises(SystemExit) as excinfo:
-        code_coverage._refuse_misplaced_by_path_options(
-            SimpleNamespace(
-                by_path=True, inherited_from=3, cwe_matrix=False,
-                require_gate_pass=False, require_transition_ready=None,
-                debt_paths=False,
-            )
-        )
+def test_the_matrix_and_by_path_views_label_carried_reviews(capsys):
+    code_coverage._print_cwe_matrix([
+        {"file_path": "src/auth/login.py", "classification": "critical",
+         "applicable_families": ["injection"], "cwe_coverage": [{"family": "injection", "effort": 80}],
+         "carried_from_generation": 4},
+        {"file_path": "src/auth/session.py", "classification": "high",
+         "applicable_families": ["injection"], "cwe_coverage": [{"family": "injection", "effort": 60}],
+         "carried_from_generation": None},
+    ])
+    matrix = capsys.readouterr().out
+    carried = matrix.split("Carried Reviews", 1)[1]
+    assert "src/auth/login.py (critical): carried from generation 4" in carried
+    assert "session.py" not in carried
 
-    assert excinfo.value.code == 2
-    assert "--inherited-from" in capsys.readouterr().err
+    code_coverage._print_coverage_by_path({
+        "depth": 2, "total": 1, "offset": 0,
+        "directories": [{
+            "repo_key": "acme-api", "path": "src/auth", "files": 2, "loc": 10,
+            "by_classification": {"critical": {"count": 1, "analyzed": 1, "analyzed_carried": 1}},
+            "analyzed_carried": 1, "by_status": {"analyzed": 2},
+        }],
+    })
+    by_path = capsys.readouterr().out
+    header, row = by_path.splitlines()[1:3]
+    assert "CARRIED" in header
+    assert row.split()[header.split().index("CARRIED")] == "1"
+    assert "CARRIED =" in by_path
 
 
 def test_classify_refuses_a_skip_reason_outside_the_standard_set(

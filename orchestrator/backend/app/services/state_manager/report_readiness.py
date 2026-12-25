@@ -31,11 +31,13 @@ from .cvss import CvssVectorError, base_score
 from .findings import (
     _claim_review_status,
     code_snapshot_attestation_status,
+    finding_code_snapshot_metadata,
     finding_code_snapshot_status,
     is_file_finding,
     load_code_repo_snapshot_states,
 )
 from .finding_snapshots import (
+    StaleReasonReads,
     closest_snapshot_path,
     code_snapshot_binding,
     namesakes_list_read,
@@ -1308,6 +1310,13 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
     snapshot_statuses: dict[str, str] = {}
     with _common.get_connection() as connection:
         repo_states = load_code_repo_snapshot_states(connection, engagement.id)
+        # Why each reportable stale finding is stale, read once for all of them.
+        stale_reads = StaleReasonReads.load(
+            connection,
+            engagement.id,
+            [row for row in candidate_records if row.get("workflow_status") in reportable_statuses],
+            repo_states,
+        )
         for row in candidate_records:
             snapshot_status = finding_code_snapshot_status(
                 connection,
@@ -1342,17 +1351,36 @@ def report_readiness(engagement_id: int) -> dict[str, Any]:
                 ))
             if snapshot_status not in {"stale", "unbound"}:
                 continue
+            stale_reason = (
+                finding_code_snapshot_metadata(
+                    connection, engagement.id, row, repo_states=repo_states,
+                    reads=stale_reads,
+                )["stale_reason"]
+                if snapshot_status == "stale" else None
+            )
+            slug = str(row.get("slug", ""))
             blockers.append(_item(
                 "finding_code_snapshot",
                 "reportable finding is not bound to the current verified "
-                    f"repository snapshot: {snapshot_status}; re-review it and "
-                    f"run `vigil assess finding verify {row.get('slug', '')} ...` with "
-                    "current provenance.code_snapshot, "
+                    f"repository snapshot: {snapshot_status}"
+                    + (f" ({stale_reason})" if stale_reason else "")
+                    + "; "
+                    + (
+                        "its cited source is byte-identical, so an independent "
+                        "verifier may rebind it without a new verdict: `vigil assess "
+                        f"finding rebind {slug} --agent-id <verifier> "
+                        "--proof-receipt-id <source observation>` (`vigil assess "
+                        "contract finding rebind`); otherwise "
+                        if stale_reason == "cited_source_unchanged" else ""
+                    )
+                    + f"re-review it and run `vigil assess finding verify {slug} ...` "
+                    "with current provenance.code_snapshot, "
                     "with fresh proof receipts for a terminal status "
                     "(confirmed, downgraded, false_positive)",
-                slug=row.get("slug", ""),
+                slug=slug,
                 title=row.get("title", ""),
                 snapshot_status=snapshot_status,
+                stale_reason=stale_reason,
             ))
         blockers.extend(
             _details_citation_blockers(connection, engagement.id, candidates)

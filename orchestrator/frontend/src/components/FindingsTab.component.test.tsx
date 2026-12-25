@@ -619,6 +619,28 @@ describe("finding investigation workspace", () => {
     expect(within(source).getByText("return account.name();")).toBeTruthy();
   });
 
+  it("says why a stale source binding is stale, beside the pill and in the source facts", async () => {
+    workspace({
+      canonical_location: "file:src/account.py:42",
+      code_snapshot_status: "stale",
+      code_snapshot_stale_reason: "cited_source_unchanged",
+    });
+
+    const source = (await screen.findByRole("heading", { name: "Source & root cause" })).parentElement!;
+    expect(within(source).getByText("Source stale · Cited source unchanged")).toBeTruthy();
+    const pill = screen.getAllByText("Source stale").map((label) => label.closest(".ui-status-group")).find(Boolean) as HTMLElement;
+    expect(within(pill).getByText("Cited source unchanged")).toBeTruthy();
+    expect(pill.querySelector(".ui-status")?.getAttribute("title")).toMatch(/^Cited source unchanged: .*no earlier proof becomes current/);
+  });
+
+  it("names no stale reason on a current source binding", async () => {
+    workspace({ canonical_location: "file:src/account.py:42", code_snapshot_status: "current", code_snapshot_stale_reason: null });
+
+    const source = (await screen.findByRole("heading", { name: "Source & root cause" })).parentElement!;
+    expect(within(source).getByText("Source current")).toBeTruthy();
+    expect(screen.queryByText(/Cited source/)).toBeNull();
+  });
+
   const variance = (id: number, over = {}) => ({
     id, transition_id: id, normal_band: "medium", chosen_severity: "low", actor: `vulnerability-analyst:ver-${id}`,
     reason: `Reason ${id}: program priority follows demonstrated impact.`, proof_receipt_id: 40 + id, created_at: "2026-10-02T12:00:00Z", ...over,

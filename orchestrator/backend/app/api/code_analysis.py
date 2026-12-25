@@ -20,11 +20,13 @@ from ..db import get_connection
 from ..services import code_analysis
 from ..services import code_analysis_support
 from ..services import code_fuzz_completion
+from ..services import code_generation_carry
 from ..services.code_analysis_support import (
     STREAMING_FALLBACK_UNAVAILABLE_BASELINE,
     TOP_LEVEL_CALLABLE_NAME,
 )
 from ..services.engagements import get_engagement_or_404
+from ..services.state_manager.finding_snapshots import CODE_SNAPSHOT_STALE_REASONS
 from ..services.events import create_event_for_engagement
 from ..ws import broadcaster
 
@@ -875,14 +877,29 @@ class ThreatModelRecordRequest(BaseModel):
     repo_id: StrictPositiveId
     repo_generation: int = Field(ge=1)
     source_manifest_digest: str = Field(pattern=_SHA256_PATTERN)
-    threat_model: dict[str, Any]
+    # An authored model, or `carried_from_generation` to re-record the model of
+    # an earlier generation for the active one (`code-record threat-model
+    # --carried-from G`); exactly one of the two.
+    threat_model: dict[str, Any] | None = None
+    carried_from_generation: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def _one_source(self) -> ThreatModelRecordRequest:
+        if (self.threat_model is None) == (self.carried_from_generation is None):
+            raise ValueError(
+                "send exactly one of threat_model (an authored model) or "
+                "carried_from_generation (re-record that generation's model)"
+            )
+        return self
 
     @field_validator("threat_model")
     @classmethod
-    def _not_the_request_envelope(cls, value: dict[str, Any]) -> dict[str, Any]:
+    def _not_the_request_envelope(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
         # A model holding a nested `threat_model` beside the request's identity
         # keys is the whole request pasted into this field; stored as sent, the
         # real model would sit one level down, where nothing reads it.
+        if value is None:
+            return value
         envelope = sorted(
             key for key in ("repo_id", "repo_generation", "source_manifest_digest")
             if key in value
@@ -1197,15 +1214,129 @@ async def stage_repo_refresh_files(
 async def commit_repo_refresh(
     engagement_key: str, repo_id: int, request: CodeRepoRefreshCommitRequest
 ) -> dict[str, Any]:
-    return await _code_mutation(
-        engagement_key,
-        "repo_refresh_committed",
-        lambda engagement_id: code_analysis.commit_code_repo_refresh(
+    def commit(engagement_id: int) -> dict[str, Any]:
+        receipt = code_analysis.commit_code_repo_refresh(
             engagement_id,
             repo_id,
             refresh_token=request.refresh_token,
             manifest_complete=request.manifest_complete,
+        )
+        # The replaced generation's attempts that were terminal at promotion,
+        # which `code-carry` judges; 0 when the generation did not change.
+        prospect = (
+            code_generation_carry.carry_prospect(engagement_id, repo_id)
+            if receipt["generation_changed"] else None
+        )
+        return {
+            **receipt,
+            "carry_candidates": int(prospect["prior_terminal_attempts"]) if prospect else 0,
+        }
+
+    return await _code_mutation(engagement_key, "repo_refresh_committed", commit)
+
+
+class CodeCarryRequest(BaseModel):
+    """`code-carry`: preview or apply carrying byte-identical review forward."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Defaults to the generation before the active one.
+    from_generation: int | None = Field(default=None, ge=1)
+    dry_run: bool
+    # The dispatch recording the apply, else the operator (`recorded_by`).
+    agent_id: str | None = Field(default=None, max_length=256)
+
+
+CodeCarrySet: TypeAlias = Literal[code_generation_carry.CARRY_SETS]  # type: ignore[valid-type]
+# A carry refusal reason filters `set=refused`, an owed reason `set=owed`, a
+# stale reason `set=findings`; `carry_page` refuses any other pairing with a
+# 400 naming each set's values.
+CodeCarryReason: TypeAlias = Literal[  # type: ignore[valid-type]
+    code_generation_carry.CARRY_REFUSAL_REASONS
+    + code_generation_carry.OWED_REASONS
+    + CODE_SNAPSHOT_STALE_REASONS
+]
+
+
+@router.post("/repos/{repo_id}/carry")
+async def carry_repo_review(
+    engagement_key: str, repo_id: int, request: CodeCarryRequest
+) -> dict[str, Any]:
+    if request.dry_run:
+        return await _code_mutation(
+            engagement_key,
+            None,
+            lambda engagement_id: code_generation_carry.carry_repository_review(
+                engagement_id,
+                repo_id,
+                from_generation=request.from_generation,
+                dry_run=True,
+                agent_id=request.agent_id,
+            ),
+        )
+    return await _code_mutation(
+        engagement_key,
+        "generation_carry",
+        lambda engagement_id: code_generation_carry.carry_repository_review(
+            engagement_id,
+            repo_id,
+            from_generation=request.from_generation,
+            dry_run=False,
+            agent_id=request.agent_id,
         ),
+        audit=lambda engagement_id, record: _audit_code_mutation(
+            engagement_id,
+            title=(
+                f"Carried review from generation {record['from_generation']} to "
+                f"{record['to_generation']}"
+            ),
+            action="code_generation_carry",
+            actor_name=request.agent_id or "vigil-assess",
+            result=(
+                f"repo {record['repo_id']}: kept {record['review']['kept']}, refused "
+                f"{record['review']['refused']['total']}, owed {record['review']['owed']['total']}"
+            ),
+            metadata={
+                "repo_id": record["repo_id"],
+                "run_id": record["run_id"],
+                "from_generation": record["from_generation"],
+                "to_generation": record["to_generation"],
+                "review": record["review"],
+            },
+        ),
+        broadcast_payload=lambda record: {
+            "repo_id": record["repo_id"],
+            "run_id": record["run_id"],
+            "from_generation": record["from_generation"],
+            "to_generation": record["to_generation"],
+            "review": record["review"],
+        },
+    )
+
+
+@router.get("/repos/{repo_id}/carry")
+def get_repo_carry_set(
+    engagement_key: str,
+    repo_id: int,
+    set_name: CodeCarrySet = Query(alias="set"),
+    from_generation: int | None = Query(default=None, ge=1),
+    reason: CodeCarryReason | None = Query(default=None),
+    limit: int = Query(
+        default=code_generation_carry.DEFAULT_CARRY_PAGE,
+        ge=1,
+        le=code_generation_carry.MAX_CARRY_PAGE,
+    ),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    engagement = get_engagement_or_404(engagement_key)
+    return code_generation_carry.carry_page(
+        engagement.id,
+        repo_id,
+        from_generation=from_generation,
+        set_name=set_name,
+        reason=reason,
+        limit=limit,
+        offset=offset,
     )
 
 
@@ -1480,10 +1611,8 @@ async def bulk_structural_metadata(
     engagement_key: str,
     request: BulkStructuralMetadataRequest,
 ) -> dict[str, Any]:
-    return await _code_mutation(
-        engagement_key,
-        "structural_metadata",
-        lambda engagement_id: code_analysis.bulk_update_structural_metadata(
+    def sync(engagement_id: int) -> dict[str, Any]:
+        result = code_analysis.bulk_update_structural_metadata(
             engagement_id,
             repo_id=request.repo_id,
             repo_generation=request.repo_generation,
@@ -1497,8 +1626,17 @@ async def bulk_structural_metadata(
             artifact_truncated_file_paths=request.artifact_truncated_file_paths,
             analysis_status_counts=request.analysis_status_counts.model_dump(),
             updates=[u.model_dump(exclude_unset=True) for u in request.updates],
-        ),
-    )
+        )
+        # What `code-carry` has to judge now that this generation's index is
+        # synced, so `code-index sync` names the next step from the backend.
+        return {
+            **result,
+            "carry_prospect": code_generation_carry.carry_prospect(
+                engagement_id, request.repo_id
+            ),
+        }
+
+    return await _code_mutation(engagement_key, "structural_metadata", sync)
 
 
 # ---------------------------------------------------------------------------
@@ -2362,6 +2500,34 @@ def list_fuzz_campaign_receipts(
 
 @router.post("/threat-model")
 async def create_threat_model(engagement_key: str, request: ThreatModelRecordRequest) -> dict[str, Any]:
+    if request.carried_from_generation is not None:
+        carried_from = request.carried_from_generation
+        return await _code_mutation(
+            engagement_key,
+            "threat_model",
+            lambda engagement_id: code_generation_carry.record_carried_threat_model(
+                engagement_id,
+                request.repo_id,
+                repo_generation=request.repo_generation,
+                source_manifest_digest=request.source_manifest_digest,
+                carried_from_generation=carried_from,
+            ),
+            audit=lambda engagement_id, record: _audit_code_mutation(
+                engagement_id,
+                title=f"Threat model carried from generation {carried_from}",
+                action="code_threat_model_carry",
+                result=(
+                    f"repo {request.repo_id} generation {request.repo_generation} "
+                    f"carries the model of generation {carried_from}"
+                ),
+                metadata={
+                    "repo_id": request.repo_id,
+                    "repo_generation": request.repo_generation,
+                    "carried_from_generation": carried_from,
+                },
+            ),
+        )
+    threat_model = request.threat_model or {}
     return await _code_mutation(
         engagement_key,
         "threat_model",
@@ -2370,7 +2536,7 @@ async def create_threat_model(engagement_key: str, request: ThreatModelRecordReq
             repo_id=request.repo_id,
             repo_generation=request.repo_generation,
             source_manifest_digest=request.source_manifest_digest,
-            threat_model=request.threat_model,
+            threat_model=threat_model,
         ),
     )
 
@@ -2487,43 +2653,6 @@ def get_coverage(
     if detail == "cwe":
         return code_analysis.code_coverage_cwe_detail(engagement.id, repo_id=repo_id)
     return code_analysis.code_coverage_summary(engagement.id, repo_id=repo_id)
-
-
-@router.get("/coverage/inherited")
-def get_inherited_coverage(
-    engagement_key: str,
-    generation: int = Query(
-        ge=1,
-        description=(
-            "A superseded source generation to inherit verdicts from. Each"
-            " uncovered current file whose bytes are unchanged since that"
-            " generation is listed with the verdict it carried there, labelled"
-            " `inherited`. This read never makes a verdict current and never"
-            " satisfies the coverage gate."
-        ),
-    ),
-    repo_id: int | None = Query(default=None),
-    path_prefix: list[CodePathScope] | None = Query(
-        default=None,
-        max_length=MAX_PATH_SCOPE_VALUES,
-        description="Repeatable; a repository-relative directory or file path matched by whole segments.",
-    ),
-    limit: int = Query(
-        default=code_analysis.MAX_INHERITED_COVERAGE_PAGE,
-        ge=1,
-        le=code_analysis.MAX_INHERITED_COVERAGE_PAGE,
-    ),
-    offset: int = Query(default=0, ge=0),
-) -> dict[str, Any]:
-    engagement = get_engagement_or_404(engagement_key)
-    return code_analysis.code_coverage_inherited(
-        engagement.id,
-        generation=generation,
-        repo_id=repo_id,
-        path_prefix=path_prefix,
-        limit=limit,
-        offset=offset,
-    )
 
 
 @router.get("/coverage/by-path")

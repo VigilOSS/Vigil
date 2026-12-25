@@ -668,7 +668,20 @@ def register(subparsers) -> None:
     p.add_argument(
         "--dry-run",
         action="store_true",
-        help="Read and hash all admitted and excluded files, then compare the scanned manifest with the active backend generation without staging or committing it. This is a full content scan, not a cheap selection preview.",
+        help="Read and hash all admitted and excluded files, then compare the scanned manifest with the active backend generation without staging or committing it, printing each refresh set counted (unchanged, changed, metadata-only, renamed, new, retired) and any processing analysis leases. This is a full content scan, not a cheap selection preview.",
+    )
+    p.add_argument(
+        "--json", dest="as_json", action="store_true",
+        help="With --dry-run: print the backend's refresh preview, every path of every set, as JSON",
+    )
+    p.add_argument(
+        "--new-repo", action="store_true",
+        help=(
+            "Create a separate repository even though this Git checkout shares history with an "
+            "analysis repository of the engagement (ingest refuses that by default and names "
+            "the --repo-key that refreshes the existing one; a --role reference ingest is not "
+            "refused, and a source without Git history is never compared)"
+        ),
     )
     p.set_defaults(func=run)
 
@@ -1940,6 +1953,12 @@ def _git_security_files(repo_path: str, history_args: list[str] | None = None) -
 
 
 def run(args) -> None:
+    if getattr(args, "as_json", False) and not getattr(args, "dry_run", False):
+        print(
+            "ERROR: --json prints the refresh preview and requires --dry-run",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     default_language = _validated_default_language(
         getattr(args, "default_language_for_unknown", None)
     )
@@ -1988,6 +2007,20 @@ def run(args) -> None:
         sys.exit(1)
     engagement_dir = Path(engagement_value) if engagement_value else Path(repo_path)
     snapshots_root = engagement_dir / "tools" / "analysis-state" / "code-snapshots"
+    if source_kind == "git" and (
+        args.repo_key is None or getattr(args, "new_repo", False)
+    ):
+        assert git_path is not None
+        _refuse_a_second_checkout(
+            cfg, args, repo_path=repo_path, git_path=git_path, repo_key=repo_key,
+        )
+    elif source_kind != "git" and getattr(args, "new_repo", False):
+        print(
+            "NOTE code-ingest: --new-repo has no effect on a source without Git history: "
+            "ingest compares only Git checkouts with the engagement's repositories, and "
+            "this one's repository is the one its repo key names",
+            file=sys.stderr,
+        )
 
     # Collect Git-derived ranking metadata through the same trusted executable
     # boundary used for provenance.
@@ -2144,7 +2177,10 @@ def run(args) -> None:
             preview = client.post(
                 "code/repos/refresh/preview", {"repo_key": repo_key, "files": files}
             )
-        print(json.dumps(preview, indent=2, ensure_ascii=False))
+        if getattr(args, "as_json", False):
+            print(json.dumps(preview, indent=2, ensure_ascii=False))
+            return
+        _print_refresh_preview(preview, repo_name=repo_name, repo_key=repo_key)
         return
 
     assert builder is not None
@@ -2350,6 +2386,7 @@ def run(args) -> None:
     print(f"Snapshot digest: {snapshot.snapshot_digest}")
     print(f"Source manifest digest: {committed_digest}")
     print(f"Repository generation: {repo_generation}")
+    carry_owed = _print_refresh_receipt(commit, repo_generation)
     role_note = (
         "" if committed_role == "analysis"
         else " (indexed and citable; no coverage, queue or readiness obligation)"
@@ -2397,6 +2434,8 @@ def run(args) -> None:
         f"{shlex.quote(str(snapshot.source_path))}"
     )
     print(f"  vigil assess code-index sync --repo-id {repo_id}")
+    if carry_owed and committed_role == "analysis":
+        print(f"  vigil assess code-carry --repo-id {repo_id} --dry-run")
     if committed_role == "analysis":
         for line in _classify_map_next_steps(cfg):
             print(f"  {line}")
@@ -2406,6 +2445,196 @@ def run(args) -> None:
     _warn_identical_content(
         identical, repo_id=repo_id, repo_key=repo_key, repo_path=repo_path, admitted=len(files)
     )
+
+
+# Paths each refresh set names in the human dry-run before saying how many more.
+_PREVIEW_SAMPLE_PATHS = 5
+# The refresh sets in the order every refresh summary prints them: (label,
+# preview key, commit-receipt key, meaning).
+_REFRESH_SETS = (
+    ("unchanged", "unchanged", "unchanged", "identical bytes"),
+    ("changed", "changed", "changed", "bytes differ: review reopens"),
+    ("metadata-only", "metadata_only", "metadata_only",
+     "identical bytes; churn/CVE-history ranking moved (no review reopens)"),
+    ("renamed", "renamed", "renamed", "identical bytes at a new path"),
+    ("new", "added", "inserted", "admitted for the first time"),
+    ("retired", "removed", "retired", "no longer admitted"),
+)
+
+
+def _preview_path(entry: object) -> str:
+    if isinstance(entry, dict):
+        return f"{entry.get('from', '?')} -> {entry.get('to', '?')}"
+    return str(entry)
+
+
+def _print_refresh_preview(preview: object, *, repo_name: str, repo_key: str) -> None:
+    """The dry run's refresh sets, each counted in full with sample paths.
+
+    `--json` prints every path; open analysis leases are warned about because
+    a commit that advances the generation is refused while any is processing.
+    """
+    sets = preview if isinstance(preview, dict) else {}
+    print(f"\n=== Refresh preview: {repo_name} (repo_key {repo_key}) ===")
+    for label, key, _receipt_key, meaning in _REFRESH_SETS:
+        entries = sets.get(key) if isinstance(sets.get(key), list) else []
+        print(f"  {label:<14} {len(entries):>7,}  {meaning}")
+        if key == "unchanged":
+            if entries:
+                print("      (counted only; every path: re-run with --dry-run --json)")
+            continue
+        for entry in entries[:_PREVIEW_SAMPLE_PATHS]:
+            print(f"      {_preview_path(entry)}")
+        omitted = len(entries) - _PREVIEW_SAMPLE_PATHS
+        if omitted > 0:
+            print(f"      ... {omitted:,} more not shown: re-run with --dry-run --json")
+    leases = sets.get("open_leases") if isinstance(sets.get("open_leases"), dict) else {}
+    total = int(leases.get("total") or 0)
+    if total:
+        holders = "; ".join(
+            f"queue item {row.get('queue_item_id', '?')} ({row.get('file_path', '?')}) held by "
+            f"{row.get('agent_name', '?')}"
+            for row in leases.get("rows") or [] if isinstance(row, dict)
+        )
+        omitted = int(leases.get("rows_omitted") or 0)
+        more = f"; {omitted:,} more" if omitted else ""
+        print(
+            f"WARN code-ingest: {total:,} processing analysis lease(s) on this repository: "
+            f"{holders}{more}. A refresh that changes the source is refused until each ends "
+            f"or is recovered; list them with `{leases.get('full_list', '')}`",
+            file=sys.stderr,
+        )
+
+
+def _print_refresh_receipt(commit: object, repo_generation: int) -> bool:
+    """Print the Refresh block from the commit receipt; True when code-carry has work.
+
+    A first ingest has nothing to compare and prints none. `carry_candidates`
+    counts the replaced generation's terminal attempts, so code-carry has work
+    only when it is positive. A commit whose response was lost carries no
+    counts, so the block says so and the carry step is still named.
+    """
+    if repo_generation <= 1:
+        return False
+    if not isinstance(commit, dict):
+        print(
+            "Refresh: counts unavailable (the commit response was lost); "
+            "`vigil assess code-carry --repo-id <id> --dry-run` counts every set"
+        )
+        return True
+    if commit.get("generation_changed") is False:
+        print(f"Refresh: source unchanged; generation {repo_generation} kept")
+        return False
+    print(f"\nRefresh (generation {repo_generation - 1} -> {repo_generation}):")
+    for label, _key, receipt_key, meaning in _REFRESH_SETS:
+        value = commit.get(receipt_key)
+        count = f"{value:,}" if isinstance(value, int) and not isinstance(value, bool) else "?"
+        print(f"  {label:<14} {count:>7}  {meaning}")
+    candidates = commit.get("carry_candidates")
+    known = isinstance(candidates, int) and not isinstance(candidates, bool)
+    print(
+        f"  {'carry candidates':<16} {f'{candidates:,}' if known else '?':>5}  terminal "
+        f"attempts of generation {repo_generation - 1} that `code-carry` judges"
+    )
+    print()
+    return not known or candidates > 0
+
+
+def _git_root_commits(repo_path: str, git_path: str, revision: str = "HEAD") -> set[str]:
+    """The parentless commits *revision* descends from in this checkout's history.
+
+    Read through the trusted Git path (no repository config, no network); an
+    unknown revision has none.
+    """
+    result = _run_git(
+        repo_path, git_path, ["rev-list", "--max-parents=0", revision, "--"],
+        capture_output=True, text=True, timeout=_GIT_REV_LIST_TIMEOUT_SECONDS,
+    )
+    if result.returncode != 0:
+        return set()
+    return {line.strip() for line in result.stdout.splitlines() if line.strip()}
+
+
+_COMMIT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def _refuse_a_second_checkout(
+    cfg, args, *, repo_path: str, git_path: str, repo_key: str,
+) -> None:
+    """Refuse a derived new repo key for a checkout of an analysis repository's history.
+
+    The repo key is derived from the checkout path, so moving or re-cloning the
+    source would silently start a second repository that owes the whole review
+    again. An analysis repository whose recorded commit resolves in this
+    checkout to a shared root commit is the same project: name `--repo-key` to
+    refresh it, or `--new-repo` to separate deliberately. `--new-repo` is in
+    turn refused when the key already names a repository (that is a refresh).
+    A `--role reference` ingest is exempt: a reference baseline of the same
+    project is a deliberate second repository that owes no review.
+
+    The comparison fails open: when an analysis repository's recorded commit
+    does not resolve in this checkout (a shallow clone, or commits the earlier
+    checkout never pushed), nothing ties the two, and a new repository starts.
+    """
+    with AssessmentClient(cfg.base_url, cfg.engagement_key) as client:
+        repos = client.get("code/repos")
+    repos = [repo for repo in repos if isinstance(repo, dict)] if isinstance(repos, list) else []
+    existing = next((repo for repo in repos if repo.get("repo_key") == repo_key), None)
+    if getattr(args, "new_repo", False):
+        if existing is not None:
+            print(
+                f"Cannot ingest repository: --new-repo asks for a separate repository, but repo "
+                f"key {repo_key} already names repository {existing.get('id')}. Omit --new-repo "
+                "to refresh it, or pass a different --name or --repo-key",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        return
+    if existing is not None or getattr(args, "role", None) == "reference":
+        return
+    candidates = [
+        repo for repo in repos
+        if (repo.get("repo_role") or "analysis") == "analysis"
+        and repo.get("source_kind") == "git"
+        and _COMMIT_ID.fullmatch(str(repo.get("commit_hash") or ""))
+    ]
+    if not candidates:
+        return
+    try:
+        roots = _git_root_commits(repo_path, git_path)
+        # A recorded commit this checkout does not hold resolves to no roots
+        # and matches nothing: fail open (see the docstring).
+        matches = [
+            repo for repo in candidates
+            if roots and roots & _git_root_commits(repo_path, git_path, str(repo["commit_hash"]))
+        ]
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(
+            f"NOTE code-ingest: could not compare this checkout's Git history with the "
+            f"engagement's repositories ({exc}); if it is a new checkout of one of them, "
+            "re-run with --repo-key <its key> to refresh it",
+            file=sys.stderr,
+        )
+        return
+    if not matches:
+        return
+    named = "; ".join(
+        f"repository {repo.get('id')} {repo.get('repo_key')} (ingested from "
+        f"{repo.get('source_origin_path') or 'an unrecorded path'} at commit "
+        f"{str(repo.get('commit_hash'))[:12]})"
+        for repo in matches
+    )
+    first = matches[0]
+    print(
+        f"Cannot ingest repository: this checkout shares Git history with {named}, but its "
+        f"path derives the new repo key {repo_key}, which would start a second repository "
+        "owing the whole review again. To refresh that repository from this checkout: "
+        f"vigil assess code-ingest {shlex.quote(repo_path)} --repo-key "
+        f"{shlex.quote(str(first.get('repo_key')))}. To create a separate repository "
+        f"deliberately: vigil assess code-ingest {shlex.quote(repo_path)} --new-repo",
+        file=sys.stderr,
+    )
+    sys.exit(1)
 
 
 def _identical_content_repos(client, repo_id: int) -> list[dict[str, object]] | str:

@@ -50,6 +50,7 @@ import {
   humanizeStatus,
   severityColor,
   severityLabel,
+  statusEntry,
   statusLabel,
   type SortDirection,
   type SortKind,
@@ -398,8 +399,25 @@ function hasSubmissionStatus(status: string | undefined | null): boolean {
 }
 
 // Source binding of a code finding to the repository generation under review.
-function SourceSnapshotPill({ status, size = "md" }: { status: string; size?: "sm" | "md" }) {
-  return <StatusPill domain="finding-source-snapshot" value={status} size={size} />;
+// A stale binding names why on hover, and beside the pill where `showReason` asks.
+function SourceSnapshotPill({ status, staleReason, showReason = false, size = "md" }: { status: string; staleReason?: string | null; showReason?: boolean; size?: "sm" | "md" }) {
+  const reason = status === "stale" && staleReason ? statusEntry("finding-source-stale-reason", staleReason) : null;
+  return (
+    <StatusPill
+      domain="finding-source-snapshot"
+      value={status}
+      size={size}
+      title={reason ? `${reason.label}: ${reason.meaning ?? ""}`.trim() : undefined}
+      reason={reason && showReason ? reason.label : undefined}
+    />
+  );
+}
+
+// The binding state with a stale binding's reason, as the detail view's key-value rows show it.
+function snapshotStateText(status: string | undefined, staleReason: string | null | undefined): string | undefined {
+  if (!status) return undefined;
+  const label = statusLabel("finding-source-snapshot", status);
+  return status === "stale" && staleReason ? `${label} · ${statusLabel("finding-source-stale-reason", staleReason)}` : label;
 }
 
 function plural(count: number, one: string, many = `${one}s`): string {
@@ -589,6 +607,7 @@ export type Derived = {
   evidence_ref?: string;
   source_repository_name?: string | null;
   code_snapshot_status?: "current" | "stale" | "unbound" | "not_applicable";
+  code_snapshot_stale_reason?: string | null;
   verification_audit?: AssessmentVerificationAudit;
   // derived
   details: FindingDetails;
@@ -1102,6 +1121,7 @@ export function FindingsTab({
         evidence_ref: isDetail(f) ? f.evidence_ref : undefined,
         source_repository_name: isDetail(f) ? f.source_repository_name : undefined,
         code_snapshot_status: isDetail(f) ? f.code_snapshot_status : undefined,
+        code_snapshot_stale_reason: isDetail(f) ? f.code_snapshot_stale_reason : undefined,
         verification_audit: isDetail(f) ? f.verification_audit : undefined,
         details,
         provenance,
@@ -2142,7 +2162,7 @@ function RootCauseGroupCard({
           <SeverityTag severity={group.root.severity} title={`Root severity: ${severityLabel(group.root.severity)}`} />
           {siblingOutranksRoot && <span className="meta-text group-highest-severity">Highest in group: {severityLabel(group.highestSeverity)}</span>}
           {group.root.code_snapshot_status && group.root.code_snapshot_status !== "not_applicable" && (
-            <SourceSnapshotPill status={group.root.code_snapshot_status} />
+            <SourceSnapshotPill status={group.root.code_snapshot_status} staleReason={group.root.code_snapshot_stale_reason} />
           )}
           <span className="tag root" title={siblingTotal > group.siblings.length ? "The search and filters hide the other siblings of this root" : undefined}>
             {siblingTotal > group.siblings.length
@@ -2201,7 +2221,7 @@ function FindingMiniRow({
         {showRootCause && d.root_cause_role === "sibling" && d.root_cause_slug && <span className="tag root">Sibling of {d.root_cause_slug}</span>}
         {d.root_cause_effect === "eliminates_attack_path" && <span className="tag chain">Residual path</span>}
         {d.code_snapshot_status && d.code_snapshot_status !== "not_applicable" && (
-          <SourceSnapshotPill status={d.code_snapshot_status} size="sm" />
+          <SourceSnapshotPill status={d.code_snapshot_status} staleReason={d.code_snapshot_stale_reason} size="sm" />
         )}
         <StatusPill domain="finding-workflow" value={d.workflow_status} size="sm" />
         {hasSubmissionStatus(d.submission_status) && (
@@ -2411,7 +2431,7 @@ function Drawer({
             )}
             {!reviewRequestPending && <span className="finding-evidence-mode">{reviewFinding?.evidence_type?.replace(/-/g, " ") || "Evidence mode unrecorded"}</span>}
             {d.code_snapshot_status && d.code_snapshot_status !== "not_applicable" && (
-              <SourceSnapshotPill status={d.code_snapshot_status} />
+              <SourceSnapshotPill status={d.code_snapshot_status} staleReason={d.code_snapshot_stale_reason} showReason />
             )}
             {d.cwe_id && <span className="tag cwe">{d.cwe_id}</span>}
           </>
@@ -2585,7 +2605,7 @@ function OverviewPane({ engagementKey, d, receipts, receiptsLoading, proseMode, 
               <KV k="Source anchor" v={typeof d.details.source_anchor === "string" ? d.details.source_anchor : undefined} mono toast={toast} />
               <KV k="Entry point" v={d.entry_point} mono toast={toast} />
               <KV k="Sink" v={d.sink} mono toast={toast} />
-              <KV k="Snapshot state" v={d.code_snapshot_status || "Unrecorded"} />
+              <KV k="Snapshot state" v={snapshotStateText(d.code_snapshot_status, d.code_snapshot_stale_reason) || "Unrecorded"} />
               {d.taint_path?.length ? <details className="detail-disclosure"><summary>Recorded source path</summary><TaintFlow steps={d.taint_path} /></details> : <p className="finding-gap">No source path recorded.</p>}
               <a className="finding-relation-link" href={engagementHref(engagementKey, { tab: "code" })}>Open code workspace ↗</a>
             </>
@@ -2650,7 +2670,7 @@ function OverviewPane({ engagementKey, d, receipts, receiptsLoading, proseMode, 
           <KV k="Deduplication key" v={d.root_cause_key} mono />
           <KV k="Merged into" v={d.merged_into_slug ?? undefined} mono />
           <KV k="Evidence ref" v={d.evidence_ref} mono />
-          <KV k="Source binding" v={d.code_snapshot_status} />
+          <KV k="Source binding" v={snapshotStateText(d.code_snapshot_status, d.code_snapshot_stale_reason)} />
           <KV k="Source repo" v={d.provenance?.code_snapshot?.repo_id} mono />
           <KV k="Source generation" v={d.provenance?.code_snapshot?.repo_generation} mono />
           <KV k="Source manifest" v={d.provenance?.code_snapshot?.source_manifest_digest} mono toast={toast} />

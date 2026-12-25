@@ -529,6 +529,7 @@ def run(args) -> None:
             sys.exit(1)
 
         total_updated = 0
+        carry_steps: list[str] = []
         for payload in prepared:
             result = client.post(
                 "code/files/bulk-structural-metadata",
@@ -558,6 +559,7 @@ def run(args) -> None:
                     "durable state and do not retry automatically"
                 )
             total_updated += updated
+            carry_steps += _carry_steps(payload["repo_id"], result.get("carry_prospect"))
             # The bulk endpoint applies every submitted update or refuses the
             # batch, so nothing is ever skipped; the count stays in the line
             # because it is what the operator reads the result against.
@@ -576,5 +578,25 @@ def run(args) -> None:
     # repository owes no classification, so only an analysis repository has one.
     if analysis_selected:
         print("\nNext:")
-        for line in _classify_map_next_steps(cfg):
+        for line in [*carry_steps, *_classify_map_next_steps(cfg)]:
             print(f"  {line}")
+
+
+def _carry_steps(repo_id: int, prospect: object) -> list[str]:
+    """The `code-carry` preview, when the backend says the replaced generation left work.
+
+    `carry_prospect` on the sync response counts the replaced generation's
+    canonical attempts that were terminal at promotion; none, or an apply
+    already recorded, leaves nothing to carry.
+    """
+    if not isinstance(prospect, dict) or prospect.get("applied"):
+        return []
+    attempts = prospect.get("prior_terminal_attempts")
+    if not isinstance(attempts, int) or attempts < 1:
+        return []
+    return [
+        f"vigil assess code-carry --repo-id {repo_id} --dry-run",
+        f"  ({attempts} terminal attempt(s) of generation {prospect.get('from_generation')} "
+        "may carry to this generation; the preview counts what carries and what is owed, "
+        f"then `vigil assess code-carry --repo-id {repo_id}` applies it)",
+    ]

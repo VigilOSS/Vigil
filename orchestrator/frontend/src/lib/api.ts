@@ -191,6 +191,18 @@ export type FindingDetails = {
   [key: string]: unknown;
 };
 
+/**
+ * Why a code finding's source binding is stale, from the generation inventories:
+ * the cited file and its receipt anchors are byte-identical in the active
+ * generation, one of them changed, the cited file was renamed or retired, or the
+ * recorded binding names no verified earlier generation.
+ */
+export type CodeSnapshotStaleReason =
+  | "cited_source_unchanged"
+  | "cited_source_changed"
+  | "cited_file_removed"
+  | "binding_invalid";
+
 export type AssessmentFindingDetail = AssessmentFinding & {
   id: number;
   engagement_id?: number;
@@ -221,6 +233,8 @@ export type AssessmentFindingDetail = AssessmentFinding & {
   provenance: FindingProvenance;
   source_repository_name?: string | null;
   code_snapshot_status?: "current" | "stale" | "unbound" | "not_applicable";
+  /** Why a stale finding is stale (`finding_snapshots.py` CODE_SNAPSHOT_STALE_REASONS); null unless stale. */
+  code_snapshot_stale_reason?: CodeSnapshotStaleReason | null;
   code_snapshot_status_before?: string;
   submission_platform?: string;
   submission_ref?: string;
@@ -2081,7 +2095,10 @@ export type CodeCoverage = {
     name: string;
     admitted_files: number;
   }>;
-  by_classification: Record<string, { count: number; analyzed: number }>;
+  // `analyzed_carried` is the part of `analyzed` whose current review
+  // `code-carry` kept from an earlier source generation.
+  by_classification: Record<string, { count: number; analyzed: number; analyzed_carried?: number }>;
+  analyzed_carried?: number;
   by_status: Record<string, number>;
   findings_summary: {
     total_code_findings: number;

@@ -130,6 +130,13 @@ export function CodeFiles({ engagementKey, data, pending, refreshVersion, route 
                 })}
               </tbody>
             </table>
+            {(coverage.analyzed_carried ?? 0) > 0 && (
+              <p className="meta-text">
+                {(coverage.analyzed_carried ?? 0).toLocaleString()} of the reviewed{" "}
+                {coverage.analyzed_carried === 1 ? "file was" : "files were"} carried from an earlier source generation by
+                code-carry; the file list labels each one.
+              </p>
+            )}
             {Object.keys(coverage.by_status).length > 0 && (
               <p className="meta-text cv-states">
                 {Object.entries(coverage.by_status)

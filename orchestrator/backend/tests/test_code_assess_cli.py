@@ -608,7 +608,7 @@ def test_code_ingest_dry_run_reports_refresh_delta_without_staging(monkeypatch, 
     module.run(
         SimpleNamespace(
             repo_path=str(repo_path), name="demo", language=None, repo_key=None,
-            engagement_dir=tmp_path / "engagement", dry_run=True,
+            engagement_dir=tmp_path / "engagement", dry_run=True, as_json=True,
         )
     )
     assert posted == ["code/repos/refresh/preview"]
@@ -874,6 +874,11 @@ def test_code_ingest_limits_security_scan_for_large_histories(monkeypatch, capsy
         return set()
 
     class FakeClient(_FakeClientBase):
+        def get(self, endpoint: str):
+            # A derived key is checked against the registered repositories.
+            assert endpoint == "code/repos"
+            return []
+
         def post(self, endpoint: str, payload: dict):
             if endpoint == "code/repos/refresh/start":
                 return {"repo_id": 7, "refresh_token": "refresh-7"}

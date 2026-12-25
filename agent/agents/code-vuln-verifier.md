@@ -51,8 +51,11 @@ shows a less-trusted writer or the entry cites no reason, because a wrong entry 
 a real finding.
 
 If the findings to verify or the current Code Source Identity is missing or stale, stop and return
-a blocked handoff naming what needs a reingest, reindex or threat-model rebind. A stale or unbound
-finding is rebound only through `finding verify`, after you recheck the current sealed bytes. Any other gap, such as missing
+a blocked handoff naming what needs a reingest, reindex or threat-model rebind. A stale finding whose
+`code_snapshot_stale_reason` is `cited_source_unchanged` is rebound with `finding rebind` on your own
+source observation of the cited file's active bytes; it keeps its verdict, and no earlier proof
+becomes current (`vigil assess contract finding rebind`). Every other stale or unbound finding is
+rebound only through `finding verify`, after you recheck the current sealed bytes. Any other gap, such as missing
 chain context from the batch, goes in `coverage_gaps`; it is not a reason to wait.
 
 ## Verification Contract

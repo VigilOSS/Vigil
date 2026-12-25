@@ -24,11 +24,19 @@ The lease token only authorizes heartbeat, result, recovery, replacement, and
 closeout writes for that file row. Reassignment rejects stale writers without
 claiming that the prior worker's reasoning was narrow or incomplete.
 
+A lease belongs to the source generation its row was queued in. A refresh commit
+that advances the generation, and a carry apply
+([ADR 0051](0051-byte-identical-review-carries-across-source-generations.md)), are
+refused while the repository holds `processing` leases, and the refusal names
+the holders and the commands that list them and adopt or reset them: a refresh
+would leave each holder writing against a generation that is no longer active.
+
 Coverage is reported as grouped file or call-chain receipts that name the covered
 structural callable identities and source spans. Findings, suspicious results, and
 unresolved work retain exact individual rows and evidence. Grouping must preserve review
-coverage without forcing mechanical output that crowds out analysis. This ADR makes no
-incremental scanning or reuse decision.
+coverage without forcing mechanical output that crowds out analysis. Reuse across source
+generations is ADR 0051's carry, which copies grouped receipts as new rows re-linked to the
+new generation's callables.
 
 Every non-skipped receipt names exact current structural callables and/or disjoint
 non-callable source spans. A cross-file call-chain receipt contributes each callable to

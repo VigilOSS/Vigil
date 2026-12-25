@@ -72,6 +72,7 @@ def test_a_get_whose_connection_failed_is_still_retried(monkeypatch):
         "application-units/terminal-block",
         "application-units/depth-ledger",
         "artifacts/search?q=acme&limit=50&offset=0",
+        "code/repos/3/carry?set=owed&limit=2000&offset=0",
     ],
 )
 def test_aggregate_reads_get_the_wider_response_budget(monkeypatch, endpoint):
@@ -87,7 +88,9 @@ def test_aggregate_reads_get_the_wider_response_budget(monkeypatch, endpoint):
     assert AGGREGATE_READ_TIMEOUT_SECONDS > DEFAULT_READ_TIMEOUT_SECONDS
 
 
-@pytest.mark.parametrize("endpoint", ["findings/VA-001", "code/repos", "dispatches?status=in-progress"])
+@pytest.mark.parametrize(
+    "endpoint", ["findings/VA-001", "code/repos", "code/repos/3", "dispatches?status=in-progress"]
+)
 def test_ordinary_reads_keep_the_default_budget(monkeypatch, endpoint):
     budgets: list[float] = []
 

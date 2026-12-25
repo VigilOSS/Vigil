@@ -218,8 +218,12 @@ def test_the_gate_owes_only_the_file_scope_no_receipt_covered(client, isolate_se
     summary = client.get(f"{base}/coverage?repo_id={repo_id}").json()
 
     assert _uncovered_paths(summary["gate"]) == {MIXED_PATH}
-    assert summary["by_classification"]["critical"] == {"count": 2, "analyzed": 1}
-    assert summary["by_classification"]["high"] == {"count": 2, "analyzed": 2}
+    assert summary["by_classification"]["critical"] == {
+        "count": 2, "analyzed": 1, "analyzed_carried": 0,
+    }
+    assert summary["by_classification"]["high"] == {
+        "count": 2, "analyzed": 2, "analyzed_carried": 0,
+    }
 
 
 def test_function_coverage_counts_never_include_top_level_segments(client, isolate_settings):
@@ -260,9 +264,11 @@ def test_directory_rows_agree_with_the_summary_and_readiness(client, isolate_set
     by_classification: dict[str, dict[str, int]] = {}
     for row in rows.values():
         for tier, counts in row["by_classification"].items():
-            merged = by_classification.setdefault(tier, {"count": 0, "analyzed": 0})
-            merged["count"] += counts["count"]
-            merged["analyzed"] += counts["analyzed"]
+            merged = by_classification.setdefault(
+                tier, {"count": 0, "analyzed": 0, "analyzed_carried": 0}
+            )
+            for key in merged:
+                merged[key] += counts[key]
     assert by_classification == summary["by_classification"]
     assert rows["public"]["by_status"]["analyzed"] == 2
     assert rows["payments"]["by_status"]["queued"] == 1

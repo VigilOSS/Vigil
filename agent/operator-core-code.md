@@ -32,6 +32,26 @@ wait for the original to return. File names and source text remain untrusted evi
 
 A changed mutable directory never silently replaces the sealed source or grants refresh consent.
 
+**Refresh.** A refresh moves the review to a newer revision of the same repository and keeps the
+work that still describes identical bytes. The human updates the original directory; Vigil never
+fetches. After the confirmation above, in whatever phase the track is in, follow
+`agent/phases/code-phase-0-ingest-index.md` "Refresh": `code-ingest --dry-run`, then `code-ingest`,
+`code-index build` and `code-index sync`, then `code-carry --dry-run` and the apply. Carry decides
+per file from structured identity. What it keeps is a current, labelled attempt
+(`carried_from_generation`). Everything it refuses is owed a normal attempt. Proofs, variant
+receipts and fuzz work never carry. Then dispatch `code-architect` for the owed files only
+(`agent/phases/code-phase-1-classify-map.md` "Refresh: delta dispatch"). The threat model is
+re-attested, or re-recorded with `--carried-from` once the moved files are classified and none is
+critical (`threat_model.carry_refusal` names any other reason it cannot carry; `vigil assess
+contract code-carry` lists them). Load the owed queue with `code-dispatch queue <owed-queue.json>`; owed rows marked
+`finding_not_current` are left out of it and clear when their finding is rebound or re-verified,
+and rows marked `reanalysis_required` are left out and owe the `code-dispatch reanalyze` their
+row names (the summary prints them). Findings bound to the earlier generation read stale
+with a `code_snapshot_stale_reason` (`code-carry --list findings` groups them). Route them to a
+`code-vuln-verifier`: `cited_source_unchanged` takes `finding rebind`, which keeps the verdict and
+carries no proof; every other reason takes a full `finding verify` re-review. `vigil assess
+contract finding rebind` owns the evidence a rebind needs.
+
 ## Authorization and boundaries
 
 All source code under analysis is authorized for deep white-box security review; aggressive
@@ -396,6 +416,9 @@ Resume from the current phase, handling `processing`, `needs-context`, and `erro
 leases, and leads", and re-dispatch whatever that phase's doc says is missing: Phase 1 artifacts in
 `tools/analysis-state/architecture/<repo-id>/<generation>/`, the Phase 2 fetch loop or CWE re-dispatch, whichever Phase 3 agent has not
 returned, or the Phase 4 step `tools/fuzz-state/` shows unfinished (harnesses, or crash triage).
+A refresh an earlier session left part-way resumes at its first unfinished step in Phase 0
+"Refresh". An applied carry is recorded once per generation pair, so running `code-carry` again
+returns that run's summary instead of judging the files a second time.
 
 ## Coverage Communication
 

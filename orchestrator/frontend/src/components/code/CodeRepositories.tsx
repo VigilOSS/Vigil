@@ -211,6 +211,9 @@ function RepoRow({ engagementKey, repo, repos, blockers, debt, debtUnknown, prog
                 <dt>Reviewed</dt>
                 <dd>
                   {reviewed.reviewed_files.toLocaleString()} of {reviewed.admitted_files.toLocaleString()} files
+                  {(reviewed.analyzed_carried ?? 0) > 0 && (
+                    <> ({(reviewed.analyzed_carried ?? 0).toLocaleString()} carried from an earlier generation)</>
+                  )}
                 </dd>
               </div>
             )}

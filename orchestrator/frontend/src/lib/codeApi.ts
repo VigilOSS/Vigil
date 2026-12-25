@@ -14,6 +14,8 @@ export type CodeRepoReviewProgress = {
   repo_role: "analysis" | "reference";
   admitted_files: number;
   reviewed_files: number;
+  /** Of `reviewed_files`, those whose current review `code-carry` kept from an earlier source generation. */
+  analyzed_carried?: number;
   /** Files whose latest job is done (the queue's Done lane). */
   finished_files?: number;
   /** Why finished files do not count as reviewed. */
@@ -139,6 +141,8 @@ export type CodeFileRow = {
   context_tags: string[];
   /** False when the classification recorded no tags at all (not "none apply"). */
   context_tags_recorded: boolean;
+  /** The source generation `code-carry` kept the file's current review from; null when it was reviewed in this one. */
+  carried_from_generation?: number | null;
 };
 
 export type CodeFilePage = {

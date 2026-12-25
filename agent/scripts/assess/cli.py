@@ -452,6 +452,7 @@ _COMMAND_MODULES = (
     "code_record",
     "code_dispatch",
     "code_lead",
+    "code_carry",
     "code_coverage",
     "code_dependencies",
     "code_history",
@@ -477,13 +478,14 @@ _COMMAND_MODULE_NAMES = {
 _COMMAND_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     (
         "finding",
-        "Finding lifecycle: record, update, verify, relocate, retract-claim, merge, link, corroborate, list, get, history, report.",
+        "Finding lifecycle: record, update, verify, rebind, relocate, retract-claim, merge, link, corroborate, list, get, history, report.",
         "finding_action",
         (
             "record_finding",
             "bind_finding_author",
             "update_finding",
             "verify_finding",
+            "rebind_finding",
             "relocate_finding",
             "retract_finding_claim",
             "merge_finding",

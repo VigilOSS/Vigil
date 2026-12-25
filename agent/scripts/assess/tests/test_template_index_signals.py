@@ -228,7 +228,9 @@ def test_ingest_reads_a_tpl_file_as_twig_only_when_it_opens_a_twig_delimiter(
     _PreviewClient.payloads = []
     monkeypatch.setattr(code_ingest, "AssessmentClient", _PreviewClient)
 
-    code_ingest.run(_args(repo, name="acme-themes", dry_run=True, engagement_dir=str(engagement)))
+    code_ingest.run(_args(
+        repo, name="acme-themes", dry_run=True, as_json=True, engagement_dir=str(engagement),
+    ))
     assert json.loads(capsys.readouterr().out)["files"] == 3
 
     languages = {

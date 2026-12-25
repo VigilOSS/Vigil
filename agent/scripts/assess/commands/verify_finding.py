@@ -491,13 +491,20 @@ def _request_for_slug(
         # receipt) clear the report-readiness stale blocker with nobody having
         # looked. Record-time and legacy-unbound derivation stay automatic;
         # a REBIND stays deliberate.
+        unchanged = (
+            " Its code_snapshot_stale_reason is cited_source_unchanged, so `vigil "
+            f"assess finding rebind {slug}` can rebind it without a new verdict "
+            "(`vigil assess contract finding rebind`)."
+            if finding.get("code_snapshot_stale_reason") == "cited_source_unchanged"
+            else ""
+        )
         raise AssessError(
             f"finding verify: {slug} is bound to a superseded source snapshot. "
             "Re-read the current sealed bytes, then re-run with an explicit "
             "--provenance-inline '{\"code_snapshot\": {...}}' copied from Code "
             "Source Identity, with fresh proof receipts for a terminal status "
             "(confirmed, downgraded, false_positive). The binding is not derived here on purpose: "
-            "rebinding is the claim that you reviewed the new bytes."
+            "rebinding is the claim that you reviewed the new bytes." + unchanged
         )
     stored_repo_id = _stored_binding_repo_id(finding)
     if repo_id is not None and stored_repo_id is not None and repo_id != stored_repo_id:

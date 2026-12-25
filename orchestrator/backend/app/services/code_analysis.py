@@ -7,7 +7,7 @@ import re
 import sqlite3
 import uuid
 from collections import Counter
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -34,7 +34,9 @@ from .code_analysis_support import (
     VARIANT_INPUT_IDENTITY_SCHEMA as VARIANT_INPUT_IDENTITY_SCHEMA,
     _CANONICAL_STRUCTURAL_LANGUAGES as _CANONICAL_STRUCTURAL_LANGUAGES,
     _CURRENT_ACCOUNTED_FILE_EXISTS_SQL,
+    _CURRENT_CARRIED_REVIEW_EXISTS_SQL,
     _CURRENT_SUCCESSFUL_REVIEW_EXISTS_SQL,
+    current_attempt_carried_from_sql,
     CURRENT_ANALYSIS_STATUSES,
     REVIEW_DEPTHS,
     _LEAD_OPEN_STATUS_PLACEHOLDERS,
@@ -249,6 +251,19 @@ def start_code_repo_refresh(engagement_id: int, repo: dict[str, Any]) -> dict[st
     return {"repo_id": repo_id, "refresh_token": refresh_token}
 
 
+# The manifest fields a refresh treats as review identity: the bytes, how they
+# parse, and the header derived from them. A change to any of them is
+# `changed`; the risk fields below only rank work.
+_REVIEW_IDENTITY_MANIFEST_FIELDS = ("file_hash", "language", "loc", "header_snippet")
+# Ranking-only metadata: churn is measured against the calendar and the
+# CVE-history flag against the history grep, so either can move on identical
+# bytes. A refresh stores the new values and reports the file `metadata_only`;
+# it never reopens review for them.
+_RISK_MANIFEST_FIELDS = ("git_churn_score", "has_past_cve_fix")
+# Open leases a refresh preview names before the CLI's commit would be refused.
+REFRESH_OPEN_LEASE_SAMPLE = 10
+
+
 def _normalized_file_manifest_record(record: Any) -> dict[str, Any]:
     record = dict(record)
     return {
@@ -259,6 +274,54 @@ def _normalized_file_manifest_record(record: Any) -> dict[str, Any]:
         "git_churn_score": int(record.get("git_churn_score", 0) or 0),
         "has_past_cve_fix": bool(record.get("has_past_cve_fix")),
     }
+
+
+def _open_lease_block(connection, engagement_id: int, repo_id: int) -> dict[str, Any]:
+    """The repository's processing leases as one bounded set with its full read."""
+    leases, total = _open_authoring_lease_rows(
+        connection, engagement_id, repo_id=repo_id, limit=REFRESH_OPEN_LEASE_SAMPLE
+    )
+    return {
+        "total": total,
+        "rows": leases,
+        "rows_omitted": max(0, total - len(leases)),
+        "full_list": (
+            f"vigil assess code-dispatch list --repo-id {repo_id} --status processing"
+        ),
+    }
+
+
+def require_no_processing_leases(
+    connection, engagement_id: int, repo_id: int, *, action: str
+) -> None:
+    """Refuse *action* while any analysis lease of the repository is processing.
+
+    A lease holder writes against the generation it claimed; a refresh that
+    replaces it, or a carry that writes the attempts it would conflict with,
+    turns that work into 409s. The refusal names the holders and the reads that
+    list and recover them.
+    """
+    block = _open_lease_block(connection, engagement_id, repo_id)
+    if not block["total"]:
+        return
+    holders = "; ".join(
+        f"queue item {row['queue_item_id']} ({row['file_path']}) held by "
+        f"{row['agent_name']}"
+        for row in block["rows"]
+    )
+    omitted = (
+        f"; {block['rows_omitted']} more not shown" if block["rows_omitted"] else ""
+    )
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=(
+            f"Cannot {action} while repository {repo_id} has {block['total']} processing "
+            f"analysis lease(s): {holders}{omitted}. List them with "
+            f"`{block['full_list']}`; let each finish, or recover it with "
+            "`vigil assess code-dispatch adopt-lease` (keeps its receipts) or "
+            "`vigil assess code-dispatch reset-stale <minutes>` (discards them)."
+        ),
+    )
 
 
 def preview_code_repo_refresh(
@@ -272,7 +335,12 @@ def preview_code_repo_refresh(
             (engagement.id, repo_key),
         ).fetchone()
         if repo is None:
-            return {"added": sorted(incoming), "changed": [], "renamed": [], "removed": [], "unchanged": []}
+            return {
+                "added": sorted(incoming), "changed": [], "metadata_only": [],
+                "renamed": [], "removed": [], "unchanged": [],
+                "open_leases": {"total": 0, "rows": [], "rows_omitted": 0, "full_list": ""},
+            }
+        open_leases = _open_lease_block(connection, engagement.id, int(repo["id"]))
         rows = connection.execute(
             """
             SELECT file_path, file_hash, language, loc, header_snippet,
@@ -288,9 +356,19 @@ def preview_code_repo_refresh(
     }
     changed = sorted(
         path for path in set(existing) & set(incoming)
-        if existing[path] != normalized_incoming[path]
+        if any(
+            existing[path][field] != normalized_incoming[path][field]
+            for field in _REVIEW_IDENTITY_MANIFEST_FIELDS
+        )
     )
-    unchanged = sorted((set(existing) & set(incoming)) - set(changed))
+    metadata_only = sorted(
+        path for path in (set(existing) & set(incoming)) - set(changed)
+        if any(
+            existing[path][field] != normalized_incoming[path][field]
+            for field in _RISK_MANIFEST_FIELDS
+        )
+    )
+    unchanged = sorted((set(existing) & set(incoming)) - set(changed) - set(metadata_only))
     removed = set(existing) - set(incoming)
     added = set(incoming) - set(existing)
     removed_by_hash: dict[str, list[str]] = {}
@@ -307,9 +385,12 @@ def preview_code_repo_refresh(
             removed.discard(old_paths[0])
             added.discard(new_paths[0])
     return {
-        "added": sorted(added), "changed": changed,
+        "added": sorted(added), "changed": changed, "metadata_only": metadata_only,
         "renamed": sorted(renamed, key=lambda row: (row["from"], row["to"])),
         "removed": sorted(removed), "unchanged": unchanged,
+        # A commit that advances the generation is refused while these are
+        # held (`require_no_processing_leases`); the preview names them first.
+        "open_leases": open_leases,
     }
 
 
@@ -470,9 +551,36 @@ def _record_source_generation(
     source_manifest_digest_value: str,
     source_review_identity_digest: str,
     staged_paths: set[str],
+    previous_files: Iterable[Mapping[str, Any]] = (),
 ) -> None:
     promoted_at = _now_iso()
     if previous_generation > 0:
+        # Each file's tier, review identity (`_review_identity_changed`) and
+        # context tags as the replaced generation ended. A changed or renamed file's
+        # classification is about to be wiped; the threat-model carry
+        # (`code_generation_carry`) asks whether a file critical in EITHER
+        # generation moved, a review carries only onto the identity it read,
+        # and a carried review owes what the tier and tags changed since.
+        connection.executemany(
+            """
+            UPDATE code_source_generation_files
+            SET classification_at_supersession = ?, review_identity_at_supersession = ?
+            WHERE engagement_id = ? AND repo_id = ? AND repo_generation = ?
+              AND file_id = ?
+            """,
+            [
+                (
+                    str(row["classification"] or ""),
+                    _json_text({
+                        "slot_types": _json_decode(row.get("slot_types_json"), []),
+                        "language": str(row.get("language") or ""),
+                        "context_tags": _json_decode(row.get("context_tags_json"), []),
+                    }),
+                    engagement_id, repo_id, previous_generation, int(row["id"]),
+                )
+                for row in sorted(previous_files, key=lambda row: int(row["id"]))
+            ],
+        )
         connection.execute(
             """
             UPDATE code_source_generations
@@ -664,18 +772,28 @@ def _rebase_lead_bindings(
 
     A binding is a pointer into specific bytes. When the new generation holds
     that exact file content, the pointer is still exactly right and moves
-    forward untouched; when the content changed — or the file left the
-    repository — the line numbers become a guess, so the row is stamped
-    superseded and has to be re-read and re-bound before it is trusted again.
-    Unlike a queue row, it is never discharged: the lead keeps owing an answer
-    either way (see ``_unresolved_code_lead_rows``).
+    forward, its path read from the new inventory (a byte-identical rename
+    keeps the file id and the bytes but not the path); when the content
+    changed — or the file left the repository — the line numbers become a
+    guess, so the row is stamped superseded and has to be re-read and re-bound
+    before it is trusted again. Unlike a queue row, it is never discharged: the
+    lead keeps owing an answer either way (see ``_unresolved_code_lead_rows``).
     """
     if previous_generation <= 0:
         return
     connection.execute(
         """
         UPDATE code_lead_bindings
-        SET repo_generation = ?, updated_at = CURRENT_TIMESTAMP
+        SET repo_generation = ?,
+            file_path = (
+                SELECT generation_files.file_path
+                FROM code_source_generation_files AS generation_files
+                WHERE generation_files.engagement_id = code_lead_bindings.engagement_id
+                  AND generation_files.repo_id = code_lead_bindings.repo_id
+                  AND generation_files.repo_generation = ?
+                  AND generation_files.file_id = code_lead_bindings.file_id
+            ),
+            updated_at = CURRENT_TIMESTAMP
         WHERE engagement_id = ? AND repo_id = ? AND repo_generation = ?
           AND unbound_at IS NULL AND source_superseded_at IS NULL
           AND EXISTS (
@@ -688,6 +806,7 @@ def _rebase_lead_bindings(
           )
         """,
         (
+            repo_generation,
             repo_generation,
             engagement_id,
             repo_id,
@@ -1212,6 +1331,8 @@ def _apply_obligation_change(
     engagement_id: int,
     before: dict[str, Any],
     after: dict[str, Any],
+    *,
+    measured_review: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Recompute what a reviewed file owes after a tag or tier change; reopen nothing.
 
@@ -1233,6 +1354,11 @@ def _apply_obligation_change(
     (`_withdraw_emptied_requeues`) and named otherwise. A reviewer's
     cross-file hypothesis is never touched. Returns the change report, or None
     when neither the family sets nor the tier changed.
+
+    ``measured_review`` names the review to measure when the caller holds it
+    (`code-carry` applies a change made before its carried attempt stood,
+    which may be a `finding` review still awaiting a rebind); otherwise it is
+    the file's standing review.
     """
     exclusions = _engagement_family_exclusions(connection, engagement_id)
     required_before, optional_before = _file_family_obligations(before, exclusions)
@@ -1246,7 +1372,10 @@ def _apply_obligation_change(
     if not added and not removed and not optional_added and not tier_changed:
         return None
     file_id = int(after["id"])
-    review = _standing_review_row(connection, engagement_id, file_id)
+    review = (
+        measured_review if measured_review is not None
+        else _standing_review_row(connection, engagement_id, file_id)
+    )
     if (
         not added and not removed and not optional_added
         and review is None
@@ -1480,7 +1609,7 @@ def commit_code_repo_refresh(
     engagement_id: int, repo_id: int, *, refresh_token: str, manifest_complete: bool
 ) -> dict[str, Any]:
     engagement = _engagement_or_404(engagement_id)
-    inserted = changed = renamed = retired_count = unchanged = 0
+    inserted = changed = renamed = retired_count = unchanged = metadata_only = 0
     attestation: VerifiedSnapshotAttestation | None = None
     try:
         # Hash and validate the sealed tree before taking SQLite's global write
@@ -1643,6 +1772,11 @@ def commit_code_repo_refresh(
                 or snapshot_trust_boundary_changed
             )
             repo_generation = current_generation + 1 if generation_changed else current_generation
+            if generation_changed and current_generation > 0:
+                require_no_processing_leases(
+                    connection, engagement.id, repo_id,
+                    action="commit a refresh that replaces the source generation",
+                )
             all_existing_rows = connection.execute(
                 "SELECT * FROM code_files WHERE engagement_id = ? AND repo_id = ?",
                 (engagement.id, repo_id),
@@ -1767,17 +1901,19 @@ def commit_code_repo_refresh(
                     )
                     changed += 1
                 else:
-                    # Metadata-only review reopening and a wholly unchanged file
-                    # write the same row; only the reopen and which counter the
-                    # file lands in differ.
-                    if header_changed or risk_metadata_changed:
+                    # A header change reopens the review; ranking-only metadata
+                    # and a wholly unchanged file keep it. All three write the
+                    # same row; only the reopen and the counter differ.
+                    if header_changed:
                         _reopen_file_metadata_review(
                             connection,
                             engagement.id,
                             current,
-                            invalidate_architecture=header_changed,
+                            invalidate_architecture=True,
                         )
                         changed += 1
+                    elif risk_metadata_changed:
+                        metadata_only += 1
                     else:
                         unchanged += 1
                     connection.execute(
@@ -1850,6 +1986,7 @@ def commit_code_repo_refresh(
                     source_manifest_digest_value=manifest_digest,
                     source_review_identity_digest=incoming_review_identity_digest,
                     staged_paths=set(staged),
+                    previous_files=[dict(row) for row in existing_rows],
                 )
 
             connection.execute(
@@ -1936,6 +2073,9 @@ def commit_code_repo_refresh(
         "identical_content_repos": identical,
         "repo_id": repo_id, "inserted": inserted, "changed": changed, "renamed": renamed,
         "retired": retired_count, "unchanged": unchanged,
+        # Identical bytes whose churn or CVE-history flag moved: stored, never
+        # a reopened review (`_RISK_MANIFEST_FIELDS`).
+        "metadata_only": metadata_only,
         "repo_generation": repo_generation,
         "repo_role": repo_role,
         "source_manifest_version": manifest_version,
@@ -2300,7 +2440,14 @@ def list_code_files(
                     "repo_generation": int(current["repo_generation"]),
                     "agent_name": str(current.get("assigned_agent") or ""),
                     "lease_token": str(current.get("lease_token") or ""),
+                    "carried_from_queue_item_id": current.get("carried_from_queue_item_id"),
+                    "carried_from_generation": current.get("carried_from_generation"),
                 }
+            # The source generation `code-carry` copied the current attempt
+            # from; None when it was reviewed in the active generation.
+            payload["carried_from_generation"] = (
+                current_attempt["carried_from_generation"] if current_attempt else None
+            )
             payload["queue"] = {
                 "state": (
                     "current"
@@ -3926,6 +4073,17 @@ def bulk_update_structural_metadata(
                 repo_id,
             ),
         )
+        # The generation keeps the index it was last synced from after the
+        # repository row moves on: `code-carry` compares the indexer of the
+        # generation a review was recorded under with the active one's.
+        connection.execute(
+            """
+            UPDATE code_source_generations
+            SET structural_index_manifest_path = ?
+            WHERE engagement_id = ? AND repo_id = ? AND repo_generation = ?
+            """,
+            (structural_index_manifest_path, engagement.id, repo_id, repo_generation),
+        )
 
     return {
         "repo_id": repo_id,
@@ -4838,6 +4996,9 @@ def _hydrate_queue_listing_row(row: Any) -> dict[str, Any]:
         "disposition": str(row["disposition"] or ""),
         "skip_reason": str(row["skip_reason"] or ""),
         "reanalysis_of_queue_item_id": row["reanalysis_of_queue_item_id"],
+        # A `generation-carry` attempt copies an earlier generation's review.
+        "carried_from_queue_item_id": row["carried_from_queue_item_id"],
+        "carried_from_generation": row["carried_from_generation"],
         **_lease_activity_projection(row),
         "completed_at": row["completed_at"],
         "created_at": row["created_at"],
@@ -6320,14 +6481,31 @@ def _record_cross_file_triggers(
             if target_file_id is not None
             else "target_file_id IS NULL AND target_file_path = ?"
         )
+        # The same hypothesis `code-carry` copied from a replaced generation
+        # without its source attempt (that review did not carry) is this
+        # trigger too while it is still owed: the source file's new review
+        # adopts it rather than raising a twin. One an operator settled is
+        # history, and a new review raising the hypothesis owes it again, as
+        # within a generation. Its own attempt's trigger is preferred.
         existing = connection.execute(
             f"""
             SELECT id, status, resolution_note
             FROM code_analysis_triggers
             WHERE engagement_id = ? AND vuln_class = ? AND reason = ?
-              AND source_file_id IS ? AND source_queue_item_id IS ?
+              AND source_file_id IS ?
+              AND (
+                  source_queue_item_id IS ?
+                  OR (
+                      source_queue_item_id IS NULL
+                      AND carried_from_trigger_id IS NOT NULL
+                      AND source_superseded_at IS NULL
+                      AND status IN (?, ?)
+                  )
+              )
               AND repo_id = ? AND repo_generation = ?
               AND {target_predicate}
+            ORDER BY (source_queue_item_id IS ?) DESC, id
+            LIMIT 1
             """,
             (
                 engagement_id,
@@ -6335,9 +6513,12 @@ def _record_cross_file_triggers(
                 reason,
                 source_file_id,
                 source_queue_item_id,
+                _TRIGGER_STATUS_PENDING,
+                _TRIGGER_STATUS_QUEUED,
                 source_repo_id,
                 source_repo_generation,
                 target_file_path if target_file_id is None else target_file_id,
+                source_queue_item_id,
             ),
         ).fetchone()
 
@@ -6419,7 +6600,6 @@ def _record_cross_file_triggers(
 
 
 _VALID_DISPOSITIONS = frozenset({"finding", "suspicious", "clean", "skipped"})
-_VALID_DISPOSITION_PLACEHOLDERS = ", ".join("?" for _ in _VALID_DISPOSITIONS)
 SKIP_REASONS = (
     "test-fixture", "generated-code", "minified", "out-of-scope-language", "vendored-dependency",
 )
@@ -9922,6 +10102,7 @@ def record_threat_model(
             """
             UPDATE code_repos
             SET threat_model_json = ?, threat_model_generation = ?,
+                threat_model_carried_from_generation = NULL,
                 updated_at = CURRENT_TIMESTAMP
             WHERE engagement_id = ? AND id = ?
             """,
@@ -9951,12 +10132,16 @@ def _threat_model_state(row: dict[str, Any]) -> dict[str, Any]:
     threat_model = _json_decode(row.get("threat_model_json"), {})
     threat_generation = row.get("threat_model_generation")
     active_generation = int(row.get("active_generation", 0) or 0)
+    carried_from = row.get("threat_model_carried_from_generation")
     return {
         "repo_id": repo_id,
         "repo_generation": int(threat_generation) if threat_generation is not None else None,
         "active_generation": active_generation,
         "source_manifest_digest": str(row.get("source_manifest_digest", "") or ""),
         "current": threat_generation is not None and int(threat_generation) == active_generation,
+        # The generation this model was re-recorded from by
+        # `code-record threat-model --carried-from`, else None (authored).
+        "carried_from_generation": int(carried_from) if carried_from is not None else None,
         "threat_model": threat_model,
     }
 
@@ -10264,7 +10449,9 @@ def code_coverage_summary(
             f"""
             SELECT files.classification,
                    COUNT(*) AS total,
-                   SUM(CASE WHEN ({_CURRENT_SUCCESSFUL_REVIEW_EXISTS_SQL}) THEN 1 ELSE 0 END) AS analyzed
+                   SUM(CASE WHEN ({_CURRENT_SUCCESSFUL_REVIEW_EXISTS_SQL}) THEN 1 ELSE 0 END) AS analyzed,
+                   SUM(CASE WHEN ({_CURRENT_CARRIED_REVIEW_EXISTS_SQL}) THEN 1 ELSE 0 END)
+                       AS analyzed_carried
             FROM code_files AS files
             WHERE files.engagement_id = ?{repo_clause}
             GROUP BY files.classification
@@ -10276,6 +10463,9 @@ def code_coverage_summary(
             by_classification[row["classification"]] = {
                 "count": int(row["total"]),
                 "analyzed": int(row["analyzed"]),
+                # Of `analyzed`, the files whose current review `code-carry`
+                # copied from an earlier source generation.
+                "analyzed_carried": int(row["analyzed_carried"] or 0),
             }
 
         # -- By analysis status --
@@ -11015,6 +11205,11 @@ def code_coverage_summary(
         "open_leases": open_leases,
         "open_leases_count": open_leases_count,
         "by_classification": by_classification,
+        # Of every `analyzed` file, those whose current review was carried
+        # from an earlier source generation (`carried_from_generation`).
+        "analyzed_carried": sum(
+            entry["analyzed_carried"] for entry in by_classification.values()
+        ),
         "by_status": by_status,
         "findings_summary": {
             "total_code_findings": total_code_findings,
@@ -11563,200 +11758,6 @@ def _effort_gap_summary(
     return summary
 
 
-MAX_INHERITED_COVERAGE_PAGE = 2000
-
-
-def code_coverage_inherited(
-    engagement_id: int,
-    *,
-    generation: int,
-    repo_id: int | None = None,
-    path_prefix: list[str] | None = None,
-    limit: int = MAX_INHERITED_COVERAGE_PAGE,
-    offset: int = 0,
-) -> dict[str, Any]:
-    """Which uncovered current files already have a byte-identical verdict.
-
-    A new source generation supersedes every queue row, receipt and trigger for
-    the repository, so re-ingesting at a new commit takes a reviewed repository
-    back to zero analyzed — including for files whose bytes never moved. That is
-    the correct CURRENCY rule (a verdict attests to the bytes its author read,
-    and `_record_source_generation` cannot know which files moved until the new
-    roster lands), but it leaves the operator unable to tell "never reviewed"
-    from "reviewed against identical bytes last generation".
-
-    This is the read that tells them apart, and nothing more. Each row is
-    labelled ``inherited`` and carries its origin generation; no row is made
-    current, counted by `code_coverage_summary`, admitted by
-    `_CURRENT_ACCOUNTED_FILE_EXISTS_SQL`, or allowed to satisfy the coverage
-    gate — a current row would claim a currency it does not have. The predicate
-    is the hash-keyed carry-forward `_rebase_lead_bindings` already applies to a
-    lead's file binding, read off `code_source_generation_files.file_hash`.
-
-    Only files that owe review now are candidates: once a file carries a current
-    accounted terminal attempt it is covered, not inherited.
-    """
-    engagement = _engagement_or_404(engagement_id)
-    origin_generation = _require_strict_positive_id(
-        generation, field_name="generation"
-    )
-    clauses = [
-        "files.engagement_id = ?",
-        "files.retired_at IS NULL",
-        "repos.active_generation > generation_files.repo_generation",
-        f"NOT ({_CURRENT_ACCOUNTED_FILE_EXISTS_SQL})",
-    ]
-    params: list[Any] = [engagement.id]
-    if repo_id is not None:
-        clauses.append("files.repo_id = ?")
-        params.append(_coerce_int(repo_id, field_name="repo_id"))
-    path_scope, path_params = _file_path_scope_sql("files", path_prefix)
-    if path_scope:
-        clauses.append(path_scope)
-        params.extend(path_params)
-    with get_connection() as connection:
-        register_path_scope_functions(connection)
-        if repo_id is not None:
-            _get_published_repo_row(connection, engagement.id, int(repo_id))
-        repo_clause = "" if repo_id is None else "AND generations.repo_id = ?"
-        repo_params = () if repo_id is None else (int(repo_id),)
-        recorded = [
-            int(row["repo_generation"])
-            for row in connection.execute(
-                f"""
-                SELECT DISTINCT generations.repo_generation
-                FROM code_source_generations AS generations
-                JOIN code_repos AS repos
-                  ON repos.id = generations.repo_id
-                 AND repos.engagement_id = generations.engagement_id
-                 AND repos.active_generation > generations.repo_generation
-                 AND {_analysis_repo_sql("repos")}
-                WHERE generations.engagement_id = ?
-                  {repo_clause}
-                ORDER BY generations.repo_generation
-                """,
-                (engagement.id, *repo_params),
-            ).fetchall()
-        ]
-        if origin_generation not in recorded:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=(
-                    f"generation {origin_generation} is not a superseded source "
-                    "generation of an analysis repository in scope. Superseded "
-                    "generations available to inherit from: "
-                    + (", ".join(str(value) for value in recorded) or "none")
-                ),
-            )
-        # The generation each listed file now owes an attempt against. Repository
-        # counters are independent, so with several in scope a single value
-        # exists only where they agree; each row carries its own either way.
-        # Read off the repositories in scope so that an empty page still names
-        # the generation the work is owed against.
-        scoped_active_generations = {
-            int(row["active_generation"])
-            for row in connection.execute(
-                f"""
-                SELECT DISTINCT repos.active_generation
-                FROM code_repos AS repos
-                WHERE repos.engagement_id = ?
-                  AND repos.active_generation > 0
-                  AND {_analysis_repo_sql("repos")}
-                  {"" if repo_id is None else "AND repos.id = ?"}
-                """,
-                (engagement.id, *repo_params),
-            ).fetchall()
-        }
-        rows = connection.execute(
-            f"""
-            SELECT files.id AS file_id, files.file_path, files.classification,
-                   files.repo_id, files.file_hash, repos.repo_key,
-                   repos.active_generation AS current_generation,
-                   inherited.id AS inherited_queue_item_id,
-                   inherited.disposition, inherited.skip_reason,
-                   inherited.analysis_notes, inherited.cwe_coverage_json,
-                   inherited.assigned_agent, inherited.completed_at
-            FROM code_files AS files
-            JOIN code_repos AS repos
-              ON repos.id = files.repo_id
-             AND repos.engagement_id = files.engagement_id
-             AND repos.active_generation > 0
-             AND {_analysis_repo_sql("repos")}
-            JOIN code_source_generation_files AS generation_files
-              ON generation_files.engagement_id = files.engagement_id
-             AND generation_files.repo_id = files.repo_id
-             AND generation_files.repo_generation = ?
-             AND generation_files.file_id = files.id
-             AND generation_files.file_hash = files.file_hash
-            JOIN code_analysis_queue AS inherited
-              ON inherited.id = (
-                  SELECT MAX(candidate.id)
-                  FROM code_analysis_queue AS candidate
-                  WHERE candidate.engagement_id = files.engagement_id
-                    AND candidate.file_id = files.id
-                    AND candidate.repo_generation = generation_files.repo_generation
-                    AND candidate.status = 'done'
-                    AND candidate.disposition IN ({_VALID_DISPOSITION_PLACEHOLDERS})
-              )
-            WHERE {' AND '.join(clauses)}
-            ORDER BY files.analysis_priority DESC, files.id ASC
-            """,
-            (origin_generation, *sorted(_VALID_DISPOSITIONS), *params),
-        ).fetchall()
-    total = len(rows)
-    page = rows[offset : offset + limit]
-    # Narrow to the repositories this answer actually spans: a page drawn from
-    # one repository has a single active generation even where the engagement
-    # holds several that disagree.
-    active_generations = {
-        int(row["current_generation"]) for row in rows
-    } or scoped_active_generations
-    by_disposition: dict[str, int] = {}
-    for row in rows:
-        disposition = str(row["disposition"])
-        by_disposition[disposition] = by_disposition.get(disposition, 0) + 1
-    return {
-        "repo_id": repo_id,
-        "origin_generation": origin_generation,
-        "active_generation": (
-            next(iter(active_generations)) if len(active_generations) == 1 else None
-        ),
-        "path_prefix": sorted(set(path_prefix or [])),
-        "total": total,
-        "offset": offset,
-        "count": len(page),
-        "has_more": offset + len(page) < total,
-        "by_disposition": by_disposition,
-        "files": [
-            {
-                "file_id": int(row["file_id"]),
-                "file_path": str(row["file_path"]),
-                "classification": str(row["classification"] or ""),
-                "repo_id": int(row["repo_id"]),
-                "repo_key": str(row["repo_key"]),
-                "file_hash": str(row["file_hash"] or ""),
-                # The two labels that make the row safe to read: the verdict
-                # comes from an earlier generation, and it is offered only
-                # because the bytes it attests to never moved. Neither is a
-                # current `analysis_status` value, so no reader can compare one
-                # against a current one by accident.
-                "inherited": True,
-                "file_hash_unchanged": True,
-                "origin_generation": origin_generation,
-                "current_generation": int(row["current_generation"]),
-                "inherited_queue_item_id": int(row["inherited_queue_item_id"]),
-                "disposition": str(row["disposition"] or ""),
-                "skip_reason": str(row["skip_reason"] or ""),
-                "analysis_notes": str(row["analysis_notes"] or ""),
-                "cwe_coverage": _json_decode(row["cwe_coverage_json"], []),
-                "agent_name": str(row["assigned_agent"] or ""),
-                "recorded_at": row["completed_at"],
-            }
-            for row in page
-        ],
-    }
-
-
 DEFAULT_COVERAGE_PATH_DEPTH = 2
 MAX_COVERAGE_PATH_DEPTH = 32
 DEFAULT_COVERAGE_PATH_PAGE = 50
@@ -11821,6 +11822,7 @@ def code_coverage_by_path(
                    files.structural_artifact_truncated,
                    {_current_analysis_status_sql()} AS current_analysis_status,
                    ({_CURRENT_SUCCESSFUL_REVIEW_EXISTS_SQL}) AS analyzed,
+                   ({_CURRENT_CARRIED_REVIEW_EXISTS_SQL}) AS analyzed_carried,
                    {_structural_debt_sql()} AS structural_debt,
                    (({_CURRENT_ACCOUNTED_FILE_EXISTS_SQL})
                     AND NOT ({_CURRENT_SUCCESSFUL_REVIEW_EXISTS_SQL})) AS accounted_skip,
@@ -11868,6 +11870,8 @@ def code_coverage_by_path(
                 "files": 0,
                 "loc": 0,
                 "by_classification": {},
+                # Of the analyzed files, those `code-carry` copied forward.
+                "analyzed_carried": 0,
                 "by_disposition": {},
                 "uncovered_critical_high": 0,
                 "by_status": dict.fromkeys(CURRENT_ANALYSIS_STATUSES, 0),
@@ -11883,10 +11887,13 @@ def code_coverage_by_path(
         entry["files"] += 1
         entry["loc"] += _safe_int(row["loc"])
         tier = entry["by_classification"].setdefault(
-            classification, {"count": 0, "analyzed": 0}
+            classification, {"count": 0, "analyzed": 0, "analyzed_carried": 0}
         )
+        carried = int(bool(row["analyzed_carried"]))
         tier["count"] += 1
         tier["analyzed"] += int(analyzed)
+        tier["analyzed_carried"] += carried
+        entry["analyzed_carried"] += carried
         if classification in {"critical", "high"} and not analyzed:
             entry["uncovered_critical_high"] += 1
         entry["by_status"][str(row["current_analysis_status"])] += 1
@@ -15776,6 +15783,7 @@ def code_coverage_cwe_detail(
                    f.analysis_status, f.loc, f.language, f.role, f.context_tags_json,
                    f.total_functions, f.total_entry_points, f.total_sinks, f.total_exports,
                    f.structural_unavailable_dimensions_json,
+                   {current_attempt_carried_from_sql("f")} AS carried_from_generation,
                    review_depth.review_passes, review_depth.deep_passes,
                    review_depth.review_dispatches, review_depth.signal_passes
             FROM code_files f
@@ -15873,6 +15881,9 @@ def code_coverage_cwe_detail(
                 "file_path": fr["file_path"],
                 "classification": fr["classification"],
                 "analysis_status": fr["analysis_status"],
+                # The source generation `code-carry` copied the file's current
+                # attempt from; None for an attempt reviewed in this one.
+                "carried_from_generation": fr["carried_from_generation"],
                 "loc": int(fr["loc"]),
                 "total_functions": total_functions,
                 "total_entry_points": int(fr["total_entry_points"] or 0),
@@ -15910,6 +15921,7 @@ def code_coverage_cwe_detail(
         "open_leases": summary["open_leases"],
         "open_leases_count": summary["open_leases_count"],
         "by_classification": summary["by_classification"],
+        "analyzed_carried": summary["analyzed_carried"],
         "by_status": summary["by_status"],
         "gate": summary["gate"],
     }

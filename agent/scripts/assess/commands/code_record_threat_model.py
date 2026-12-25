@@ -18,7 +18,10 @@ def register(subparsers) -> None:
         description="The threat model is bound to the repository's current snapshot. "
                     "--repo-generation and --source-manifest-digest may be omitted: the CLI "
                     "fills them from the repository's current generation and manifest digest. "
-                    "A supplied value must equal the current one.",
+                    "A supplied value must equal the current one. Give a threat model file, "
+                    "or --carried-from G to re-record generation G's model for the current "
+                    "generation (allowed only when every file that moved since G is classified "
+                    "and none is critical).",
     )
     p.add_argument("repo_id", help="Repository ID")
     p.add_argument(
@@ -34,7 +37,17 @@ def register(subparsers) -> None:
         help="Sealed source manifest digest the threat model describes; defaults to the "
              "repository's current digest, and a supplied value must equal it",
     )
-    p.add_argument("threat_model_json", type=input_path, help="Path to JSON file containing the threat model")
+    p.add_argument(
+        "threat_model_json", type=input_path, nargs="?", default=None,
+        help="Path to JSON file containing the threat model (omit with --carried-from)",
+    )
+    p.add_argument(
+        "--carried-from", type=int, default=None, metavar="G",
+        help="Re-record generation G's threat model for the current generation, labelled "
+             "carried_from_generation; refused while a file that moved since G is "
+             "unclassified or critical "
+             "(`vigil assess code-carry --repo-id <id> --dry-run` says whether it may)",
+    )
     p.set_defaults(func=run)
 
 
@@ -56,11 +69,20 @@ def run(args) -> None:
         )
         sys.exit(1)
 
-    json_path = Path(args.threat_model_json)
-    if not json_path.is_file():
-        print(f"Threat model JSON file not found: {args.threat_model_json}", file=sys.stderr)
-        sys.exit(1)
-    document = json.loads(json_path.read_text(encoding="utf-8"))
+    carried_from = getattr(args, "carried_from", None)
+    threat_model_json = getattr(args, "threat_model_json", None)
+    if (threat_model_json is None) == (carried_from is None):
+        print(
+            "code-record threat-model takes a threat model JSON file or --carried-from G, "
+            "not both" if carried_from is not None else
+            "code-record threat-model needs a threat model JSON file, or --carried-from G "
+            "to re-record generation G's model",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    if carried_from is not None and carried_from < 1:
+        print("--carried-from must be a positive generation", file=sys.stderr)
+        sys.exit(2)
 
     payload: dict = {"repo_id": int(args.repo_id)}
     flags = {"repo_id": "repo_id"}
@@ -71,6 +93,16 @@ def run(args) -> None:
         if value is not None:
             payload[field] = value
             flags[field] = flag
+
+    if carried_from is not None:
+        _record_carried(args, payload, carried_from)
+        return
+
+    json_path = Path(threat_model_json)
+    if not json_path.is_file():
+        print(f"Threat model JSON file not found: {threat_model_json}", file=sys.stderr)
+        sys.exit(1)
+    document = json.loads(json_path.read_text(encoding="utf-8"))
 
     cfg = load_config(args.engagement_dir)
     with AssessmentClient(cfg.base_url, cfg.engagement_key) as client:
@@ -108,4 +140,36 @@ def run(args) -> None:
     )
 
     print(f"Threat model recorded for repo {args.repo_id} (id: {result['id']})")
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+def _record_carried(args, payload: dict, carried_from: int) -> None:
+    """Re-record generation *carried_from*'s model for the current generation.
+
+    The backend keeps the stored model, advances its generation and labels it
+    `threat_model_carried_from_generation`; it refuses (409, naming the files)
+    while a file that changed, appeared or moved since then is unclassified, or
+    when one that changed, appeared, moved or left is critical.
+    """
+    cfg = load_config(args.engagement_dir)
+    with AssessmentClient(cfg.base_url, cfg.engagement_key) as client:
+        fill_record_identity(payload, client, operation="code-record threat-model")
+        payload["carried_from_generation"] = carried_from
+        result = client.post("code/threat-model", payload)
+    require_write_result(
+        result,
+        operation="carry code threat model",
+        expected={
+            "id": payload["repo_id"],
+            "active_generation": payload["repo_generation"],
+            "threat_model_generation": payload["repo_generation"],
+            "threat_model_carried_from_generation": carried_from,
+            "source_manifest_digest": payload["source_manifest_digest"],
+        },
+        positive_ids=("id",),
+    )
+    print(
+        f"Threat model for repo {args.repo_id} generation {payload['repo_generation']} "
+        f"carried from generation {carried_from} (id: {result['id']})"
+    )
     print(json.dumps(result, indent=2, ensure_ascii=False))

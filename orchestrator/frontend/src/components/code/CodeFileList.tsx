@@ -284,7 +284,17 @@ export function CodeFileList({ engagementKey, coverage, repos, repoId, refreshVe
                         )}
                       </th>
                       <td><RiskTag classification={file.classification || "unclassified"} /></td>
-                      <td><StatusPill domain="code-file" value={file.analysis_status} size="sm" /></td>
+                      <td>
+                        <StatusPill domain="code-file" value={file.analysis_status} size="sm" />
+                        {file.carried_from_generation != null && (
+                          <span
+                            className="meta-text cv-file-carried"
+                            title="code-carry kept this review: the file's bytes, path, review anchors and obligations are unchanged since that generation."
+                          >
+                            carried from generation {file.carried_from_generation}
+                          </span>
+                        )}
+                      </td>
                       <td className="cv-file-role">{file.role || <span className="meta-text">—</span>}</td>
                       <td><TagList values={file.slot_types} empty="—" /></td>
                       <td>

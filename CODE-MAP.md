@@ -30,11 +30,11 @@ Import contracts from their owner; pin standalone mirrors with regressions.
   vocabulary on `assessment_surfaces`; `api/assessment.py` mirrors it as a Literal. Deliberately NOT
   in `agent/scripts/assess/lib/surfaces.py:VALID_SURFACE_TYPES` — registration kind is architecture,
   surface type security meaning. See: `orchestrator/backend/tests/test_surface_framework_registration.py`.
-- `orchestrator/backend/app/api/assessment_operator.py:_LAUNCHED_CLIENT` owns bindable clients (`_DISPATCH_CLIENT` adds
+- `api/assessment_operator.py:_LAUNCHED_CLIENT` owns bindable clients (`_DISPATCH_CLIENT` adds
   `unknown`; `contract_registry.py:BINDABLE_CLIENTS` mirrors it), `_MIXED_ASSESSMENT_ROLES` mode-required roles, and
   `GATED_DECISION_KINDS` the canonically folded decision kinds; `contract_registry.py` mirrors them as
-  `MIXED_ASSESSMENT_ROLES` and `GATED_DECISION_KINDS`. See: `orchestrator/backend/tests/test_dispatch_client_binding_api.py`,
-  `orchestrator/backend/tests/test_gated_decision_kind_mirror.py`. `state_manager/dispatches.py:addressable_agent_id_problem`
+  `MIXED_ASSESSMENT_ROLES` and `GATED_DECISION_KINDS`. See: `test_dispatch_client_binding_api.py`,
+  `test_gated_decision_kind_mirror.py`. `state_manager/dispatches.py:addressable_agent_id_problem`
   owns refused agent_ids; `lib/client.py` mirrors it and reaches older rows by listing and
   `PATCH dispatches/by-id/{id}` (`agent close --dispatch-id`). See: `test_addressable_agent_id_mirror.py`.
 - `assessment_memory.py:_NO_ACTIVITY_GRACE_MINUTES` owns the resume brief's `no_activity_dispatches`; `agent list`
@@ -82,7 +82,8 @@ Import contracts from their owner; pin standalone mirrors with regressions.
 - `finding_snapshots.py:resolve_snapshot_location` owns whether a cited path and line exist in the sealed
   generation, for finding locations, lead bindings and trigger targets.
   `finding_snapshots.py:finding_code_snapshot_metadata` supplies `source_repository_name` on full finding
-  records from the engagement's bound repository entry.
+  records from the engagement's bound repository entry; `cited_source_comparison` owns `code_snapshot_stale_reason`
+  (mirrors: `contract_registry.py`, `statusTones.ts`). `findings.py:rebind_finding_code_snapshot` owns `finding rebind`.
 - `repro_currentness.py:reproduction_basis` owns `source`, `runtime`, or `unknown` reproduction; readiness, the report,
   the `repro_rehearsal` gate and the export marker read it.
 - `code_analysis_support.py:structural_review_obligation` owns the review proof a file owes (a function, each
@@ -98,12 +99,9 @@ Import contracts from their owner; pin standalone mirrors with regressions.
   `code_analysis_support.py:EFFORT_THRESHOLDS` floor into a `depth_floor` trigger per family (`TRIGGER_ORIGIN_DEPTH_FLOOR`),
   never a refusal (ADR 0046); `trigger_review_basis` holds a bound trigger to that floor, and readiness names pending ones
   `depth_floor_triggers` (`codeLabels.ts:BLOCKER_LABELS`). A not_applicable family raises none
-  (`code_analysis_support.py:_closeout_not_applicable_families`). `_untriggered_depth_shortfalls` and
-  `_depth_floor_retired_files` own `gate.untriggered_depth_shortfalls` and `depth_floor_retired_files`, pointers never
-  gates. See: `test_code_depth_floor_triggers.py`, `test_code_reclassify_obligations.py`.
-- `code_analysis.py:withdraw_queue_items` (`POST code/analysis-queue/withdraw`, `code-dispatch withdraw`) owns taking back
-  an unclaimed `requeue-triggers` attempt: the row is removed and its live triggers return to pending.
-  See: `test_code_queue_withdraw.py`.
+  (`code_analysis_support.py:_closeout_not_applicable_families`). `_untriggered_depth_shortfalls`/
+  `_depth_floor_retired_files` own those pointers (never gates). See: `test_code_depth_floor_triggers.py`, `test_code_reclassify_obligations.py`.
+- `code_analysis.py:withdraw_queue_items` owns `code-dispatch withdraw`.
 - `code_analysis.py`'s `_*_REASON` constants own trigger supersession reasons; `api/code_analysis.py:list_code_triggers`
   mirrors them as its `supersession_reason` filter. See: `test_trigger_supersession_reason_mirror.py`.
 - `state_manager/dispatches.py:_decision_recorder` owns recorder identity (a named dispatch's stored role, else the
@@ -328,13 +326,14 @@ Prompt-defined durable artifacts are executable contracts, not prose-only change
 - `code_analysis.py:_record_source_generation` must handle every generation-bound row type on promotion: queue rows,
   results and triggers are stamped superseded; `_rebase_lead_bindings` carries a lead binding only on an identical
   `file_hash`. A new generation-bound table needs a line here, or it claims a currency it lacks.
+  `code_generation_carry.py` owns carry (ADR 0051), reading the per-file `*_at_supersession` stamps; `contract_registry.py`
+  mirrors its `CARRY_SETS`/`CARRY_REFUSAL_REASONS` (`test_code_generation_carry.py`).
 - `state_manager/coverage_readiness.py:PER_HOST_OBJECTIVES` is the `coverage_deferral` objective vocabulary
   (`api/assessment_operator.py:CoverageDeferralPayload` derives its literal; CLI mirror in
   `agent/scripts/assess/lib/coverage_checks.py`). `WAF_MEASUREMENT_VERDICTS` (`provenance.waf`, `check_waf_measurement`)
   is mirrored in `agent/schemas/intel-tech-component.schema.json`, `_TECH_SCAN_SOURCE_TOKENS` by
   `coverage_checks.py:_TECH_FINGERPRINT_SOURCES`. The CLI ledger renders `completeness_deferral_state`, never recomputes it.
-  See: `orchestrator/backend/tests/test_recon_objective_records.py`,
-  `agent/scripts/assess/tests/test_recon_objective_hints.py`.
+  See: `test_recon_objective_records.py`, `test_recon_objective_hints.py`.
 - `state_manager/host_verdicts.py` owns `tested_clean` host verdicts (ADR 0049); readiness and
   `coverage_checks.py` share its clearing rule.
 - `state_manager/command_runs.py` registers output artifacts before and after execution (both `route != "host_exec"`);

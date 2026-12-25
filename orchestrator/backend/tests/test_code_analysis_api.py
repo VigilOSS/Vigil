@@ -33,7 +33,7 @@ if str(SCRIPTS_ROOT) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_ROOT))
 
 from assess.lib.code_snapshot import SnapshotBuilder, capture_regular_file  # noqa: E402
-from assess.commands import code_coverage, code_dispatch  # noqa: E402
+from assess.commands import code_dispatch  # noqa: E402
 from assess.lib.treesitter_index import index_file  # noqa: E402
 from assess.lib.code_structural_identity import (  # noqa: E402
     STRUCTURAL_INDEX_SCHEMA as CLI_STRUCTURAL_INDEX_SCHEMA,
@@ -3176,6 +3176,26 @@ def _owned(queue_item: dict[str, object], **payload: object) -> dict[str, object
     }
 
 
+def _end_leases_before_refresh(client, engagement_key: str, *queue_items) -> None:
+    """Close each claimed attempt `error`, keeping its receipts.
+
+    A refresh that replaces the source generation is refused while any lease of
+    the repository is processing, so a test that refreshes over recorded work
+    ends the leases first.
+    """
+    for queue_item in queue_items:
+        ended = client.post(
+            f"/engagements/{engagement_key}/assessment/code/analysis-queue/error",
+            json={
+                "item_ids": [queue_item["id"]],
+                "agent_name": queue_item["agent_name"],
+                "lease_token": queue_item["lease_token"],
+                "notes": "Ended before the source refresh.",
+            },
+        )
+        assert ended.status_code == 200, ended.text
+
+
 def _close_queue_item(client, engagement_key: str, queue_item, **payload):
     """Close one claimed queue item through its lease-owned done door.
 
@@ -3424,6 +3444,8 @@ def test_code_file_listing_is_bounded_envelope_with_current_queue_join(
             "repo_generation": 2,
             "agent_name": "",
             "lease_token": "",
+            "carried_from_queue_item_id": None,
+            "carried_from_generation": None,
         },
         "historical_attempts": 0,
     }
@@ -5772,9 +5794,17 @@ def test_legacy_unverified_header_change_reopens_architecture_review_and_keeps_h
     assert rows == [(claim["id"], "done", 79, "[]"), (claim["id"] + 1, "pending", 79, "[]")]
 
 
-def test_same_hash_risk_metadata_change_reopens_review_at_prior_priority(
+def test_a_reopened_review_keeps_prior_priority_and_trigger_history(
     client, isolate_settings
 ):
+    """A reopened review (`_reopen_file_metadata_review`) without an architecture change.
+
+    The file keeps its role and slot types, owes a fresh attempt at its prior
+    priority, and the triggers bound to the retired review return to pending
+    while an operator's settled resolution stays. Risk metadata alone no longer
+    reopens (`test_code_generation_carry.py` pins that), so the reopen is
+    driven directly.
+    """
     engagement_key = "2026-07-14-code-refresh-metadata-risk"
     repo, parser, claim, result = _seed_reviewed_parser(client, isolate_settings, engagement_key)
     db_path = isolate_settings["data_dir"] / "orchestrator.sqlite3"
@@ -5840,15 +5870,20 @@ def test_same_hash_risk_metadata_change_reopens_review_at_prior_priority(
             ).fetchone()[0]
         )
         connection.commit()
-    refreshed = _refresh_one_file_metadata(
-        client,
-        engagement_key,
-        int(repo["id"]),
-        int(parser["id"]),
-        git_churn_score=99,
-        has_past_cve_fix=True,
-    )
-    current = next(row for row in refreshed if row["id"] == parser["id"])
+    with db_module.get_connection() as connection:
+        code_analysis._reopen_file_metadata_review(
+            connection,
+            engagement_id,
+            dict(
+                connection.execute(
+                    "SELECT * FROM code_files WHERE id = ?", (parser["id"],)
+                ).fetchone()
+            ),
+            invalidate_architecture=False,
+        )
+    current = client.get(
+        f"/engagements/{engagement_key}/assessment/code/files/{parser['id']}"
+    ).json()
     assert current["classification"] == "unclassified"
     assert current["analysis_priority"] == 0
     assert current["role"] == "parser"
@@ -6066,7 +6101,9 @@ def test_refresh_preview_reports_same_hash_metadata_changes(client, isolate_sett
         json={"repo_key": repo["repo_key"], "files": manifest},
     )
     assert preview.status_code == 200, preview.text
-    assert preview.json()["changed"] == ["src/parser.py"]
+    # Churn is ranking-only metadata: identical bytes are never `changed`.
+    assert preview.json()["changed"] == []
+    assert preview.json()["metadata_only"] == ["src/parser.py"]
     assert preview.json()["unchanged"] == ["src/helpers.py"]
 
 
@@ -6118,6 +6155,7 @@ def test_rename_preserves_file_id_and_invalidates_path_sensitive_analysis(client
         ),
     )
     assert result.status_code == 201, result.text
+    _end_leases_before_refresh(client, engagement_key, parser_claim, claim)
     base = f"/engagements/{engagement_key}/assessment/code"
     renamed_manifest = [
         {
@@ -6258,12 +6296,64 @@ def test_repo_refresh_invalidates_claim_generation_for_all_agent_writes(
     next(row for row in refreshed_manifest if row["file_path"] == "src/helpers.py")[
         "file_hash"
     ] = _source_hash("hash-b-next-generation")
+    base = f"/engagements/{engagement_key}/assessment/code"
+    started = client.post(
+        f"{base}/repos/refresh/start",
+        json=_verified_repo_payload(
+            client, engagement_key, "generation-lease-repo", refreshed_manifest,
+            source_origin_path=str(repo["source_origin_path"]),
+            repo_name=str(repo["name"]),
+        ),
+    ).json()
+    assert client.post(
+        f"{base}/repos/{repo['id']}/refresh/files",
+        json={"refresh_token": started["refresh_token"], "files": refreshed_manifest},
+    ).status_code == 200
+    # A refresh that would replace the generation under a processing lease is
+    # refused and names the holder; the lease keeps working.
+    refused = client.post(
+        f"{base}/repos/{repo['id']}/refresh/commit",
+        json={"refresh_token": started["refresh_token"], "manifest_complete": True},
+    )
+    assert refused.status_code == 409, refused.text
+    assert "code-vuln-hunter" in refused.json()["detail"]
+    assert client.post(
+        f"{base}/analysis-queue/heartbeat", json=_owned(claim, item_id=claim["id"])
+    ).status_code == 200
+    with sqlite3.connect(str(db_path)) as connection:
+        connection.row_factory = sqlite3.Row
+        historical_claim = dict(
+            connection.execute(
+                """
+                SELECT status, assigned_agent, lease_token, consumed_at,
+                       last_heartbeat_at
+                FROM code_analysis_queue
+                WHERE id = ?
+                """,
+                (claim["id"],),
+            ).fetchone()
+        )
+
+    # A lease that outlives its generation anyway (restored here behind the
+    # refresh's back) still cannot write: every agent write compares the claim
+    # generation with the active one.
+    with sqlite3.connect(str(db_path)) as connection:
+        connection.execute(
+            "UPDATE code_analysis_queue SET status = 'error' WHERE id = ?", (claim["id"],)
+        )
+        connection.commit()
     _refresh_repo_files(
         client,
         engagement_key,
         int(repo["id"]),
         refreshed_manifest,
     )
+    with sqlite3.connect(str(db_path)) as connection:
+        connection.execute(
+            "UPDATE code_analysis_queue SET status = 'processing' WHERE id = ?",
+            (claim["id"],),
+        )
+        connection.commit()
 
     heartbeat = client.post(
         f"/engagements/{engagement_key}/assessment/code/analysis-queue/heartbeat",
@@ -7854,6 +7944,12 @@ def test_cwe_detail_surfaces_effort_derived_from_current_results(client, isolate
 def test_coverage_projections_exclude_receipts_from_an_unrelated_file_refresh_generation(
     client, isolate_settings
 ):
+    """A refresh alone credits no review of the replaced generation.
+
+    Every projection reads the parser's byte-identical review as history until
+    an explicit `code-carry` copies it forward as an active-generation attempt
+    (`test_code_generation_carry.py` pins the carried state).
+    """
     engagement_key = "2026-08-05-code-coverage-stale-generation"
     repo, files = _seed_repo_files(client, isolate_settings, engagement_key, repo_key="coverage-stale-generation-repo")
     parser = next(row for row in files if row["file_path"] == "src/parser.py")
@@ -7929,148 +8025,6 @@ def test_coverage_projections_exclude_receipts_from_an_unrelated_file_refresh_ge
         f"{base}/analysis-results?file_id={parser['id']}&include_superseded=true"
     ).json()
     assert [row["id"] for row in history] == [result.json()["id"]]
-
-
-def test_inherited_coverage_reads_byte_identical_verdicts_without_claiming_currency(
-    client, isolate_settings
-):
-    """A new generation discards every verdict, including for untouched files.
-
-    Re-ingesting at a new commit takes a repository with hundreds of reviewed
-    files back to zero analyzed, even where the bytes never moved — so the
-    operator cannot tell "never reviewed" from "reviewed against identical
-    bytes last generation". This is a READ: it labels the carry-forward
-    candidates `inherited` with their origin generation, and deliberately does
-    NOT make them current, because a current row would claim a currency it does
-    not have (CODE-MAP.md's no-silent-currency rule).
-    """
-    engagement_key = "2026-11-06-code-inherited-coverage"
-    repo = _seed_repo(client, isolate_settings, engagement_key, repo_key="inherited-coverage-repo")
-    repo_id = int(repo["id"])
-    base = f"/engagements/{engagement_key}/assessment/code"
-    files = _create_files(client, engagement_key, repo_id)
-    parser = next(row for row in files if row["file_path"] == "src/parser.py")
-    helper = next(row for row in files if row["file_path"] == "src/helpers.py")
-    _classify_file(client, engagement_key, int(parser["id"]), "high", 79)
-    _classify_file(client, engagement_key, int(helper["id"]), "high", 60)
-    for file_row in (parser, helper):
-        claim = _claim_file_for_analysis(
-            client,
-            engagement_key,
-            int(file_row["id"]),
-            agent_name=f"hunter-{file_row['id']}",
-        )
-        _record_fixture_source_receipt(client, engagement_key, claim)
-        closed = _close_queue_item(
-            client, engagement_key, claim,
-            disposition="clean",
-            notes="Reviewed at the original generation.",
-            cwe_coverage=_network_input_coverage(default_effort=80),
-        )
-        assert closed.status_code == 200, closed.text
-    previous_generation = int(client.get(f"{base}/repos/{repo_id}").json()["active_generation"])
-
-    _refresh_repo_files(
-        client,
-        engagement_key,
-        repo_id,
-        [
-            {key: parser[key] for key in _MANIFEST_FIELDS},
-            {
-                **{key: helper[key] for key in _MANIFEST_FIELDS},
-                "file_hash": _source_hash("inherited-helpers-moved"),
-            },
-            *[
-                {key: row[key] for key in _MANIFEST_FIELDS}
-                for row in files
-                if row["id"] not in {parser["id"], helper["id"]}
-            ],
-        ],
-    )
-    current_generation = int(client.get(f"{base}/repos/{repo_id}").json()["active_generation"])
-    assert current_generation == previous_generation + 1
-
-    # Do-not-break: the coverage gate still sees nothing analyzed.
-    summary = client.get(f"{base}/coverage?repo_id={repo_id}").json()
-    assert summary["by_classification"]["high"]["analyzed"] == 0
-
-    # Drive the route through the URL the shipped CLI actually builds, so a
-    # rename on either side is a failure here rather than a 404 in the field.
-    cli_endpoint = code_coverage._inherited_endpoint(
-        SimpleNamespace(
-            inherited_from=previous_generation,
-            repo_id=repo_id,
-            limit=None,
-            offset=None,
-        )
-    )
-    assert cli_endpoint.startswith("code/coverage/inherited?")
-    inherited = client.get(f"/engagements/{engagement_key}/assessment/{cli_endpoint}")
-    assert inherited.status_code == 200, inherited.text
-    payload = inherited.json()
-    # The page header the CLI prints names both ends of the comparison, so an
-    # operator can see at a glance which generation the verdict came from and
-    # which one the file now owes.
-    assert payload["origin_generation"] == previous_generation
-    assert payload["active_generation"] == current_generation
-    assert payload["total"] == 1
-    assert payload["count"] == 1
-    assert payload["offset"] == 0
-    assert payload["has_more"] is False
-    assert payload["by_disposition"] == {"clean": 1}
-    (row,) = payload["files"]
-    assert row["file_path"] == "src/parser.py"
-    assert row["file_id"] == int(parser["id"])
-    assert row["classification"] == "high"
-    assert row["disposition"] == "clean"
-    # Both labels are the point of the row: the verdict is carried from an
-    # earlier generation, and it is offered only because the bytes never moved.
-    assert row["inherited"] is True
-    assert row["file_hash_unchanged"] is True
-    assert row["origin_generation"] == previous_generation
-    assert row["current_generation"] == current_generation
-    assert row["recorded_at"]
-    assert row["repo_id"] == repo_id
-    assert row["repo_key"] == "inherited-coverage-repo"
-    assert row["file_hash"] == parser["file_hash"]
-    assert row["analysis_notes"] == "Reviewed at the original generation."
-    assert [entry["family"] for entry in row["cwe_coverage"]] == [
-        entry["family"] for entry in _network_input_coverage(default_effort=80)
-    ]
-    # The moved file inherits nothing: its bytes are not the reviewed bytes.
-    assert "src/helpers.py" not in {item["file_path"] for item in payload["files"]}
-
-    # A generation that was never recorded is a refusal, not an empty answer.
-    missing = client.get(
-        f"{base}/coverage/inherited?repo_id={repo_id}&generation=99"
-    )
-    assert missing.status_code == 400, missing.text
-    assert str(previous_generation) in missing.json()["detail"]
-    assert (
-        client.get(
-            f"{base}/coverage/inherited?repo_id={repo_id}"
-            f"&generation={current_generation}"
-        ).status_code == 400
-    )
-
-    # Once the file is reviewed against the current bytes it is no longer a
-    # carry-forward candidate: it is simply covered.
-    current_claim = _claim_file_for_analysis(
-        client, engagement_key, int(parser["id"]), agent_name="hunter-current"
-    )
-    _record_fixture_source_receipt(client, engagement_key, current_claim)
-    closed = _close_queue_item(
-        client, engagement_key, current_claim,
-        disposition="clean",
-        notes="Reviewed against the current bytes.",
-        cwe_coverage=_network_input_coverage(default_effort=80),
-    )
-    assert closed.status_code == 200, closed.text
-    after = client.get(
-        f"{base}/coverage/inherited?repo_id={repo_id}&generation={previous_generation}"
-    ).json()
-    assert after["files"] == []
-    assert after["total"] == 0
 
 
 def test_coverage_projections_require_result_lease_identity(client, isolate_settings):
@@ -8167,7 +8121,8 @@ def test_repo_refresh_is_atomic_and_reconciles_changed_retired_and_renamed_files
     parser = next(row for row in original_files if row["file_path"] == "src/parser.py")
     helper = next(row for row in original_files if row["file_path"] == "src/helpers.py")
     _classify_file(client, engagement_key, int(parser["id"]), "critical", 100)
-    _claim_file_for_analysis(client, engagement_key, int(parser["id"]))
+    claim = _claim_file_for_analysis(client, engagement_key, int(parser["id"]))
+    _end_leases_before_refresh(client, engagement_key, claim)
     db_path = isolate_settings["data_dir"] / "orchestrator.sqlite3"
     with sqlite3.connect(str(db_path)) as connection:
         connection.execute(
@@ -10166,6 +10121,7 @@ def test_late_cross_file_trigger_requires_its_bound_post_trigger_review(
         "resolved"
     }
 
+    _end_leases_before_refresh(client, engagement_key, parser_claim)
     _append_repo_files(
         client,
         engagement_key,
@@ -11383,6 +11339,14 @@ def test_structural_index_update_is_all_or_none_snapshot_cas(client, isolate_set
             "registered_callables": 7,
             "callable_registry_published": True,
             "updated": 2,
+            # Nothing was reviewed in the replaced generation, so carry has no work.
+            "carry_prospect": {
+                "from_generation": binding["active_generation"] - 1,
+                "to_generation": binding["active_generation"],
+                "prior_terminal_attempts": 0,
+                "applied": False,
+                "run_id": None,
+            },
     }
     indexed = client.get(f"{base}/repos/{repo['id']}").json()
     assert indexed["structural_index_schema"] == CLI_STRUCTURAL_INDEX_SCHEMA
@@ -11551,6 +11515,7 @@ def test_threat_model_binding_becomes_stale_without_destroying_artifact(client, 
         "active_generation": binding["active_generation"],
         "source_manifest_digest": binding["source_manifest_digest"],
         "current": True,
+        "carried_from_generation": None,
         "threat_model": payload["threat_model"],
     }
 

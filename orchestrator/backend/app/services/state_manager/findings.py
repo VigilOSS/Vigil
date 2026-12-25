@@ -67,6 +67,7 @@ from .proofs import (
     _apply_live_evidence_health,
     _capture_current_proof_receipts_for_finding,
     finding_write_connection,
+    _verification_receipts,
     operator_authority_stamp,
     proof_receipts_for_finding,
     record_finding_verification_evidence,
@@ -82,8 +83,11 @@ from .finding_next_tests import (
     runtime_proof_owed_sql,
 )
 from .finding_snapshots import (
+    StaleReasonReads,
     CODE_SNAPSHOT_ATTESTATION_PROVENANCE_KEY,
     CODE_SNAPSHOT_PROVENANCE_KEY,
+    CODE_SNAPSHOT_REBIND_WRITE_MODE,
+    CODE_SNAPSHOT_STALE_REASON_DETAILS,
     CODE_SNAPSHOT_WRITE_MODES,
     SUPERSEDED_CODE_SNAPSHOT_PROVENANCE_KEY,
     _code_snapshot_attestation,
@@ -94,6 +98,7 @@ from .finding_snapshots import (
     _resolve_dispatch_id,
     _serialize_finding_with_code_snapshot_status,
     _serialize_findings_with_code_snapshot_status,
+    cited_source_comparison,
     code_snapshot_attestation_status,
     finding_code_snapshot_metadata,
     finding_code_snapshot_status,
@@ -104,7 +109,8 @@ from .finding_snapshots import (
 )
 from ..sql_like import like_contains
 
-_CODE_SNAPSHOT_WRITE_MODES = CODE_SNAPSHOT_WRITE_MODES
+# The modes the general finding write path takes; the rebind route owns rebind.
+_CODE_SNAPSHOT_WRITE_MODES = CODE_SNAPSHOT_WRITE_MODES - {CODE_SNAPSHOT_REBIND_WRITE_MODE}
 
 
 def finding_mode_sql(mode: str | None, *, location_sql: str = 'canonical_location') -> str:
@@ -2835,9 +2841,8 @@ def create_finding(
                 (_json_text(stored_provenance), int(finding["id"])),
             )
             finding["provenance_json"] = _json_text(stored_provenance)
-        code_snapshot_status, source_repository_name = finding_code_snapshot_metadata(
-            connection, engagement.id, finding
-        )
+        snapshot = finding_code_snapshot_metadata(connection, engagement.id, finding)
+        code_snapshot_status = snapshot["status"]
         if code_snapshot_status_before is not None:
             transition_metadata = {
                 **(transition_metadata or {}),
@@ -3274,7 +3279,8 @@ def create_finding(
     # evidence-artifact back-fill above cannot change it.
     record = _serialize_finding_record(finding)
     record["code_snapshot_status"] = code_snapshot_status
-    record["source_repository_name"] = source_repository_name
+    record["source_repository_name"] = snapshot["source_repository_name"]
+    record["code_snapshot_stale_reason"] = snapshot["stale_reason"]
     record["code_snapshot_attestation_status"] = code_snapshot_attestation_status(
         record
     )
@@ -4853,6 +4859,374 @@ def repair_finding_author(
     return {"finding": record, "transition": transition}
 
 
+CODE_SNAPSHOT_REBIND_ACTION = "code_snapshot_rebound"
+
+
+def _rebind_source_read_problems(
+    connection,
+    engagement_id: int,
+    *,
+    receipt: dict[str, Any],
+    repo_id: int,
+    cited_path: str,
+    active_file_hash: str,
+) -> list[str]:
+    """Why the receipt's source read is not the active generation's cited bytes."""
+
+    read = connection.execute(
+        """
+        SELECT reads.id, sources.target_key, sources.path, sources.content_sha256,
+               sources.inventory_status, runs.source_generations_json
+        FROM assessment_run_source_reads AS reads
+        JOIN assessment_run_sources AS sources
+          ON sources.id = reads.source_id AND sources.engagement_id = reads.engagement_id
+        JOIN assessment_runs AS runs
+          ON runs.id = reads.run_id AND runs.engagement_id = reads.engagement_id
+        WHERE reads.engagement_id = ? AND reads.id = ?
+        """,
+        (engagement_id, int(receipt["source_read_id"])),
+    ).fetchone()
+    repo = connection.execute(
+        """
+        SELECT repo_key, active_generation, source_manifest_digest
+        FROM code_repos WHERE engagement_id = ? AND id = ?
+        """,
+        (engagement_id, repo_id),
+    ).fetchone()
+    if read is None or repo is None:
+        return [f"source read {receipt['source_read_id']} does not resolve in this engagement"]
+    repo_key = str(repo["repo_key"])
+    active_generation = int(repo["active_generation"])
+    problems: list[str] = []
+    if str(read["target_key"]) != repo_key:
+        problems.append(
+            f"the read's source target is {str(read['target_key'])!r}, not repository "
+            f"{repo_key!r}"
+        )
+    if str(read["path"]) != cited_path:
+        problems.append(
+            f"the read covers {str(read['path'])!r}, not the cited file {cited_path!r}"
+        )
+    if str(read["content_sha256"]) != active_file_hash:
+        problems.append(
+            "the read's source content_sha256 is not the sealed hash of the cited file "
+            f"in generation {active_generation} ({active_file_hash})"
+        )
+    if str(read["inventory_status"]) != "included":
+        problems.append("the read's source is not an included inventory source")
+    try:
+        generations = json.loads(str(read["source_generations_json"] or "[]"))
+    except json.JSONDecodeError:
+        generations = []
+    declared = [
+        generation
+        for generation in (generations if isinstance(generations, list) else [])
+        if isinstance(generation, dict)
+        and str(generation.get("target_key") or "") == repo_key
+    ]
+    if not (
+        len(declared) == 1
+        and declared[0].get("generation") == active_generation
+        and str(declared[0].get("manifest_digest") or "")
+        == str(repo["source_manifest_digest"])
+    ):
+        problems.append(
+            f"the read's run does not declare exactly one source generation for "
+            f"{repo_key!r} naming active generation {active_generation} and its "
+            "manifest digest (`proof-run start --source-generations-file`)"
+        )
+    return problems
+
+
+def rebind_finding_code_snapshot(
+    engagement_id: int,
+    *,
+    slug: str,
+    agent_id: str,
+    proof_receipt_id: int,
+    reason_text: str | None = None,
+) -> dict[str, Any]:
+    """Move an unchanged citation's binding to the active generation, audited.
+
+    Lawful only while the finding reads ``stale`` with
+    ``code_snapshot_stale_reason=cited_source_unchanged``: the cited file and
+    every receipt anchor kept their sealed bytes. ``finding verify``'s
+    independence rules apply: ``agent_id`` names a dispatch other than the
+    finding's author, and the one receipt is that dispatch's own healthy
+    ``source_observation`` from a completed run linked to the finding, over a
+    delivered source read of the cited file's active-generation bytes.
+
+    The write changes ``provenance.code_snapshot`` and its attestation and
+    nothing else: no status, severity or claim. It links no proof receipt to
+    any verification event, so the current decision receipts, proof work bound
+    to the earlier generation and every proof run keep exactly the currency they
+    had; anything that owed a current proof still owes one.
+    """
+
+    engagement = _engagement_or_404(engagement_id)
+    agent_id = str(agent_id or "").strip()
+    authored_reason = str(reason_text or "").strip()
+    if not agent_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="finding rebind requires agent_id naming the verifier dispatch",
+        )
+    # The one receipt is a delivered source read, never an artifact, so there is
+    # no artifact observation to prepare before taking the writer.
+    with _common.get_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        slug = _resolve_existing_finding_slug(connection, engagement.id, slug)
+        existing = connection.execute(
+            "SELECT * FROM assessment_findings WHERE engagement_id = ? AND slug = ?",
+            (engagement.id, slug),
+        ).fetchone()
+        if _row_workflow_status(existing) == "merged":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="merged findings cannot be rebound; rebind the finding it was merged into",
+            )
+        canonical_location = str(existing["canonical_location"] or "")
+        if not is_file_finding(canonical_location):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"finding rebind applies to a file: finding; {slug} cites "
+                    f"{canonical_location!r}. Re-review it and record `vigil assess "
+                    f"finding verify {slug} ...` with the current provenance.code_snapshot"
+                ),
+            )
+        comparison = cited_source_comparison(connection, engagement.id, existing)
+        if comparison["status"] != "stale":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"{slug} reads code_snapshot_status={comparison['status']}; finding "
+                    "rebind moves only a stale binding"
+                    + (
+                        " (it is already bound to the active generation)"
+                        if comparison["status"] == "current" else ""
+                    )
+                ),
+            )
+        stale_reason = str(comparison["stale_reason"])
+        if stale_reason != "cited_source_unchanged":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"{slug} reads code_snapshot_stale_reason={stale_reason}: "
+                    f"{CODE_SNAPSHOT_STALE_REASON_DETAILS[stale_reason]}. A rebind is "
+                    "lawful only for cited_source_unchanged; re-review the current "
+                    f"bytes and record `vigil assess finding verify {slug} ...` with "
+                    "--provenance-inline naming the current provenance.code_snapshot"
+                ),
+            )
+        verifier = connection.execute(
+            "SELECT id FROM assessment_dispatches WHERE engagement_id = ? AND agent_id = ?",
+            (engagement.id, agent_id),
+        ).fetchone()
+        if verifier is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"agent_id {agent_id!r} does not resolve to a dispatch in this engagement",
+            )
+        provenance = _json_object(existing["provenance_json"])
+        author_agent_id = str(provenance.get("agent_id") or "").strip()
+        author_dispatch = (
+            _resolve_dispatch_id(connection, engagement.id, author_agent_id)
+            if author_agent_id else None
+        )
+        if author_dispatch is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "finding rebind cannot establish an independent verifier: the "
+                    "finding author provenance.agent_id is missing or does not resolve "
+                    f"to a dispatch; repair it once with `vigil assess finding bind-author {slug}`"
+                ),
+            )
+        if author_dispatch == int(verifier["id"]):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"finding rebind requires an independent verifier dispatch; {agent_id} "
+                    f"authored {slug}"
+                ),
+            )
+        receipts, producer_dispatch_id = _verification_receipts(
+            connection, engagement.id, [int(proof_receipt_id)]
+        )
+        receipt = receipts[0]
+        if producer_dispatch_id != int(verifier["id"]):
+            producer = connection.execute(
+                "SELECT agent_id FROM assessment_dispatches WHERE id = ?",
+                (producer_dispatch_id,),
+            ).fetchone()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"proof receipt {proof_receipt_id} was produced by dispatch "
+                    f"{producer['agent_id'] if producer else producer_dispatch_id}, "
+                    f"not {agent_id}; the rebinding verifier cites its own observation"
+                ),
+            )
+        if (
+            str(receipt["evidence_kind"]) != "source_observation"
+            or receipt.get("source_read_id") is None
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"proof receipt {proof_receipt_id} is not a source_observation bound "
+                    "to a delivered source read; record the active generation's cited "
+                    "bytes with `vigil assess run-audit source-read record`, then "
+                    "`vigil assess proof-receipt create --kind "
+                    "source_observation --source-read-id <id>`"
+                ),
+            )
+        linked_run = connection.execute(
+            """
+            SELECT 1 FROM assessment_finding_links
+            WHERE engagement_id = ? AND finding_id = ?
+              AND link_kind = 'proof_run' AND target_kind = 'assessment_run'
+              AND target_id = ? AND retired_at IS NULL
+            """,
+            (engagement.id, int(existing["id"]), int(receipt["run_id"])),
+        ).fetchone()
+        if linked_run is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"proof receipt {proof_receipt_id} belongs to run {receipt['run_id']}, "
+                    f"which is not an active proof_run link of {slug}; start the run "
+                    f"with `vigil assess proof-run start <uuid> --for-finding {slug}`"
+                ),
+            )
+        consumed = connection.execute(
+            """
+            SELECT 1 FROM assessment_finding_proof_receipts
+            WHERE finding_id = ? AND proof_receipt_id = ?
+            UNION ALL
+            SELECT 1 FROM assessment_finding_transitions
+            WHERE engagement_id = ? AND finding_id = ? AND action = ?
+              AND json_extract(metadata_json, '$.proof_receipt_id') = ?
+            LIMIT 1
+            """,
+            (
+                int(existing["id"]), int(proof_receipt_id), engagement.id,
+                int(existing["id"]), CODE_SNAPSHOT_REBIND_ACTION, int(proof_receipt_id),
+            ),
+        ).fetchone()
+        if consumed is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"proof receipt {proof_receipt_id} already supports an earlier "
+                    f"verification or rebind of {slug}; read the active generation's "
+                    "cited bytes again in a new run"
+                ),
+            )
+        old_binding = _code_snapshot_binding(provenance, strict=False)
+        assert old_binding is not None
+        cited_path = str(comparison["cited_path"])
+        problems = _rebind_source_read_problems(
+            connection,
+            engagement.id,
+            receipt=receipt,
+            repo_id=int(old_binding["repo_id"]),
+            cited_path=cited_path,
+            active_file_hash=str(comparison["active_file_hash"]),
+        )
+        if problems:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"proof receipt {proof_receipt_id} does not observe {slug}'s cited "
+                    "bytes in the active generation: " + "; ".join(problems)
+                ),
+            )
+        repo = connection.execute(
+            "SELECT active_generation, source_manifest_digest FROM code_repos WHERE id = ?",
+            (int(old_binding["repo_id"]),),
+        ).fetchone()
+        new_binding = {
+            "repo_id": int(old_binding["repo_id"]),
+            "repo_generation": int(repo["active_generation"]),
+            "source_manifest_digest": str(repo["source_manifest_digest"]),
+        }
+        _require_current_code_snapshot(
+            connection, engagement.id, {CODE_SNAPSHOT_PROVENANCE_KEY: new_binding}
+        )
+        require_cited_file_location(connection, engagement.id, new_binding, canonical_location)
+        provenance[CODE_SNAPSHOT_PROVENANCE_KEY] = new_binding
+        # The binding is the service's own (the active generation's identity),
+        # so nothing copied can ride along: the attestation names the verifier.
+        provenance[CODE_SNAPSHOT_ATTESTATION_PROVENANCE_KEY] = {
+            "finding_slug": slug,
+            "recorded_by": agent_id,
+            "write_mode": CODE_SNAPSHOT_REBIND_WRITE_MODE,
+            "agent_id": agent_id,
+            "dispatch_id": int(verifier["id"]),
+            "command_run_id": None,
+            "at": _common._utcnow_iso_dispatch(),
+            "rebound_from": old_binding,
+            "proof_receipt_id": int(proof_receipt_id),
+        }
+        before_state = _finding_state_snapshot(existing)
+        before_content = _finding_content_snapshot(existing)
+        cursor = connection.execute(
+            """
+            UPDATE assessment_findings
+            SET provenance_json = ?, row_version = row_version + 1,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND row_version = ?
+            """,
+            (_json_text(provenance), int(existing["id"]), int(existing["row_version"])),
+        )
+        if cursor.rowcount != 1:
+            _raise_stale_finding_conflict()
+        row = connection.execute(
+            "SELECT * FROM assessment_findings WHERE id = ?", (int(existing["id"]),)
+        ).fetchone()
+        assert row is not None
+        transition = _record_finding_transition(
+            connection,
+            engagement_id=engagement.id,
+            finding_id=int(row["id"]),
+            actor=agent_id,
+            action=CODE_SNAPSHOT_REBIND_ACTION,
+            before=before_state,
+            after=_finding_state_snapshot(row),
+            reason_code="cited_source_unchanged",
+            reason_text=authored_reason or (
+                f"Rebound provenance.code_snapshot from generation "
+                f"{old_binding['repo_generation']} to generation "
+                f"{new_binding['repo_generation']}: {cited_path} and every receipt "
+                f"anchor are byte-identical, and {agent_id} observed the cited bytes "
+                f"in proof receipt {int(proof_receipt_id)}."
+            ),
+            artifact_ref="",
+            metadata={
+                "dispatch_agent_id": agent_id,
+                "verifier_dispatch_id": int(verifier["id"]),
+                "from_code_snapshot": old_binding,
+                "to_code_snapshot": new_binding,
+                "stale_reason": stale_reason,
+                "cited_path": cited_path,
+                "file_id": comparison["file_id"],
+                "file_sha256": comparison["active_file_hash"],
+                "proof_receipt_id": int(proof_receipt_id),
+                "proof_run_id": int(receipt["run_id"]),
+                "source_read_id": int(receipt["source_read_id"]),
+            },
+            before_content=before_content,
+            after_content=_finding_content_snapshot(row),
+        )
+        record = _serialize_finding_with_code_snapshot_status(
+            connection, engagement.id, row
+        )
+    return {"finding": record, "transition": transition}
+
+
 def _merge_details_precedence(winner: dict[str, Any], loser: dict[str, Any]) -> str:
     """Merge two ``details_json`` payloads so the WINNING side survives on key
     conflict while still inheriting keys the winner lacks from the loser.
@@ -5732,6 +6106,7 @@ FINDING_LIST_VIEW_FIELDS = (
     "submission_ref",
     "merged_into_slug",
     "code_snapshot_status",
+    "code_snapshot_stale_reason",
     "row_version",
     "created_at",
     "updated_at",
@@ -5804,9 +6179,13 @@ def list_finding_list_rows(
         if not rows:
             return []
         repo_states = load_code_repo_snapshot_states(connection, engagement.id)
+        reads = StaleReasonReads.load(
+            connection, engagement.id, [dict(row) for row in rows], repo_states
+        )
         records = [
             _serialize_finding_list_row(
-                connection, engagement.id, row, repo_states, relations=relations
+                connection, engagement.id, row, repo_states, relations=relations,
+                reads=reads,
             )
             for row in rows
         ]
@@ -5826,6 +6205,7 @@ def _serialize_finding_list_row(
     repo_states: dict[int, dict[str, Any]],
     *,
     relations: bool = False,
+    reads: StaleReasonReads | None = None,
 ) -> dict[str, Any]:
     record = dict(row)
     details_json = record.pop("maybe_blocked_details_json")
@@ -5833,9 +6213,11 @@ def _serialize_finding_list_row(
     # provenance; the details it would parse were never selected.
     record = _serialize_finding_record(record)
     record.pop("details")
-    record["code_snapshot_status"] = finding_code_snapshot_status(
-        connection, engagement_id, record, repo_states=repo_states
+    snapshot = finding_code_snapshot_metadata(
+        connection, engagement_id, record, repo_states=repo_states, reads=reads
     )
+    record["code_snapshot_status"] = snapshot["status"]
+    record["code_snapshot_stale_reason"] = snapshot["stale_reason"]
     record["block_reason"] = (
         _json_object(details_json).get("block_reason")
         if record["verification_status"] == "blocked" else None

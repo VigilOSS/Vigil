@@ -56,7 +56,7 @@ AGGREGATE_READ_ROUTES = _DEPTH_READ_ROUTES | frozenset({
     f"{_ASSESSMENT}/code/readiness",
     f"{_ASSESSMENT}/code/coverage",
     f"{_ASSESSMENT}/code/coverage/by-path",
-    f"{_ASSESSMENT}/code/coverage/inherited",
+    f"{_ASSESSMENT}/code/repos/{{repo_id}}/carry",
     f"{_ASSESSMENT}/code/repos/review-progress",
 })
 

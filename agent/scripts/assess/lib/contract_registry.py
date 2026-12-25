@@ -185,6 +185,61 @@ VERIFICATION_STATUSES: tuple[str, ...] = (
     "false_positive",
 )
 
+# Why a code finding reads `code_snapshot_status=stale`. MIRRORS the backend
+# `finding_snapshots.CODE_SNAPSHOT_STALE_REASONS` (same packaging reason as
+# above), pinned in sync by test_finding_code_snapshot_rebind. Only the first
+# admits `finding rebind`.
+CODE_SNAPSHOT_STALE_REASONS: tuple[str, ...] = (
+    "cited_source_unchanged",
+    "cited_source_changed",
+    "cited_file_removed",
+    "binding_invalid",
+)
+
+# `code-carry` vocabularies. MIRROR the backend
+# `code_generation_carry.CARRY_SETS`, `CARRY_REFUSAL_REASONS` (judged in this
+# order, one per refused file), `OWED_REASONS`, `THREAT_MODEL_CARRY_REFUSAL_REASONS`,
+# `INDEX_UNRECORDED_CAUSES` and `MAX_CARRY_PAGE`; pinned in sync by
+# test_code_generation_carry.
+CARRY_SETS: tuple[str, ...] = (
+    "unchanged",
+    "changed",
+    "metadata_only",
+    "renamed",
+    "new",
+    "retired",
+    "kept",
+    "refused",
+    "owed",
+    "dependents",
+    "findings",
+)
+CARRY_REFUSAL_REASONS: tuple[str, ...] = (
+    "retired",
+    "admission_changed",
+    "renamed",
+    "content_changed",
+    "reopened",
+    "not_terminal",
+    "index_unrecorded",
+    "indexer_changed",
+    "anchor_changed",
+    "callable_changed",
+    "obligations_grew",
+    "dependency_changed",
+)
+OWED_REASONS: tuple[str, ...] = (
+    "no_accounted_attempt", "finding_not_current", "reanalysis_required",
+)
+THREAT_MODEL_CARRY_REFUSAL_REASONS: tuple[str, ...] = (
+    "model_not_from_generation",
+    "tier_unrecorded",
+    "critical_files_moved",
+    "unclassified_files",
+)
+INDEX_UNRECORDED_CAUSES: tuple[str, ...] = ("predates_recording", "index_never_synced")
+MAX_CARRY_PAGE = 2000
+
 # The subset `finding verify` accepts as a transition TARGET. Mirrors the backend
 # `FindingVerifyRequest.verification_status` Literal: `unreviewed` is the initial
 # state a finding is recorded in, not a decision a verifier can reach.
@@ -2146,7 +2201,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "Use explicit flags for ordinary transitions. --payload-file is for a final, complete verification-transition document. --agent-id (provenance.agent_id), --reason, --reason-code and --source-name fill the matching key when the file leaves it out, a different value in both places is refused, and stderr names what was filled; other verification flags cannot be combined with the file, and --narrative may accompany it. A file: finding's provenance.code_snapshot is derived exactly as with flags (--code-repo-id selects the repository, an authored binding wins, a stale binding is never derived), and stderr names the derived binding.",
             "--agent-id <your dispatch agent_id> is what makes a code verification attest to anything. The backend resolves it into the finding's stored code_snapshot_attestation; without it that attestation names no dispatch and the finding reads code_snapshot_attestation_status=unattested — a binding indistinguishable from one copied off another finding. It does NOT rebind the finding's immutable author, which stays the recording dispatch.",
             "Verifying a file: finding carries provenance.code_snapshot for the CURRENT verified snapshot, every time — the binding the AUTHOR recorded attests that the author read those bytes, never that you did. The CLI derives it from the finding's own repository, so there is nothing to copy — or, for a finding whose stored binding names no repository while several analysis repositories are active, from --code-repo-id (a --code-repo-id that contradicts the stored repository is refused; one naming a reference repository binds it with a stderr warning that it carries no coverage obligation); --provenance-inline still wins when you supply one, and the 400 (\"file findings require provenance.code_snapshot bound to the current verified repository snapshot\") is unchanged for a binding that is not current.",
-            "Verification is also the only path that can rebind a stale or legacy-unbound file finding to the current generation. A LEGACY-UNBOUND finding is bound by derivation like any other. A STALE one is not: the CLI refuses to derive it and requires --provenance-inline, because `disputed` and `blocked` need no proof receipt, so a derived rebind would let an administrative status change clear the report-readiness stale blocker with nobody having re-read the source. Read the current sealed bytes, then supply the binding. Generic `finding update` rejects the reserved binding outright.",
+            "Verification rebinds a stale or legacy-unbound file finding to the current generation; the one other path is `finding rebind`, for a stale finding whose code_snapshot_stale_reason is cited_source_unchanged (`vigil assess contract finding rebind`). A LEGACY-UNBOUND finding is bound by derivation like any other. A STALE one is not: the CLI refuses to derive it and requires --provenance-inline, because `disputed` and `blocked` need no proof receipt, so a derived rebind would let an administrative status change clear the report-readiness stale blocker with nobody having re-read the source. Read the current sealed bytes, then supply the binding. Generic `finding update` rejects the reserved binding outright.",
             "--details-inline adds new top-level keys, but a reused top-level key replaces that stored value; nested objects are not recursively merged. Empty values (null, \"\", [], {}) are REJECTED at the CLI rather than returning 200 with a bumped row_version and unchanged content. A verify cannot clear a details key: `vigil assess finding update <slug> --details-replace --expected-row-version <n>` with the complete object does that; to set one here, give it a non-empty value.",
             "--evidence-ref is shape-checked the same way `finding record` checks it: a URL, a composite (\"scans/a.out; scans/b.out\"), or prose (\"command-runs 56052/56054\") WARNs and still writes, because the backend indexer mints NO artifact row for those shapes. Point it at ONE engagement-local file: a directory is written and indexed, with a stderr warning, because final submission export needs a file.",
             "A payload is given through explicit flags or --payload-file <path>; no other payload form is accepted.",
@@ -2338,6 +2393,51 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             (
                 "guessing a role name",
                 "pass the original dispatch agent_id, which must resolve inside the engagement",
+            ),
+        ),
+    ),
+    "finding rebind": _contract(
+        goals=("finding-lifecycle",),
+        phase=("code-hunt", "code-verify"),
+        summary=(
+            "Rebind a stale code finding whose cited source is byte-identical "
+            "(code_snapshot_stale_reason=cited_source_unchanged) to the active source "
+            "generation, without a new verdict, on an independent verifier's source "
+            "observation of the active bytes."
+        ),
+        schema_name="backend FindingRebindRequest",
+        preferred_invocations=(
+            "vigil assess finding rebind <slug> --agent-id <your-agent_id> --proof-receipt-id <source-observation-receipt-id>",
+            'vigil assess finding rebind <slug> --agent-id <your-agent_id> --proof-receipt-id <id> --reason "Cited parser bytes unchanged after the refresh"',
+        ),
+        author_supplied_fields=(
+            "<slug>",
+            "--agent-id <your dispatch agent_id> (the independent verifier; never the finding's author)",
+            "--proof-receipt-id <id> (your own source_observation receipt over the cited file in the active generation)",
+            "--reason (optional; without it the backend records what the rebind rests on)",
+        ),
+        notes=(
+            "After a source refresh every finding bound to the earlier generation reads code_snapshot_status=stale, and `finding get`/`finding list --json` carry code_snapshot_stale_reason: "
+            + ", ".join(f"`{reason}`" for reason in CODE_SNAPSHOT_STALE_REASONS)
+            + ". It is decided from the sealed generation rosters alone: unchanged means the cited file and every anchor of the finding's analysis receipts in its bound generation have the same file id, path and sealed hash in the active generation; removed means the cited file left its cited path (retired or renamed); invalid means the binding names no generation, repository or cited file that can be compared.",
+            "Rebind is lawful ONLY for cited_source_unchanged. Every other reason is a full re-verification: re-review the current bytes and record `vigil assess finding verify <slug> ...` with the current provenance.code_snapshot (`vigil assess contract finding verify`).",
+            "The receipt is the evidence that you read the active bytes: start a run linked to the finding with `vigil assess proof-run start <uuid> --kind code --agent-id <your-agent_id> --for-finding <slug> --source-generations-file <file>` declaring the repository's active generation and manifest digest (Code Source Identity) for its repo_key; import the cited file from the sealed snapshot with `run-audit sources import` (target_key = repo_key, path = the cited path, content_sha256 = its sealed file_hash, which `vigil assess fetch 'code/files?repo_id=<id>&path_glob=<cited path>'` returns); deliver it with `run-audit source-read record`; record `proof-receipt create --run-id <run> --kind source_observation --source-read-id <id>`; finish it with `proof-run finish <run> --status completed`. An artifact-backed source observation, a read of another file or generation, or bytes whose hash is not the sealed one is refused.",
+            "Independence is `finding verify`'s: --agent-id must resolve to a dispatch other than the finding's author, the receipt must be that dispatch's own healthy evidence from a completed run, and a receipt that already supported a verification or rebind of the finding is refused.",
+            "The write moves provenance.code_snapshot to the active generation and restamps code_snapshot_attestation (write_mode `rebind`, the verifier, `rebound_from`, the receipt); it changes no status, severity or claim. A `code_snapshot_rebound` transition records both bindings, the stale reason, the cited path and hash, and the receipt, run and source read.",
+            "Proofs never carry: the rebind links no receipt to any verification event, so the verdict keeps its own decision receipts, proof work prepared on the earlier generation stays stale (prepare current work), and anything that owed a current proof (runtime proof, current-generation fuzzing) still owes it.",
+        ),
+        common_mistakes=(
+            (
+                "rebinding a cited_source_changed or cited_file_removed finding",
+                "the claim no longer rests on reviewed bytes; re-review and use finding verify",
+            ),
+            (
+                "citing the receipt that decided the earlier verdict",
+                "it read the earlier generation and already supports a verification; read the active bytes in a new run",
+            ),
+            (
+                "the finding's author rebinding its own finding",
+                "an independent verifier dispatch performs the rebind",
             ),
         ),
     ),
@@ -2768,7 +2868,10 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         schema_name="backend code/repos + code/files ingest (no JSON author-file)",
         preferred_invocations=(
             "vigil assess code-ingest <repo-path> --dry-run",
+            "vigil assess code-ingest <repo-path> --dry-run --json",
             "vigil assess code-ingest <repo-path>",
+            "vigil assess code-ingest <repo-path> --repo-key <existing-repo-key>",
+            "vigil assess code-ingest <repo-path> --new-repo",
             "vigil assess code-ingest <repo-path> --name <repo-name> --repo-key <repo-key>",
             "vigil assess code-ingest <host-framework-path> --role reference",
             "vigil assess code-ingest <repo-path> --include-path '**/ResetPassword.min.js'",
@@ -2777,6 +2880,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "repo_path (positional, required)",
             "--name / --repo-key when the derived defaults need overriding; an explicit --repo-key must be one safe path component",
             "--role reference when the repository is host/framework source loaded only for lookup and citation",
+            "--new-repo only to keep a Git checkout that shares history with an analysis repository as a separate repository (a reference ingest needs none)",
         ),
         helper_defaults=(
             ("--name", "repository directory basename"),
@@ -2791,7 +2895,9 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
         ),
         notes=(
             "First code step: run before code-index / code-index-sync. It stages a complete source manifest and atomically promotes it, returning the backend repo_id. Interrupted batches never replace the active tree; changed files invalidate their old analysis and removed files leave coverage in the same commit. Legacy scope.json repos/source_repos keys remain readable, but new ingests do not write them because the backend repository ledger is canonical.",
-            "Use --dry-run to report added, changed, renamed, and removed paths against the active backend generation without staging or committing. It reads and hashes the full admitted and excluded inventory and verifies that inventory again; it is not a cheap selection preview. Scan progress goes to stderr.",
+            "Use --dry-run to compare the scanned inventory with the active backend generation without staging or committing: it prints each refresh set counted (unchanged, changed, metadata-only — identical bytes whose churn or CVE-history ranking moved, which reopens no review — renamed, new, retired) with sample paths, and warns on stderr about processing analysis leases, which refuse a refresh that changes the source (`code-dispatch list --repo-id <id> --status processing` lists them). `--dry-run --json` prints every path as the backend's preview document. It reads and hashes the full admitted and excluded inventory and verifies that inventory again; it is not a cheap selection preview. Scan progress goes to stderr.",
+            "A refresh (a re-ingest that promotes a new generation) prints a Refresh block from the commit receipt with the same counted sets, and its next steps name `code-index build`, `code-index sync` and then, when the receipt's `carry_candidates` (the replaced generation's terminal attempts) is positive, `vigil assess code-carry --repo-id <id> --dry-run`: nothing carries review across the generation until that verb runs (`vigil assess contract code-carry`). An unchanged source keeps its generation and owes no carry.",
+            "The repo key derives from the checkout path, so a moved or re-cloned source would start a second repository owing the whole review again. When the derived key is new but the checkout shares Git history (a root commit reached from the recorded commit of an engagement analysis repository, read through the trusted Git path with no network) with an analysis repository, ingest refuses and names `--repo-key <existing>` (refresh that repository from this checkout) and `--new-repo` (keep a separate repository deliberately). `--new-repo` is refused when the key already names a repository, and has no effect (a stderr notice says so) on a source without Git history. A `--role reference` ingest is never refused for shared history: a reference baseline of the project is a deliberate second repository. The check fails open: when the recorded commit does not resolve in this checkout (a shallow clone, or commits the earlier checkout never pushed), nothing ties the two and a new repository starts, so name `--repo-key` yourself when you know it is the same project.",
             "--exclude-path takes precedence over all inclusion overrides. Matching source files remain fingerprinted in the authenticated exclusion inventory; files are not deleted from the origin. --include-path overrides the default skip policy and is not a whitelist.",
             "Git worktree status remains required before and after capture and before publication. Raise --git-status-timeout for a slow worktree; a timeout never turns unknown dirty state into a clean claim. Marker-free source directories use directory provenance instead.",
             "Git never runs a program the ingested repository configures: every Git call uses a private metadata directory whose config Vigil writes, reading the repository's objects, index, refs, worktree HEADs, shallow boundary and info/ files as data. Filter and diff drivers, fsmonitor, hooks, pagers, signature verifiers, transports, credential helpers and include files from the repository's or a submodule's config never take effect, and a partial clone's missing object fails the read instead of fetching. Dirty state covers every checked-out submodule's worktree, inspected the same way.",
@@ -3024,6 +3130,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "Run after code-index has built the structural index into the default analysis-state tree; this consumes that manifest, so both must share the same output directory (the code-index default).",
             "The aggregate manifest is keyed by numeric backend repo ID, so multiple source repos sync from one engagement tree. Use --repo-id (or exact --repo-key) to re-sync just one repo.",
             "Sync validates the current artifact schema, every per-file debt record, indexed language, structural-input identity, and aggregate degraded/truncated paths and status counts against the current complete backend inventory before the backend transaction. It sends the schema with the bulk publication, and the backend independently rejects a non-current contract. Backend readiness exposes unreviewed debt as a counted quality warning during Classify/Hunt and requires durable specialist review before Verify + Variant.",
+            "After a refresh, the sync response's `carry_prospect` says whether the replaced generation left terminal attempts that `code-carry` can judge; when it did (and no carry is recorded yet), Next names `vigil assess code-carry --repo-id <id> --dry-run` first.",
             "Sync rejects legacy and pre-v5 structural manifests before applying repository filters or writing to the backend. Run code-index build for each current repo to archive and replace a valid v3 aggregate, or migrate malformed/unknown artifacts explicitly; sync itself never migrates.",
         ),
         common_mistakes=(
@@ -3160,19 +3267,23 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "vigil assess contract code-record threat-model",
             "vigil assess code-record threat-model <repo-id> <threat-model-json-file>",
             "vigil assess code-record threat-model <repo-id> <threat-model-json-file> --repo-generation <generation> --source-manifest-digest <sha256>",
+            "vigil assess code-record threat-model <repo-id> --carried-from <generation>",
         ),
         author_supplied_fields=(
             "repo_id (positional argument)",
             "--repo-generation / --source-manifest-digest (optional; default the repository's current generation and digest, and a supplied value must equal it)",
             "threat_model object, including boundary actor_capabilities with principal, authorized operations, authority limits, evidence references, and unknowns",
+            "--carried-from <generation> INSTEAD of the file, to re-record that generation's model for the current one after a source refresh",
         ),
         notes=(
             "This contract is the threat-model shape source for code-architect output. The backend compare-and-swaps the explicit generation/digest and returns conflict rather than binding old reasoning to refreshed source.",
             "Persist durable attacker surfaces, trust boundaries, existing authorized actor capabilities and their limits, sensitive operations, and unknown context. Compare candidate impact with intended authority before expensive validation; documented privileges do not excuse memory-safety or other invariant escapes.",
             "The file holds the threat_model object itself; the command adds repo_id, repo_generation and source_manifest_digest from its arguments (the latter two read from the repository's current snapshot when omitted). A file written as the whole request envelope is unwrapped when the identity keys it carries match the arguments, and refused when one contradicts them.",
+            "`--carried-from <generation>` (operator, after a source refresh) re-records the model of that replaced generation for the current one: the stored model is kept, its generation advances, and `vigil assess fetch code/threat-model/<repo-id>` shows `carried_from_generation`. It is allowed only when the model on record is that generation's, every file that changed, appeared or was renamed since then is classified in the current generation (none `unclassified`), and no file that changed, appeared, was renamed or retired is classified critical in either generation; otherwise the backend refuses (409) naming the unclassified or critical files (bounded, with the omitted count) and the next step: classify them, or have the code-architect re-attest. A generation replaced before tier stamping existed cannot be shown free of critical files, so its model never carries. `vigil assess code-carry --repo-id <repo-id> --dry-run` prints whether the carry is allowed. Pass the file or --carried-from, never both.",
         ),
         common_mistakes=(
             ("threat model only in markdown", "persist durable threat-model context with code-record threat-model"),
+            ("re-posting the previous generation's model file unchanged after a refresh", "use --carried-from <generation>, which labels the carry and refuses while a moved file is unclassified or critical; when it refuses, classify the files it names or have the code-architect re-attest"),
             ("the whole request {repo_id, repo_generation, source_manifest_digest, threat_model} as the threat_model object", "the file holds the threat model itself (the CLI unwraps a request envelope whose identity matches the flags); the backend refuses a threat_model that nests threat_model beside identity keys"),
         ),
     ),
@@ -3549,6 +3660,56 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "Every claimed queue item carries `prior_art_leads` — the unanswered leads bound to that file, with their line ranges and whether each binding is current for this generation — so a specialist reads the engagement's own prior art with the file, whether the row came from `code-lead queue` or from the bulk `code-dispatch queue` pass.",
         ),
     ),
+    "code-carry": _contract(
+        goals=("code-analysis",),
+        phase=("code-ingest", "code-classify"),
+        summary=(
+            "Carry byte-identical review across a source refresh: judge every terminal attempt "
+            "of the replaced generation against the active one, carry the unchanged ones forward "
+            "as current (labelled carried_from_generation), and name what each other file owes."
+        ),
+        schema_name="backend code/repos/{repo_id}/carry summary (POST) and set page (GET)",
+        preferred_invocations=(
+            "vigil assess code-carry --repo-id <repo-id> --dry-run",
+            "vigil assess code-carry --repo-id <repo-id>",
+            "vigil assess code-carry --repo-id <repo-id> --from-generation <generation> --dry-run",
+            "vigil assess code-carry --repo-id <repo-id> --list refused --reason content_changed",
+            "vigil assess code-carry --repo-id <repo-id> --list owed --limit 500 --offset 500",
+            "vigil assess code-carry --repo-id <repo-id> --list findings --reason cited_source_unchanged",
+            "vigil assess code-carry --repo-id <repo-id> --json",
+        ),
+        author_supplied_fields=(
+            "--repo-id (required)",
+            "--from-generation only to carry from an older replaced generation than the one before the active",
+            "--dry-run to preview; --list <set> [--reason R] [--limit N] [--offset N] to page one set; --json for the backend payload",
+        ),
+        helper_defaults=(
+            ("--from-generation", "the generation before the active one"),
+            ("--dry-run", "off (the apply writes carried rows; a second apply for the same generations returns the recorded run)"),
+            ("--list", "unset (the summary). Sets: " + ", ".join(CARRY_SETS)),
+            ("--limit", f"200 with --list; at most {MAX_CARRY_PAGE}"),
+            ("--offset", "0 with --list"),
+        ),
+        notes=(
+            "Run after `code-ingest` refreshed the source and `code-index build` + `code-index sync` indexed the new generation (both print this step when the replaced generation had terminal attempts). Nothing carries automatically: a refresh alone keeps ADR 0026's boundary, so every file reads unreviewed until this verb runs. The backend refuses without a synced structural index (409 naming `code-index sync`) and refuses an apply while any analysis lease of the repository is processing (409 naming the holders and `code-dispatch list --repo-id <id> --status processing`).",
+            "A previous-generation attempt carries only when ALL hold, judged from structured identity alone: it was the file's canonical terminal attempt at promotion (a successful review, or an accounted skip); the file keeps its file id, path, bytes and language and stayed admitted; its review identity (slot types and language) matches the one stamped when the replaced generation ended, since a classification that changes either refuses `reopened` (`cause: review_identity_changed`); every receipt anchor and trigger endpoint is byte-identical; every cited callable maps into the active sealed registry by content identity; both generations recorded the structural index they were synced from and its indexer did not change, and the replaced generation stamped each file's tier, review identity and context tags when it ended (a generation missing any of these refuses every file `index_unrecorded`; its `detail` and the summary's `index_unrecorded` name what is `missing` and the `cause`, " + ", ".join(f"`{cause}`" for cause in INDEX_UNRECORDED_CAUSES) + ", and the summary's `indexer_changed` reads null; a generation replaced before the upgrade that added carry cannot carry); the file's current required families are covered by the attempt's closeout; and, for a cross-file vulnerability family, no structural import or call edge reaches a changed, renamed or retired file.",
+            "Each refused file gets one reason, in this order: " + ", ".join(f"`{reason}`" for reason in CARRY_REFUSAL_REASONS) + ". The row's `detail` names the offending file or callable as structured fields. A renamed file never carries.",
+            "A carried review owes what the file's tier and context tags changed since the replaced generation ended, applied as such a change on a reviewed file is: depth_floor triggers are raised for a higher floor or a newly required family and retired (`tier_floor_lowered`, `family_no_longer_required`) for a lower floor or a family no longer required.",
+            "A carried attempt is a NEW current-generation queue row (`inserted_by=generation-carry`, `carried_from_queue_item_id`, `carried_from_generation`) with its receipts copied and re-linked to the active callables; nothing of the replaced generation is rewritten. It satisfies the coverage gate and phase readiness through the same predicates as a fresh review, and `code-coverage` labels it (`analyzed_carried`, per-file `carried_from_generation`).",
+            "The summary counts every set in full — files (unchanged, changed, metadata_only, renamed, new, retired), review (kept with `kept_pending_rebind`, refused by reason, owed with its new, unclassified and `finding_not_current` counts), `index_unrecorded` (null unless the replaced generation cannot be compared), advisory dependents, leads, the threat model's carry verdict, stale findings by stale reason, stale planning artifacts, and the variant receipts and fuzz rows that do not carry — and each set names its full read (`full_list`, a `--list` command). Samples say how many rows they omit.",
+            "`--list refused --reason R` filters by carry refusal reason; `--list findings --reason R` by stale reason (" + ", ".join(f"`{reason}`" for reason in CODE_SNAPSHOT_STALE_REASONS) + "). Any other pairing is refused. Before an apply everything is evaluated now (a preview). After it, the summary (a re-run returns it) and `--list` read kept, refused and dependents, with their counts, from the recorded run; the file sets come from the two sealed generation inventories; owed, findings, leads, the threat model and its carry verdict, and the stale planning artifacts are read fresh on every call, so a re-run after reviewing, rebinding or re-recording shows the current state.",
+            "Each owed row carries `owed_reason` (" + ", ".join(f"`{reason}`" for reason in OWED_REASONS) + "): `finding_not_current` is a kept file whose carried `finding` attempt cites a live, root finding still bound to the earlier generation; the attempt is kept and counts once the finding is current, and the row's `findings` and `next` name `finding rebind <slug>` or `finding verify <slug>`. `reanalysis_required` is a file whose current attempt is done but does not count, such as a kept `finding` review whose finding was killed, merged or linked as a variant since: an initial queue item conflicts with that attempt, so the row's `next` names the `code-dispatch reanalyze` that supersedes `current_queue_item_id`, and the summary prints those commands (bounded, with `--list owed --reason reanalysis_required`). Every other owed file is `no_accounted_attempt` and owes an initial attempt. `--list owed --reason R` filters the owed set by owed reason.",
+            "Every summary run writes `tools/analysis-state/refresh/<repo_id>/<to_generation>/summary.json` (with `preview: true` until applied) and `owed-queue.json`: every live `no_accounted_attempt` owed file as a `code-dispatch queue` item (`repo_id`, `file_id`, `file_path`, no priority — the backend fills each file's stored analysis_priority at queue time). `finding_not_current` and `reanalysis_required` rows are left out, so the file holds only items `code-dispatch queue` accepts as initial: the rebind or re-verify clears the first, a `code-dispatch reanalyze` the second. After the apply, dispatch the code-architect for the owed files only (classification, threat-model re-attestation, call-graph and hypotheses for the active generation), then `vigil assess code-dispatch queue <owed-queue.json>`.",
+            "The threat model carries separately: when the summary says it may, `vigil assess code-record threat-model <repo-id> --carried-from <generation>` re-records that generation's model for the active one with a visible label. It may only when every changed, new and renamed file is classified in the active generation and no changed, new, renamed or retired file is critical in either; `threat_model.carry_refusal` names one reason, judged in this order: " + ", ".join(f"`{reason}`" for reason in THREAT_MODEL_CARRY_REFUSAL_REASONS) + " (no model on record for that generation; the earlier generation predates tier stamping; a moved file is critical; a changed, new or renamed file is still unclassified), with the blocking files (bounded, with the omitted count and, for unclassified files, the `--list owed` read) and `next`. Only `unclassified_files` clears by classifying; every other reason needs the model re-attested and recorded.",
+            "Stale findings never rebind here. A `cited_source_unchanged` finding rebinds through `vigil assess finding rebind`; every other reason is a full `finding verify`. Proofs never carry.",
+        ),
+        common_mistakes=(
+            ("running code-carry before code-index sync", "build and sync the active generation's structural index first; carry maps every cited callable into it"),
+            ("applying while specialists hold analysis leases", "let each lease finish or recover it (`code-dispatch adopt-lease` / `reset-stale`), then apply"),
+            ("queueing the owed files before classifying them", "dispatch the code-architect for the owed files first; queue items take each file's stored priority at queue time"),
+            ("expecting a renamed file to carry", "a rename always owes a normal attempt"),
+        ),
+    ),
     "code-coverage": _contract(
         goals=("code-analysis",),
         phase=("code-hunt", "code-verify"),
@@ -3563,15 +3724,13 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "vigil assess code-coverage --repo-id <repo-id> --cwe-matrix --require-gate-pass",
             "vigil assess code-coverage --by-path",
             "vigil assess code-coverage --by-path --depth 3 --path-prefix src/billing --json",
-            "vigil assess code-coverage --repo-id <repo-id> --inherited-from <generation>",
         ),
         author_supplied_fields=(
             "--repo-id to scope one repo",
             "--cwe-matrix / --require-gate-pass for review quality",
             "--require-transition-ready <target-phase> for structural/lifecycle readiness",
             "--debt-paths to list all structural debt paths",
-            "--by-path with optional --depth, repeatable --path-prefix, --limit, --offset and --json for the per-directory breakdown; --inherited-from takes the same repeatable --path-prefix, --limit, --offset and --json",
-            "`--inherited-from <generation>` to see which currently-pending files already carry a terminal result from that earlier generation on identical bytes",
+            "--by-path with optional --depth, repeatable --path-prefix, --limit, --offset and --json for the per-directory breakdown",
         ),
         helper_defaults=(
             ("--repo-id", "unset (aggregate across all repos)"),
@@ -3579,7 +3738,6 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             ("--require-gate-pass", "off (on exits non-zero unless the self-reported review-quality gate passes)"),
             ("--require-transition-ready", "off (on fetches target-specific backend readiness and exits non-zero when hard blockers remain)"),
             ("--by-path", "off (on reads code/coverage/by-path: --depth 2, --limit 50, --offset 0)"),
-            ("--inherited-from", "unset (no inheritance view; coverage reports only current-generation results). When set, it reads code/coverage/inherited: --limit 2000, --offset 0"),
         ),
         notes=(
             "The code Core-Loop coverage check — read it each iteration to see which files and vuln classes are under-tested before dispatching more hunt work.",
@@ -3592,7 +3750,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "--require-transition-ready consumes backend readiness for classify-map, hunt, verify-variant, fuzz, or complete. Identity/incomplete-index blockers are always non-overrideable; unreviewed degraded/unsupported/truncated files are counted quality warnings during Classify/Hunt and become non-overrideable at Verify + Variant until each has a durable analyzed/done specialist review receipt. Effort warnings remain a separate quality signal.",
             "--by-path reads `code/coverage/by-path` and prints one row per directory of an analysis repository, grouped by the first --depth directory segments (counted from the repository root; files at the root group under `.`). Each row carries files, LOC, analyzed/total per classification, the summary's analysis-status buckets, unreviewed structural debt (degraded/unsupported/truncated, the readiness debt predicate), accounted skips, and review depth (DEEP = files with a deep pass; CHWIDE = critical+high files reviewed by wide passes only), so the rows sum to the summary and the debt column sums to readiness `structural_debt_count`. Rows sort by uncovered critical+high files, most first, then path. --path-prefix matches whole segments, case-sensitively, exactly as `code-dispatch list` does. Reference repositories owe nothing and never appear. It is a separate view: it refuses --cwe-matrix, --require-gate-pass, --require-transition-ready and --debt-paths.",
             "An `Open Analysis Leases` block names every claimed queue attempt that never reached closeout — the file, the holding agent and lease token, how long that lease has been silent, and how many receipts it already recorded. It is the item-level form of the \"queue items still pending or processing\" gate reason: clear each with `code-dispatch adopt-lease` when receipts are stranded there, or `code-dispatch reset-stale` when nothing is.",
-            "`--inherited-from <generation>` is a READ, and ONLY a read. A new source generation stamps every queue row, result and trigger superseded repo-wide, so a re-ingest for an unrelated change drops a reviewed file's coverage to zero even though its bytes never moved. This view joins each currently-pending file to its most recent TERMINAL result from the named generation where the file's recorded hash is unchanged, and labels it `inherited` together with the generation it came from. That label is PRIOR WORK ON IDENTICAL BYTES — it is NOT a currency claim: an inherited result stays superseded, counts nowhere in the coverage numbers, satisfies no coverage gate and clears no transition blocker, and `code-dispatch fetch` will still hand the file out. Use it to decide where to spend the re-review budget first (and to recover the receipt ids with `code-dispatch progress`), never as evidence the file is covered. Making it current would need an explicit inheritance binding on the row; the honest cheap move is to re-queue the file and record a result that cites the prior one. It is its own view: it narrows by --repo-id and repeatable --path-prefix and pages with --limit/--offset/--json, exactly as `code/coverage/inherited` accepts them, and it refuses --by-path, --depth, --cwe-matrix, --require-gate-pass, --require-transition-ready and --debt-paths, because one output carrying both a prior-generation verdict and a current-generation number IS the currency claim it must never make.",
+            "A review `vigil assess code-carry` copied from an earlier source generation onto identical bytes is a current review: it counts in `analyzed`, the gate and readiness, and is labelled wherever coverage is shown — `(N carried)` beside each tier's analyzed count and each repository's reviewed count (`analyzed_carried`), the CARRIED column of --by-path, and a Carried Reviews list under --cwe-matrix naming each file's `carried_from_generation`. After a refresh, `vigil assess code-carry --repo-id <repo-id> --dry-run` (and `--list kept`) is the read of which prior reviews carry and why the others do not.",
             "Review depth is a pointer, never coverage and never a gate. A pass is a successful terminal review of the file's current source generation; it is deep when it was a `code-dispatch reanalyze` attempt, ran under a `deep-manual` dispatch, or ran under a packet whose `hunt_scope` is `deep`. First passes and trigger requeues are wide. `--cwe-matrix` prints a deep/wide_only/none census and lists each file that is not deep with its passes, deep passes, dispatches and passes with signal (deep files are only counted, so every file is either listed or in the deep count). `--by-path` counts depth per directory.",
             "`Depth Advisories` names critical/high files whose passes produced signal (a `finding` or `suspicious` conclusion, or a current finding located in the file) but were all wide: give each a `hunt_scope: deep` lane or `code-dispatch reanalyze`. The default view lists the first ten and prints how many more there are; `--cwe-matrix` lists all of them. They enter none of the gate reasons, readiness blockers or the review-quality verdict.",
         ),
@@ -4021,7 +4179,7 @@ _CONTRACT_SPECS: dict[str, CommandContract] = {
             "--verification-status confirmed.",
             "Any filter lists every match up to 5000 by default, applied server-side over the whole ledger; an unfiltered listing shows 100 rows, ordered by workflow state rather than severity. --limit (maximum 5000) / --offset set the page explicitly. `--all` is rejected with a pointer to --limit/--offset and `finding get <slug>` for complete rows.",
             "A page that leaves matches out starts `INCOMPLETE:` and states the exact total, the per-severity totals of every match, and the continuation command. The table prints that notice on stdout above and below the rows; --json keeps stdout one array and prints it on stderr, so never discard stderr. For the report finding set use `vigil assess finding report --mode final --json`; for every finding, `vigil assess fetch findings --paginate`.",
-            "--json emits compact index rows with a `_point_read` command: id, slug, title, severity, evidence_type, source_name, the workflow/verification/submission fields, the dedup fields (defect_family, root_cause_key, canonical_location, auth_context), merged_into_slug, code_snapshot_status, row_version and timestamps, plus `provenance` and `links` (the relationships recorded on the finding, retired rows included, so check `retired_at`; the same rows as `finding get`'s links). Both come from the ledger read in one batch, so --json costs no read per row; with --root-cause the links are read once per row on the page. They carry no summary, details (block_reason, chain_required, poc_request, poc_response, respond_review, ...), notes, inbound_links, corroboration, evidence_ref, proof_receipts, reproduction_basis, next_test or verification_audit; stderr names the carried fields and the omissions on every non-empty page. Use `vigil assess finding get <slug>` for the complete stored row.",
+            "--json emits compact index rows with a `_point_read` command: id, slug, title, severity, evidence_type, source_name, the workflow/verification/submission fields, the dedup fields (defect_family, root_cause_key, canonical_location, auth_context), merged_into_slug, code_snapshot_status, code_snapshot_stale_reason (null unless stale), row_version and timestamps, plus `provenance` and `links` (the relationships recorded on the finding, retired rows included, so check `retired_at`; the same rows as `finding get`'s links). Both come from the ledger read in one batch, so --json costs no read per row; with --root-cause the links are read once per row on the page. They carry no summary, details (block_reason, chain_required, poc_request, poc_response, respond_review, ...), notes, inbound_links, corroboration, evidence_ref, proof_receipts, reproduction_basis, next_test or verification_audit; stderr names the carried fields and the omissions on every non-empty page. Use `vigil assess finding get <slug>` for the complete stored row.",
             "The table appends `CHAIN[<chain_key>,...]` to a finding that is a step of a recorded attack chain (from the complete chain-link ledger); `vigil assess chain list` shows each chain's steps and verification counts.",
             "--holding is broader than the runtime-proof-owed set: it is `evidence_type=theoretical` OR verification_status in (pending_runtime_proof, blocked), so it also sweeps permanently blocked rows and theoretical evidence at any status. The findings actually owed runtime proof are the pending_runtime_proof findings that are not merged; `vigil assess proof-work list` and `vigil assess exploit review` (under `Runtime proof owed`) render that set. A merged finding keeps its verification status as history.",
         ),

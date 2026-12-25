@@ -82,6 +82,7 @@ def test_coverage_summary_sees_the_current_receipt_behind_a_reviewed_file(
     assert summary.json()["by_classification"]["critical"] == {
         "count": 1,
         "analyzed": 1,
+        "analyzed_carried": 0,
     }
 
     detail = client.get(
