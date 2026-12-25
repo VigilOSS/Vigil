@@ -5,6 +5,37 @@ versioning follows [Semantic Versioning][semver].
 
 Durable design decisions live in [`docs/adr/`](docs/adr/).
 
+## [2.19.0] - 2026-12-24
+
+### Added
+
+- `vigil assess code-carry --repo-id N` carries code review forward after a source refresh. A review of a file
+  carries when the file, every file the review cites and every cited function are byte-identical and the file's
+  review identity is unchanged; each refused file names one reason. Carried reviews count for coverage and
+  readiness and are labelled with their origin generation. `--dry-run` previews, `--list <set>` pages any set,
+  and every run writes `summary.json` and `owed-queue.json` under `tools/analysis-state/refresh/`.
+- `vigil assess finding rebind <slug>` lets an independent verifier rebind a finding whose cited source is
+  unchanged, backed by a `source_observation` receipt on the active generation. Stale findings show why they
+  are stale: `cited_source_unchanged`, `cited_source_changed`, `cited_file_removed` or `binding_invalid`.
+- `code-record threat-model --carried-from G` re-records an earlier generation's threat model when every moved
+  file is classified and none is critical.
+- `code-ingest --new-repo` creates a separate repository from a checkout that shares history with an existing one.
+
+### Changed
+
+- `code-ingest --dry-run` prints counted sets (unchanged, changed, metadata-only, renamed, new, retired) and warns
+  about open analysis leases; a refresh prints its per-file counts and the `code-carry` next step.
+- A churn or CVE-history change on identical bytes updates ranking only and no longer reopens review.
+- A refresh that creates a new generation, and a carry apply, are refused while analysis leases are processing.
+- `code-ingest` refuses a second checkout of a repository already under analysis and names `--repo-key` or
+  `--new-repo`.
+- `code-coverage` shows carried reviews beside analyzed ones, and the UI labels carried reviews and stale reasons.
+- Proofs, variant receipts and fuzz campaigns never carry; generations refreshed before this version carry nothing.
+
+### Fixed
+
+- A lead binding carried across a rename takes the file's new path.
+
 ## [2.18.0] - 2026-12-24
 
 ### Added
