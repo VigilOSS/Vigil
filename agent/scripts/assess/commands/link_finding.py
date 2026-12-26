@@ -180,7 +180,7 @@ def _resolve_intel_ids(client, raw_intel_ids: list[str]) -> list[int]:
     if not cleaned:
         raise ValueError("--intel requires at least one non-empty id")
     query = "&".join(f"ids={quote(value, safe='')}" for value in dict.fromkeys(cleaned))
-    resolved = client.get(f"intel/resolve?{query}")
+    resolved = client.get_engagement("intel/resolve", query=query)
     if not isinstance(resolved, list):
         raise ValueError("--intel: the intel resolver did not return a list of resolutions")
     by_id = {str(entry.get("requested_id")): entry for entry in resolved if isinstance(entry, dict)}

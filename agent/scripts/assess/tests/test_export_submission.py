@@ -2990,17 +2990,18 @@ def test_authored_body_refuses_escape_and_symlink(tmp_path, monkeypatch, relativ
 
 
 def test_authored_capture_is_not_replaced_by_house_render(tmp_path, monkeypatch, capsys):
-    """A re-render without --body keeps the captured outgoing body, not the house render."""
+    """Explicit body selection preserves the authored bytes and reports their origin."""
     fake = _FakeClient(_finding(details=_complete_details()))
     _install(monkeypatch, tmp_path, fake)
     outgoing = tmp_path / "advisory.md"
     outgoing.write_text("Short recipient body.\n")
     export_submission.run(_parse(["submission", "VA-047", "--platform", "direct", "--body", "advisory.md", "--prepare"], str(tmp_path)))
-    export_submission.run(_parse(["submission", "VA-047", "--platform", "direct", "--overwrite", "--prepare"], str(tmp_path)))
+    capsys.readouterr()
+    export_submission.run(_parse(["submission", "VA-047", "--platform", "direct", "--overwrite", "--prepare", "--body", "advisory.md", "--json"], str(tmp_path)))
     assert (_submission_path(tmp_path).parent / "submission-body.md").read_bytes() == outgoing.read_bytes()
     context = json.loads((_submission_path(tmp_path).parent / "submission-context.json").read_text())
     assert context["body_source"]["path"] == "advisory.md"
-    assert "reusing the captured --body advisory.md" in capsys.readouterr().err
+    assert json.loads(capsys.readouterr().out)["body_source"] == context["body_source"]
 
 
 def test_capture_rejects_oversized_final_workspace_before_writing(tmp_path, monkeypatch):

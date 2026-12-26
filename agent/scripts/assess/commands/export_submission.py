@@ -7,7 +7,7 @@ for a bug-bounty platform (Bugcrowd / HackerOne) or a direct company disclosure.
 This is the submission-first replacement for the retired red/code ``report.md``
 path. Two modes:
 
-  * ``--draft`` (the normal report-writer entrypoint) always writes, inserting
+  * ``--draft`` (the normal report-writer entrypoint) inserts
     ``[NEEDS: <field>]`` markers wherever a proof-critical field is missing.
   * final (default) applies the strict gate: it refuses to write and exits
     non-zero unless the finding is a verified confirmed/downgraded report
@@ -15,11 +15,11 @@ path. Two modes:
     fields, a contained indexed/present evidence artifact, no target readiness
     blockers, and no hygiene warnings.
 
-BACKEND FINDING IS THE SOURCE OF TRUTH. The submission is rendered FROM the
-finding's fields; the report-writer writes final content back to the finding
-(``finding update``), so a re-render at publish time reproduces the authored
-content exactly. Content typed only into ``submission.md`` is NOT durable — the
-next render replaces the file. Credentials, tokens, PII, and other captured
+The finding owns the claim. The default template renders its fields. An
+operator can select exact recipient-specific bytes with ``--body``. After an
+authored render, select the body explicitly on every render until switching
+back to the template with ``--from-finding``. Hand edits to workspace Markdown
+require ``--overwrite`` to replace. Credentials, tokens, PII, and other captured
 evidence remain verbatim in the durable finding and the operator-visible render.
 
 NOTHING IS REWRITTEN ON THE WAY OUT. This command assembles and presents; it
@@ -208,7 +208,7 @@ def register(subparsers) -> None:
     p.add_argument(
         "--draft",
         action="store_true",
-        help="Always write; mark missing proof-critical fields with [NEEDS: ...] instead of gating.",
+        help="Mark missing proof-critical fields with [NEEDS: ...] instead of gating.",
     )
     p.add_argument(
         "--output",
@@ -216,7 +216,15 @@ def register(subparsers) -> None:
         default="",
         help="Override the output directory (default: $ENGAGEMENT_DIR/submissions/<slug>/).",
     )
-    p.add_argument("--body", default="", help="Capture an operator-authored UTF-8 outgoing body inside the engagement, preserving its exact bytes. A re-render without it reuses the body the last render captured.")
+    body = p.add_mutually_exclusive_group()
+    body.add_argument(
+        "--body", default="",
+        help="Capture exact UTF-8 body bytes from inside the engagement. Repeat on every authored render.",
+    )
+    body.add_argument(
+        "--from-finding", action="store_true",
+        help="Render from the current finding. Required to switch back from an authored body.",
+    )
     p.add_argument("--guidance", default="", help="Capture recipient reporting guidance as presentation-only data; never changes verification or approval gates. A re-render without it reuses the guidance the last render captured.")
     p.add_argument("--prepare", action="store_true", help="Prepare and register a final-ready workspace for review without publishing an immutable version.")
     p.add_argument(
@@ -305,15 +313,11 @@ def _last_render(context_json: Path) -> dict:
     return loaded if isinstance(loaded, dict) else {}
 
 
-def _capture_reused_input(
-    engagement_dir: str, value: str, captured: object, *, label: str, flag: str
+def _capture_guidance(
+    engagement_dir: str, value: str, captured: object,
 ) -> tuple[bytes | None, dict | None]:
-    """Capture ``value``, or the input the last render captured when it is omitted.
-
-    A re-render after a finding edit keeps the outgoing body and recipient
-    guidance it was rendered with; the reuse is named on stderr, with a note when
-    the captured file's bytes moved since that render.
-    """
+    """Keep presentation guidance across renders and announce changes to its bytes."""
+    label = "recipient guidance"
     if value or not isinstance(captured, dict) or not captured.get("path"):
         return _capture_input(engagement_dir, value, label)
     path = str(captured["path"])
@@ -321,8 +325,8 @@ def _capture_reused_input(
         raw, source = _capture_input(engagement_dir, path, label)
     except AssessError as exc:
         raise AssessError(
-            f"export submission: the last render captured {flag} {path}, which can no "
-            f"longer be read ({exc}); pass {flag} <file> to choose the input."
+            f"export submission: the last render captured --guidance {path}, which can no "
+            f"longer be read ({exc}). Pass --guidance <file> to choose the input."
         ) from exc
     changed = ""
     if source is not None and source["sha256"] != captured.get("sha256"):
@@ -331,8 +335,8 @@ def _capture_reused_input(
             f"{source['sha256']})"
         )
     print(
-        f"export submission: reusing the captured {flag} {path} from the last render"
-        f"{changed}. Pass {flag} <file> to choose another.",
+        f"export submission: reusing the captured --guidance {path} from the last render"
+        f"{changed}. Pass --guidance <file> to choose another.",
         file=sys.stderr,
     )
     return raw, source
@@ -1773,13 +1777,17 @@ def run(args) -> None:
     external_body_md = out_dir / "submission-body.md"
     context_json = out_dir / "submission-context.json"
     last_render = _last_render(context_json)
-    authored_body, body_source = _capture_reused_input(
-        engagement_dir, args.body, last_render.get("body_source"),
-        label="authored outgoing body", flag="--body",
-    )
-    guidance, guidance_source = _capture_reused_input(
+    if "body_source" in last_render and not (args.body or args.from_finding):
+        previous = last_render["body_source"]
+        path = previous.get("path") if isinstance(previous, dict) else None
+        raise AssessError(
+            f"export submission: the previous render used an authored body ({path!r}). "
+            "Check it against the current finding and pass --body <path> to capture it, "
+            "or --from-finding to render the current finding."
+        )
+    authored_body, body_source = _capture_input(engagement_dir, args.body, "authored outgoing body")
+    guidance, guidance_source = _capture_guidance(
         engagement_dir, args.guidance, last_render.get("recipient_guidance"),
-        label="recipient guidance", flag="--guidance",
     )
     for source in (body_source, guidance_source):
         if source is None:
@@ -2163,6 +2171,8 @@ def run(args) -> None:
             "platform": platform,
             "mode": "draft" if draft else "final",
             "path": display_path,
+            "body_source": body_source,
+            "external_body_sha256": external_body_sha256,
             "missing": resolved["missing"],
             "has_content_proof": resolved["has_content_proof"],
             "has_durable_proof": resolved["has_durable_proof"],
@@ -2180,6 +2190,8 @@ def run(args) -> None:
     else:
         mode = "draft" if draft else "final"
         print(f"Wrote {mode} {platform} submission for {slug} to {display_path}")
+        origin = f"authored file {body_source['path']!r}" if body_source else "current finding"
+        print(f"  Body source: {origin} (sha256 {external_body_sha256})")
         if version is not None:
             print(
                 f"  Immutable version {version['version_number']}: "

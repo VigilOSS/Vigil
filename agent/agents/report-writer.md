@@ -117,8 +117,8 @@ your content to those fields; a fix made only in the rendered file is lost on th
    records your dispatch as the workspace's writer, because submission QC refuses a reviewer that
    registered any version of it; stderr names the dispatch it resolved, and `--agent-id <agent-id>`
    names it explicitly when that is not you. When the operator selected a
-   recipient-specific body, add `--body` / `--guidance`; a later render without them reuses what
-   the last render captured, and stderr names the reuse. GHSA form fields live in `details.ghsa` (see `templates/ghsa.md`). The
+   recipient-specific body, check it against the current finding and pass `--body <path>` on every
+   render. Captured `--guidance` carries forward. GHSA form fields live in `details.ghsa` (see `templates/ghsa.md`). The
    draft's `[NEEDS: ...]` markers, `hygiene_warnings`, and readiness blockers are your work list.
 3. **Author and write back.** Resolve every marker from backend content. Build Evidence from
    OPERATOR DETAILS plus a targeted `vigil assess command-run list --q "<url/param>"`; link any
@@ -145,8 +145,8 @@ your content to those fields; a fix made only in the rendered file is lost on th
    Wording corrections go through `finding update`. A change to what the finding claims goes back
    to the operator.
 4. **Render and run the checklist.** Re-render with `export submission <slug> --platform <same>
-   --draft`; it reuses the captured `--body` / `--guidance` and refuses
-   only if a workspace file was edited by hand. While claim review or rehearsal is pending,
+   --draft`; after an authored render, repeat `--body <path>` with the updated text or select
+   `--from-finding` to render the finding. While claim review or rehearsal is pending,
    `--prepare` refuses on readiness blockers such as `finding_claim_review_pending`; the draft
    renders the same external body. Run the `submission-format.md` pre-submission checklist,
    including every `hygiene_warnings` entry and, for claimed CVSS ≥ 8.0, the deployment-shape
@@ -171,7 +171,9 @@ You are a fresh report-writer that did not author this submission. Review only: 
 attests to bytes someone else produced, so you never write the finding or the workspace.
 
 1. Read the packet's `packet.md` and attachments, then `vigil assess fetch findings/<slug>` and
-   the workspace's OPERATOR DETAILS for traceability.
+   the workspace's OPERATOR DETAILS for traceability. Check `body_source` in
+   `submission-context.json`. For authored text, compare the packet with the current finding
+   for omitted proof and changed impact even when the render is final.
 2. Check every applicable `submission-format.md` checklist row, the fabrication boundary (each
    command, argv, and response value traces to a `repro_runs` id or the cited source), evidence
    fidelity (values verbatim), and "Proof Standard by Finding Class".
@@ -187,7 +189,7 @@ attests to bytes someone else produced, so you never write the finding or the wo
 ### Closing verbs (submission publish)
 
 Run when the operator dispatches publish, after QC, rehearsal, claim review, and blind triage are
-current for the packet.
+current for the packet. For an authored packet, pass the reviewed `--body <path>` to both commands.
 
 1. Optionally check the final gate without publishing: `export submission <slug> --platform
    <same> --prepare`.

@@ -9523,24 +9523,22 @@ def test_link_finding_intel_preserves_details_related_intel_ids(
     )
     patches: list[tuple[str, dict]] = []
 
-    class _Client(_ContextFakeClient):
-        def get(self, endpoint: str) -> dict | list:
-            if endpoint == "intel/resolve?ids=2":
-                return [{"requested_id": "2", "resolution": "resolved",
-                         "matches": [{"entity_type": "note", "id": 2, "title": "Acme note"}]}]
-            assert endpoint == "findings/FIND-001"
-            return {"slug": "FIND-001", "details": {"related_intel_ids": [1]}}
+    def request(self, method, path, **kwargs):
+        if path == "/engagements/eng/intel/resolve?ids=2":
+            assert method == "GET"
+            return 200, json.dumps([{
+                "requested_id": "2", "resolution": "resolved",
+                "matches": [{"entity_type": "note", "id": 2, "title": "Acme note"}],
+            }])
+        assert path == "/engagements/eng/assessment/findings/FIND-001"
+        if method == "GET":
+            return 200, json.dumps({"slug": "FIND-001", "details": {"related_intel_ids": [1]}})
+        assert method == "PATCH"
+        payload = json.loads(kwargs["body"])
+        patches.append((path, payload))
+        return 200, json.dumps({"finding": {"slug": "FIND-001", "details": payload["details"]}})
 
-        def patch(self, endpoint: str, payload: dict) -> dict:
-            patches.append((endpoint, payload))
-            return {
-                "finding": {
-                    "slug": "FIND-001",
-                    "details": payload["details"],
-                }
-            }
-
-    monkeypatch.setattr(module, "AssessmentClient", _Client)
+    monkeypatch.setattr(module.AssessmentClient, "_request", request)
     _pin_assess_config(monkeypatch, module, engagement_key="eng")
 
     module.run(
@@ -9550,7 +9548,7 @@ def test_link_finding_intel_preserves_details_related_intel_ids(
             root_cause_slug=None,
             sibling_order=None,
             root_cause_effect="eliminates_finding",
-                reason_text="link intel",
+            reason_text="link intel",
             source_name="operator",
             provenance_inline=None,
             clear_root_cause=False,
@@ -9560,7 +9558,7 @@ def test_link_finding_intel_preserves_details_related_intel_ids(
 
     assert patches == [
         (
-            "findings/FIND-001",
+            "/engagements/eng/assessment/findings/FIND-001",
             {"details": {"related_intel_ids": [1, 2]}, "reason_text": "link intel"},
         )
     ]

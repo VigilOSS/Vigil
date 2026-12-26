@@ -33,16 +33,18 @@ class _Backend(StubClient):
         self.events: list[dict] = []
         self.intel = intel or {}
 
+    def get_engagement(self, endpoint: str, query: str = ""):
+        assert endpoint == "intel/resolve"
+        ids = [part.split("=", 1)[1] for part in query.split("&")]
+        return [
+            self.intel.get(
+                raw, {"requested_id": raw, "resolution": "missing", "matches": []}
+            )
+            for raw in ids
+        ]
+
     def get(self, endpoint: str):
         self.calls.append(("GET", endpoint, None))
-        if endpoint.startswith("intel/resolve?"):
-            ids = [part.split("=", 1)[1] for part in endpoint.split("?", 1)[1].split("&")]
-            return [
-                self.intel.get(
-                    raw, {"requested_id": raw, "resolution": "missing", "matches": []}
-                )
-                for raw in ids
-            ]
         return {
             "slug": endpoint.split("/")[1],
             "summary": "The old Acme claim.",

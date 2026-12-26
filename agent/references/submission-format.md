@@ -37,6 +37,11 @@ approvals, or review requirements. Claims and corrections stay in the finding wh
 body takes. A changed body, guidance, platform, or attachment set changes the packet and stales its
 reviews.
 
+After an authored render, compare the file with the current finding before repeating `--body <path>`
+on each draft, preparation, and publication. Use `--from-finding` to switch to the finding template.
+Check `body_source` in `submission-context.json` for the authored path and digest. A final render
+checks readiness but cannot tell whether custom prose includes every material fact.
+
 ## Finding is the source of truth
 
 `submission.md` renders the finding: `summary`, `details.steps_to_reproduce`, `details.evidence`,

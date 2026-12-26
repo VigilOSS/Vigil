@@ -34,7 +34,7 @@ from assess.lib.parser_boundary import MAX_DEFAULT_PARSER_JOBS
 # --------------------------------------------------------------------------- #
 
 _EXPECTED_LEAF_COUNT = 215
-_EXPECTED_TREE_DIGEST = "f3f2ccfbacd9e0702095981760415841e054653ddc52e728a7d78a3da63c31ac"
+_EXPECTED_TREE_DIGEST = "e04f07257087eadb1032d98b25fa20f9b7aefe8c05cb4f87c4ed9c4522f10efc"
 
 
 def _stable(value: object) -> object:
@@ -191,7 +191,7 @@ _KALI_BESPOKE_VERBS = ("sweep-orphans", "sweep", "tool-help", "gf")
 _KALI_INLINE_VERBS = ("job", "exec", "browser")
 _EXPECTED_CONTRACT_NAME_COUNT = 161
 _EXPECTED_EPILOG_COUNT = 96
-_EXPECTED_CONTRACT_DIGEST = "e26cacde7f1bb505f98ab2efac9560c4047af3a64b452011d7de1c187e6f2cf8"
+_EXPECTED_CONTRACT_DIGEST = "c7a611f4dd08f8d9ca299947be089c6364c62b45a64ff619d7424e1d386ab8ff"
 
 
 def _renderable_contract_names() -> list[str]:

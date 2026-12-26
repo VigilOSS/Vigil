@@ -5,6 +5,14 @@ versioning follows [Semantic Versioning][semver].
 
 Durable design decisions live in [`docs/adr/`](docs/adr/).
 
+## [2.19.1] - 2026-12-26
+
+### Fixed
+
+- After an authored submission, `vigil assess export submission` requires `--body <path>` or
+  `--from-finding` on each re-render. The receipt identifies the body source and SHA-256 digest.
+- `vigil assess finding link --intel` resolves intel IDs through the engagement API before linking.
+
 ## [2.19.0] - 2026-12-24
 
 ### Added

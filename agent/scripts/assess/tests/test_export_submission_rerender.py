@@ -1,13 +1,7 @@
-"""Re-rendering a submission reuses what the last render captured.
-
-A re-render after a finding edit reuses the inputs the workspace context
-captured (and names them on stderr), so the caller does not repeat --body and
---guidance. An output that still matches the last render recorded in
-submission-context.json is replaced without --overwrite. Only bytes edited by
-hand since that render are refused, because replacing them would silently
-discard someone's work.
-"""
+"""Submission body selection, guidance reuse and protection of hand edits."""
 from __future__ import annotations
+
+import json
 
 import pytest
 
@@ -74,7 +68,7 @@ def test_a_workspace_without_a_render_record_is_refused(tmp_path, monkeypatch):
     assert output.read_text(encoding="utf-8") == "Operator draft.\n"
 
 
-def test_captured_body_and_guidance_are_reused(tmp_path, monkeypatch, capsys):
+def test_explicit_body_keeps_guidance(tmp_path, monkeypatch, capsys):
     outgoing = b"## Reproducer\r\nRequires an authenticated member.\r\n"
     (tmp_path / "advisory.md").write_bytes(outgoing)
     (tmp_path / "SECURITY.md").write_text("Send a short reproducer.\n", encoding="utf-8")
@@ -84,12 +78,13 @@ def test_captured_body_and_guidance_are_reused(tmp_path, monkeypatch, capsys):
     )
     capsys.readouterr()
 
-    _render(monkeypatch, tmp_path, "--platform", "direct", "--prepare")
+    _render(monkeypatch, tmp_path, "--platform", "direct", "--body", "advisory.md", "--prepare")
 
     directory = _submission_path(tmp_path).parent
     assert (directory / "submission-body.md").read_bytes() == outgoing
-    err = capsys.readouterr().err
-    assert "reusing the captured --body advisory.md" in err
+    result = capsys.readouterr()
+    err = result.err
+    assert "authored file 'advisory.md'" in result.out
     assert "reusing the captured --guidance SECURITY.md" in err
 
 
@@ -99,11 +94,11 @@ def test_a_changed_captured_body_is_named(tmp_path, monkeypatch, capsys):
     (tmp_path / "advisory.md").write_text("Second body.\n", encoding="utf-8")
     capsys.readouterr()
 
-    _render(monkeypatch, tmp_path, "--platform", "direct", "--prepare")
+    _render(monkeypatch, tmp_path, "--platform", "direct", "--body", "advisory.md", "--prepare")
 
     directory = _submission_path(tmp_path).parent
     assert (directory / "submission-body.md").read_text(encoding="utf-8") == "Second body.\n"
-    assert "changed since that render" in capsys.readouterr().err
+    assert "authored file 'advisory.md'" in capsys.readouterr().out
 
 
 def test_a_missing_captured_body_is_refused(tmp_path, monkeypatch):
@@ -113,6 +108,36 @@ def test_a_missing_captured_body_is_refused(tmp_path, monkeypatch):
 
     fake = _FakeClient(_finding(details=_complete_details()))
     _install(monkeypatch, tmp_path, fake)
-    with pytest.raises(AssessError, match="advisory.md"):
-        export_submission.run(_parse(["submission", "VA-047", "--platform", "direct", "--prepare"], str(tmp_path)))
+    with pytest.raises(AssessError, match="invalid authored outgoing body"):
+        export_submission.run(_parse(["submission", "VA-047", "--platform", "direct", "--body", "advisory.md", "--prepare"], str(tmp_path)))
     assert fake.posts == []
+
+
+@pytest.mark.parametrize("flags", [[], ["--prepare"], ["--draft"], ["--overwrite"]])
+def test_authored_rerender_requires_body_choice(flags, tmp_path, monkeypatch):
+    (tmp_path / "advisory.md").write_text("Earlier account impact.\n")
+    _render(monkeypatch, tmp_path, "--platform", "direct", "--body", "advisory.md", "--prepare")
+    directory = _submission_path(tmp_path).parent
+    prior = {path: path.read_bytes() for path in directory.iterdir()}
+    fake = _FakeClient(_finding(details=_complete_details(impact="Guests can read order records.")))
+    _install(monkeypatch, tmp_path, fake)
+    argv = ["submission", "VA-047", "--platform", "direct", *flags]
+    with pytest.raises(AssessError, match="advisory.md.*--body.*--from-finding"):
+        export_submission.run(_parse(argv, str(tmp_path)))
+    assert fake.posts == []
+    assert {path: path.read_bytes() for path in directory.iterdir()} == prior
+
+
+def test_switch_to_current_finding(tmp_path, monkeypatch, capsys):
+    (tmp_path / "advisory.md").write_text("Earlier account impact.\n")
+    _render(monkeypatch, tmp_path, "--platform", "direct", "--body", "advisory.md", "--prepare")
+    capsys.readouterr()
+    impact = "Guests can read order records."
+    fake = _FakeClient(_finding(details=_complete_details(impact=impact)))
+    _install(monkeypatch, tmp_path, fake)
+    argv = ["submission", "VA-047", "--platform", "direct", "--prepare", "--json"]
+    for flags in (["--from-finding"], []):
+        export_submission.run(_parse(argv + flags, str(tmp_path)))
+        result = json.loads(capsys.readouterr().out)
+        assert result["body_source"] is None
+        assert impact in (_submission_path(tmp_path).parent / "submission-body.md").read_text()
