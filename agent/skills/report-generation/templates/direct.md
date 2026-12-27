@@ -6,27 +6,13 @@ category: Disclosure & Reporting Formats
 
 # Direct Submission Template
 
-Scaffold for `vigil assess export submission <slug> --platform direct`: a structured writeup for a
-target with no Bugcrowd or HackerOne program, handed to the vendor's security contact or intake
-portal. A plaintext email to a `security@` contact uses `agent/references/disclosure-email-format.md`
-instead; use `direct` when the deliverable is a standalone document.
+Use `vigil assess export submission <slug> --platform direct` for a standalone vendor document.
+For plaintext email use `agent/references/disclosure-email-format.md`.
+Follow `agent/references/submission-format.md` for shared fields and layout. Direct submissions
+omit VRT and have no required CWE field. Cite a CWE in prose when useful.
 
-Every shared rule lives in `agent/references/submission-format.md`, including the
-finding-is-source-of-truth flow. `direct` drops both platform taxonomy lines: no VRT, and no required
-Weakness/CWE (name the CWE in prose if it helps the reader).
-
-## Strict-gate fields
-
-`--draft` marks whatever is missing with `[NEEDS: ...]`; the final export refuses to write with any
-row empty (`vigil assess contract export submission` owns the gate). There is no taxonomy row.
-
-| Field | Populated from |
-|---|---|
-| Title | finding `title` |
-| Severity + CVSS vector | finding `severity`, `details.cvss_vector` |
-| Attacker-impact statement | finding `impact` or `details.impact` |
-| Durable proof | per the export contract; inline PoC is supporting content |
-| Remediation | finding `remediation` |
+Render with `--draft` to locate missing fields marked `[NEEDS: ...]`. Correct them in the
+finding. See `vigil assess contract export submission` for final export requirements.
 
 ## Scaffold
 

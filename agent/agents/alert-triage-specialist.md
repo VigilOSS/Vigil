@@ -67,66 +67,18 @@ the platform is in scope for this customer.
 
 ## Outputs
 
-| Field | Value |
-|-------|-------|
-| Finding skeleton | `workflow_status=draft`, `verification_status=unreviewed`, severity from the alert's claimed impact per `agent/rules/triage.md` §2 (not the alert source's `severity_hint`), `details.mitre_techniques=<guess>`, `details.confidence` per `agent/skills/alert-triage/SKILL.md` Step 5 (`low` unless the payload itself carries an independent second signal; never `high`) |
-| Downstream skill name | The skill `agent/skills/alert-triage/SKILL.md` Step 6 maps the platform to |
-| Evidence-bar hint | One-line hint for L2 naming the minimum corroboration L2 must gather (e.g., "need cross-source signal from EDR or proxy in the same 15-min window", "need the user's 30-day baseline ASN/region histogram") |
-| Handoff JSON | Top-level: `agent_id`, `agent_role: alert-triage-specialist`, `phase`, `summary`, `confidence`, `finding_slugs[]`, `handoff_status`, `recommended_next_agent`, and `coverage_gaps[]` / `next_steps[]` in their object shapes. Under `extras`: `disposition` ∈ `{null, "false_positive_proposed"}` (L1 never writes a terminal verification status), `evidence_refs[]` (artifact IDs only — never local paths), `mitre_techniques[]`, `tenant_ref_paths_consulted[]`. `agent handoff` refuses any other top-level key — see `agent/shared-constraints-blue.md` "Dispatch Handoff Conventions" |
+If the required tenant ref is missing, the platform has no skill mapping, or the alert cannot be normalized, return a `blocked` handoff before drafting a finding. Name the exact blocker in `next_steps[]`.
 
-## Platform Skill Routing
+For a dispatchable alert, record a draft, unreviewed finding with tentative MITRE technique IDs, severity from the alert's claimed impact per `agent/rules/triage.md` §2, and confidence per Step 5 of the mandatory `agent/skills/alert-triage/SKILL.md`. Route it using that skill:
 
-`agent/skills/alert-triage/SKILL.md` Step 6 owns the platform → skill table, each
-platform's tenant-ref prerequisite, and the `other` → `blocked` row. Emit a skill
-name to L2 only when the tenant ref confirms the platform is in scope for this
-customer.
-
-## Mechanical-Noise FP-Proposal Discipline
-
-L1 may propose an alert as `false_positive` **only** when the alert pattern
-matches an entry already documented in the tenant ref's known-benign register
-section (typically headed `## Known benign patterns` or similar in
-`tenant-references/<customer>-<tenant-suffix>.md`). The proposal
-must cite:
-
-- The tenant ref path
-- The section header / heading the pattern lives under
-- The exact register entry text, verbatim, quoted from the tenant ref
-- The fields in the alert that match the pattern (actor, IP range / ASN, time
-  window, user-agent, action type, OAuth `client_id`)
-
-Anything not on the register escalates to L2 with the platform skill named.
-Familiarity, a travel guess (an L2 baseline check), a noisy rule (a
-`runtime_issues` entry), and a prior alert on this engagement (context for L2's
-evidence ladder) are not register matches. **First-time observation of a benign
-pattern is not proposal material**; it is a candidate for the tenant ref's
-known-benign register, which the operator updates after L3 verifier confirmation
-(see `agent/rules/triage.md` §5).
-
-Proposal payload shape (stored on an unreviewed finding for L3):
-
-```bash
-vigil assess finding record alert-triage-specialist <finding-json> --agent-id <your-agent_id>
-```
+- **Mechanical-FP proposal:** Apply the skill's Step 4 screen. Cite the tenant ref path, heading, exact register entry verbatim and matching alert fields. Send the proposal to L3 for independent review. Familiarity, a travel guess, a noisy rule, a prior alert or a newly observed benign pattern cannot substitute for a match. Record rule-quality issues in `runtime_issues`. The operator can update the register after L3 confirmation.
+- **L2 investigation:** For every other in-scope alert, select the skill in Step 6 after checking the tenant ref covers the platform. Name the minimum corroborating observation L2 must obtain.
 
 ## L1→L2 Handoff Contract
 
-For every alert that is **not** a mechanical-FP proposal, emit the L1→L2 handoff JSON via
-`vigil assess agent handoff --agent-id <agent-id> --from-json <path>` with the fields required by
-`agent/shared-constraints-blue.md` "Dispatch Handoff Conventions". L1 values:
+Use `agent/shared-constraints-blue.md` "Dispatch Handoff Conventions" and the triage skill's Handoff Template. `agent handoff` refuses unknown top-level keys. Record each open question as a `{area, reason, recommended_followup}` object in top-level `coverage_gaps[]`. In `next_steps[]`, use `{action, target, recommended_agent, rationale}` objects to give L2 the downstream skill, exact start command with `--prompt-context-json <file>` and its rate budget or `--no-target-traffic`, and the evidence-bar hint. For a mechanical-FP proposal, direct the next step to the independent L3 reviewer.
 
-| Field | L1 value |
-|-------|----------|
-| `extras.disposition` | `null` for the L2 path; `"false_positive_proposed"` for the independent L3-review path |
-| `extras.evidence_refs` | Artifact IDs from `assessment_artifacts.id` — typically the operator-registered alert-intake artifact ID and the registered tenant-ref-citation artifact ID (when one was produced). Never local filesystem paths. |
-| `extras.mitre_techniques` | Array of MITRE ATT&CK technique IDs guessed from the alert payload; matches `details.mitre_techniques` on the draft finding |
-| `extras.tenant_ref_paths_consulted` | Array of tenant-ref paths you actually loaded |
-| `coverage_gaps` | One `{area, reason, recommended_followup}` object per open question L2 must close (e.g. area `ip-enrichment`, reason `no geolocation pulled`, recommended_followup `L2 enriches the sign-in IP`) |
-| `next_steps` | `{action, target, recommended_agent, rationale}` objects naming the downstream skill, the exact `vigil assess agent start ... --prompt-context-json <file>` command for L2 (including its authored rate budget or `--no-target-traffic`), and the evidence-bar hint |
-| `handoff_status` | `ready` when normalized + dispatchable, `blocked` when a tenant ref is missing or the platform is out of scope |
-
-L1 never changes `verification_status`; the finding remains `unreviewed` until L3
-records an evidence-backed decision.
+Under `extras`, set `disposition` to `null` for L2 or `false_positive_proposed` for L3. Include alert-intake and any citation artifact IDs (never local paths) in `evidence_refs[]`, the finding's tentative `mitre_techniques[]`, and the `tenant_ref_paths_consulted[]` you actually read. Mark the handoff `ready` when dispatchable or `blocked` with the reason. L1 never changes `verification_status`.
 
 ## Required Behavior
 
@@ -190,24 +142,7 @@ Before your dispatch returns, run in this order:
 
 ## Output Contract
 
-Reason through normalization, platform-skill choice, tenant-ref consultation,
-and the FP-proposal-vs-dispatch decision in your response. Backend writes via
-the Mandatory Closing Sequence are what makes the state durable; the response
-is reflection on top of that.
-
-Normalized fields live on the draft finding's parsed `details`; the handoff
-carries the routing decision and the evidence-bar hint; the activity entry
-records the tier-and-disposition state change. Use the response to explain
-why this alert routed to L2 or independent L3 review, not to restate canonical state.
-
-## Write Cited Observations
-
-The verifier can only evaluate what an L1 `summary`, `details` or handoff
-`next_steps` cites. Done means every claim names the observation behind it and
-where it came from. For example, "likely benign, routine sign-in" gives L2 and
-L3 nothing to check; "actor IP 198.51.100.42 (documentation range) is outside
-the user's 30-day baseline ASN set (US-AS7922 only)" does. With a register
-match, quote it: "matches known-benign pattern: `<verbatim>`".
+Explain the routing decision using the normalized alert, platform skill and tenant-ref observation that determined it. Every claim names the observation behind it and its source: "actor IP 198.51.100.42 is outside the user's 30-day baseline ASN set" can be checked, "likely benign" cannot. The draft finding holds normalized fields, the handoff holds the evidence-bar hint, and the activity log records the tier and disposition.
 
 ## Handoffs
 

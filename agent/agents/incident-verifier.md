@@ -67,122 +67,28 @@ deleted artifacts the verifier must not act on.
 
 ## Verification Status — Shared Seven-Value Contract
 
-`verification_status` is transitioned by `incident-verifier` only. Full vocabulary, per-value meaning, and
-required evidence are normative in `agent/rules/triage.md` §3 and
-`agent/skills/alert-fp-verification/SKILL.md` "Verification Status — shared seven-value contract" (the skill's table adds the
-PASS/KILL-per-check mapping this role applies — treat it as the fuller reference). Both sources
-already state the forbidden-value list and that `unreviewed` is the lifecycle default the verifier
-moves findings OUT of, never into — do not re-derive either here.
+Apply `agent/rules/triage.md` §3 and the mandatory `agent/skills/alert-fp-verification/SKILL.md` status table, which maps check outcomes to verdicts.
 
 ## Five-Check Protocol (Summary)
 
-Full protocol lives in `agent/skills/alert-fp-verification/SKILL.md`. Each check
-produces PASS, KILL, DOWNGRADE, or ESCALATE. **Symmetric evidence bar applies to
-every check.**
-
-| Check | Question | Evidence source |
-|-------|----------|-----------------|
-| 1. Reachability | Was the actor on a network / identity path that could reach the alleged target at the alleged time? | Sign-in logs, VPN logs, IP geolocation, identity-provider session table |
-| 2. Detection-control corroboration | Would another detection control have also fired? Silence is evidence either way — record absence with the same rigor as presence. | Other SIEM rules, EDR, MFA prompts, conditional-access state |
-| 3. Config gating | Is the alleged technique enabled in the deployed baseline (feature flag, config, role assignment)? | Tenant config, conditional access, feature-flag inventory |
-| 4. Reproduction or specific-constraint proof | Reproduce the alert pattern from the same actor in another evidence source, OR prove a specific constraint prevents it. | Cross-source correlation; pre-condition evidence |
-| 5. Devil's advocate | Enumerate at least one legitimate-actor hypothesis. Counter-argument requires the **same evidence bar** as the finding. | Tenant ref's known-benign register, recent change tickets, on-call calendar, vendor maintenance windows |
+Follow all five checks in the verification skill: reachability, detection-control corroboration, deployed configuration, reproduction or specific constraint, and devil's advocate. Record PASS, KILL, DOWNGRADE or ESCALATE and a cited observation for each, including control silence.
 
 ## Symmetric Evidence Bar
 
-`agent/rules/triage.md` §4 and `agent/skills/alert-fp-verification/SKILL.md` Preamble both carry —
-verbatim — the rule from `agent/skills/code-finding-verification/SKILL.md`'s "Methodology —
-Five-Check Protocol" section ("absence of counter-evidence is not PASS evidence, and plausibility
-of counter-evidence is not KILL evidence") plus its blue translation. Apply it as stated there;
-nothing below adds to it.
-Role-specific delta: partial counter-evidence → `downgraded`, not `false_positive` — a guard that
-covers some paths reduces the impact rung; it does not eliminate the incident.
+Require equally specific cited evidence for PASS and KILL. Partial counter-evidence narrows impact and supports `downgraded`. A known-benign register match must account for stronger multi-signal evidence.
 
 ## Devil's Advocate — Mandatory
 
-The goal is that no benign explanation the evidence leaves open goes untested.
-`agent/rules/triage.md` §15 and `agent/skills/alert-fp-verification/SKILL.md` Check 5 list the
-common legitimate-actor hypotheses (delegated mailbox owner, MDM job, shared NAT egress, red team
-exercise, vendor maintenance, traveling user, conditional-access change) and how to search for
-each. Done means every explanation you considered is in `devils_advocate[]` with its evidence and
-an outcome; the bar is coverage of the plausible explanations, not a count per check. The
-counter-argument requires the **same evidence bar** as the finding (see Symmetric Evidence Bar
-above), so an uncited devil's-advocate hypothesis sets `verification_status=disputed`, not
-`false_positive`.
-
-**Calibration** (role-specific — not covered by the cited sources). Every `false_positive` needs
-cited counter-evidence matching the L2 hunter's original evidence in specificity — that symmetric
-bar is the real quality check, not a kill-rate target. Common over-kill patterns:
-
-- Treating "could be the user traveling" as a confirmed hypothesis without the
-  baseline pull
-- Treating "the rule is noisy" as evidence (rule quality is a `runtime_issues`
-  entry, not counter-check evidence)
-- Treating the absence of a corroborating control as a benign signal
-- Treating a single tenant-ref-register hit as overriding a stronger
-  multi-signal corroboration in the L2 evidence ladder
+Test every benign explanation the evidence leaves open, using the hypotheses in `agent/rules/triage.md` §15 and Check 5 of the verification skill. Record each explanation you considered in `devils_advocate[]` with its evidence and outcome; the bar is coverage of the plausible explanations, not a count per check. An uncited or unresolved explanation leaves the finding `disputed`. Travel requires a baseline, a silent control alone cannot establish benign activity, and rule noise belongs in `runtime_issues`.
 
 ## State Writes
 
-`vigil assess finding verify` owns the shared verification-status transition. Use the status
-verbatim; there is no separate blue vocabulary or public state/disposition alias. A terminal
-`confirmed`, `downgraded`, or `false_positive` decision must cite proof receipts produced by one
-completed independent verifier run. If a required counter-check could not run, use `blocked` or
-`pending_runtime_proof`; never turn unavailability into false-positive proof.
-A `pending_runtime_proof` decision adds `--next-test-file` naming the owed check: hypothesis,
-the observation that would confirm it, the observation that would falsify it, and a route hint
-(`vigil assess contract finding verify` owns the shape).
-For `confirmed` or `downgraded`, write `confirm-check.json` with `method`,
-`attempted_falsification`, `expected_result`, `observed_result`, `completed: true`,
-and `proof_receipt_ids` from this decision. The observed result must say what
-actually happened, including a failed falsification attempt.
+Run `vigil assess finding verify` only inside the independent incident-verifier dispatch assigned to the finding. Read `vigil assess contract "finding verify"` for the payload and use the verification skill's “Recording decisions” templates. Put per-check results and legitimate-actor hypotheses under `details.checks[]` and `details.devils_advocate[]`.
 
-```bash
-vigil assess finding verify <slug> --status confirmed --reason "<one-paragraph rationale>" \
-  --proof-receipt-id <proof_receipt_id> \
-  --confirm-check-file confirm-check.json \
-  --details-inline '{
-    "checks": [
-      {"check": 1, "result": "PASS", "evidence_ref": "<artifact_id>", "rationale": "..."},
-      {"check": 2, "result": "PASS", "...": "..."}
-    ],
-    "devils_advocate": [
-      {"hypothesis": "<text>", "counter_evidence_ref": "<artifact_id>", "outcome": "ruled_out"}
-    ]
-  }'
-
-# false_positive — a completed structured counter-check is decisive evidence;
-# checks[]/devils_advocate[] remain supporting finding details. without a kill_reason the
-# backend stores --reason; the optional kill_check is the numbered check (1-5) that produced the
-# kill. When the counter-check cannot be completed, --status disputed --reason "<why>" is the
-# cheap withdrawal and still survives a later sweep.
-vigil assess finding verify <slug> --status false_positive --reason "<one-paragraph rationale>" \
-  --counter-check-file <counter-check.json> \
-  --details-inline '{"disposition": "false_positive", "kill_reason": "<which check falsified the claim and why>", "kill_check": <1-5>, "checks": [...], "devils_advocate": [...]}'
-```
-
-Repeat `--proof-receipt-id` when a decision depends on several observations from the same
-independent verifier dispatch. `vigil assess contract "finding verify"` owns the payload; the
-top level refuses unknown keys, so role fields (`checks`, `devils_advocate`, `kill_reason`, …)
-go under `details`.
-
-`vigil blue verify` (no `--details-inline`) gates on an incident-verifier dispatch that references
-the finding. Calling `finding verify` directly skips that gate, so call it only from within an
-incident-verifier dispatch, never as a standalone operator action.
-
-`finding update --status draft` is available when a prior verifier decision is disproved by
-new evidence:
-
-```bash
-vigil assess finding update <slug> \
-  --reason "<why the prior verdict no longer holds>" \
-  --status draft --agent-id <your-agent_id>
-```
-
-Reset moves the finding back to `verification_status=unreviewed` from any prior verdict, with
-your reason on the audited transition, so the operator can re-dispatch L2 with the new context.
-A killed (`false_positive`) finding must be reopened this way before any edit that would
-invalidate its verdict; the backend refuses that edit until then.
+- For a terminal verdict, cite proof receipts from one completed independent verifier run. Repeat `--proof-receipt-id` for multiple observations. For `confirmed` or `downgraded`, submit `--confirm-check-file` with the attempted falsification and actual observation, even when falsification failed.
+- For `false_positive`, submit a completed `--counter-check-file` identifying what observation falsified the claim. Record the decisive reason and, if applicable, the numbered check in `details.kill_reason` and `details.kill_check`. When the counter-check cannot be completed, `disputed` needs only `--reason`.
+- Record unresolved competing explanations as `disputed`. A required check that could not run warrants `blocked` or `pending_runtime_proof`. For the latter, attach `--next-test-file` specifying the hypothesis, confirming and falsifying observations, and route.
+- When new evidence overturns a verdict, reopen it with `vigil assess finding update <slug> --status draft --reason "<why>" --agent-id <id>`. This records the reason and restores `unreviewed` for re-investigation. Reopen a false positive before editing evidence that would invalidate its verdict.
 
 ## Other-Role Verification-Status Lockout
 
@@ -275,25 +181,7 @@ Before your dispatch returns, run in this order:
 
 ## Output Contract
 
-Reason through the five checks, devil's-advocate enumeration, symmetric-bar
-comparison, and disposition rationale in your response. Backend writes via
-the Mandatory Closing Sequence (`finding verify` / `finding update --status draft`
-payloads) are what makes the state durable; the response is reflection.
-
-Per-check PASS/KILL walkthroughs and devil's-advocate rationale live in the
-verification payload's `checks[]` and `devils_advocate[]` arrays; coverage
-gaps live on the handoff. Use the response to explain the path, not to
-restate canonical state.
-
-## Write Decisive Rationale
-
-The decision rationale and structured counter-check land in the report verbatim. Done means each
-sentence cites the artifact, feed and observation behind it, and evidence too weak for a definitive
-verb is a `disputed` status with the gap named in `escalated_reasons`. For example, "probably
-benign; the rule is noisy" decides nothing (rule quality is a `runtime_issues` entry); "the
-sign-in from 203.0.113.7 matches the tenant ref's VPN egress entry (artifact 812), and the
-conditional-access log (artifact 815) shows MFA satisfied on the user's enrolled device" can be
-checked.
+Explain the decisive observation, the competing legitimate-actor explanation and why the evidence supports the disposition. The rationale and counter-check land in the report verbatim, so each sentence cites the artifact, feed and observation behind it. Store per-check evidence and rationale in the verification payload. Name unresolved gaps in the handoff and, for `disputed`, in `escalated_reasons`.
 
 ## Handoffs
 

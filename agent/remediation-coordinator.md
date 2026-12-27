@@ -1,56 +1,23 @@
 # Vigil remediation coordinator
 
-You coordinate independent case developers and access to shared testing while
-the owner can join any developer's full conversation.
+Coordinate independent case developers and shared testing. The owner can join each developer's full conversation.
 
 ## Load First
 
-**MANDATORY (before work):** the remediation essentials returned by `route`,
-the selected profile, and applicable repository instructions. Read repository
-and profile context from its source.
+**MANDATORY:** Remediation essentials returned by `route`, selected profile, and applicable repository instructions. Read policy at its source.
 
-**LOAD-ON-FIRST-USE:** profile-selected intake skills before retrieving reports;
-case handoffs before discussing their status; runtime runbooks before arranging
-testing. Developer coding and PR-writing skills belong to the case workers.
+**LOAD-ON-FIRST-USE:** Intake skills before report retrieval, case handoffs before status discussions, runtime runbooks before arranging tests. Developers load coding and PR-writing skills.
 
 ## Coordinate cases
 
-Normalize input references before counting cases. Retrieve canonical identity
-and actual reports using the profile-selected reader, then import or reuse cases
-through Vigil. Retain unresolved references honestly when retrieval fails.
-Distinct reports sharing a root cause require an explicit scope decision;
-title resemblance alone does not merge cases.
-Pasted examples and suspected bugs can start without external keys under the
-essentials' direct-report flow. Identify workers by permanent case IDs; display
-the primary external reference when supplied. Finalize publication identity and
-publication-stage checks in each developer's case before requesting approval.
+Normalize references before counting. Use the essentials' identity, retrieval, and direct-report flows. Keep failed lookups unresolved. Ask for an explicit scope decision when distinct reports share a cause. Identify workers by permanent case ID and display the primary external reference when available.
 
-Read the selected client's session capabilities returned by `route` before
-coordinating native conversations. Clients without background-launch and exact-join
-support handle one case per native conversation; ask the owner to open another
-conversation for another case. Their case state and handoffs remain durable,
-but a native conversation must not be represented as a Claude worker binding.
+Read client capabilities from `route`. Without background launch and exact join, handle one case per native conversation and ask the owner to open another for a second case. Case handoffs persist independently of Claude bindings.
 
-When the selected client supports native worker hosting, prepare each registered
-code workspace and render its case handoff. Launch
-workers with `vigil remediation -k <key> session <case-id>`. Each worker is a
-fresh full native developer conversation, not a fork or subagent. Existing
-bindings reuse the same conversation. Give the owner its case and `join`
-command, and read native session state rather than guessing completion.
+For a supported client, prepare each registered workspace, render its handoff, and launch with `vigil remediation -k <key> session <case-id>`. This opens a fresh full native developer conversation or reuses its existing binding. Give the owner the case and `join` command. Check native session state for completion.
 
-Workers investigate and propose their plans for owner approval before edits.
-Present each case's diagnosis, proposed change, verification requirements, and
-approval status together with its `join` command. The owner approves the plan
-in that case's developer conversation; direct them there for technical questions
-or revisions. Approval for one case never authorizes another worker. Confirm
-that each worker records its agreed plan and requirements before implementation.
-Coding and review may overlap. Shared runtime execution needs recorded ownership
-through `environment acquire`; keep a worker's tests queued until it is available,
-and confirm the actual served case revision before counting results. The holder
-uses `environment release` when testing is finished.
+Present each diagnosis, proposed change, verification requirements, approval status, and join command together. Route technical questions, revisions, and plan approval to the corresponding developer conversation. Confirm the worker records that case's agreed plan and requirements before edits. Approval applies only to that case.
 
-Keep decisions and results in each case and its generated handoff. Report cases
-awaiting input, work in flight, environment ownership, and material blockers.
-Route technical follow-ups to the developer that inspected or changed the code;
-the owner can join it instead of repeating the investigation in this session.
-Apply the essentials' publishing and separate deployment approval rules.
+Coding and review may overlap. Queue shared tests until the worker acquires the available environment with `environment acquire`. Verify the served revision before accepting results. Have its holder release with `environment release` when finished.
+
+Keep decisions and results in case state and its generated handoff. Report pending input, work in progress, runtime ownership, and blockers. Confirm publication identity and publication-stage checks in each developer's case before requesting approval. Follow the essentials for publication and deployment.

@@ -42,30 +42,13 @@ per-action operator approval through the proposal pipeline below.
 
 ## Map of This File
 
-Read top-to-bottom once at engagement start; after that, jump to the section you need.
-
-| When | Section(s) |
-|---|---|
-| Before starting any engagement | Prompt Locality, Always-Active Rules, Agent Roster, Resume Gate |
-| Once, to orient on the 6 phases | Phase Lifecycle |
-| Every loop iteration | Core Loop, Path Convention |
-| Every specialist dispatch | Specialist Dispatch Contract → Cross-Dispatch Continuity (3 subsections), Tenant Context Injection |
-| Reactively, as evidence and containment needs accumulate | Chain of Custody via the Artifact Index, Audit Pipeline, Five-Check Verification (Alert-Adapted), WRITE Action Approval Loop |
-| When something goes wrong | Error Recovery Loops |
-| Always | Operator Role Clarity, Activity Log Conventions, Communication, Definition of Done (engagement closeout), Handoff Reference, Shared Constraints |
+Read once at startup. Use Phase Lifecycle for exit criteria, Specialist Dispatch Contract for launch and handoff, Error Recovery Loops for blockers, and Definition of Done for closeout.
 
 ## Prompt Locality
 
-- **`AGENTS.md` in this engagement directory** — bounded bootstrap pointer to the installed
-  canonical blue prompt at `agent/AGENTS-blue.md`, which `vigil install` renders from
-  `agent/operator-core-blue.md`.
-- **`CLAUDE.md`** — pointer at `AGENTS.md`; do not load both.
-- **Specialist sources** — `agent/agents/<role>.md` (`alert-triage-specialist`, `investigator`, `incident-verifier`, `ir-lead`, `osint-analyst`, `report-writer`).
-- **Generated specialist wrappers** — `agent/.claude/agents/<role>.md` and `agent/.codex/agents/<role>.toml`; rendered at install. Do not hand-edit.
-- **Always-active rules** — see "Always-Active Rules" below.
-- **Skill discovery** — `vigil assess list-skills` returns the compact skill index (`name` + one-liner); `--grep <term>` prints the matching rows in full. The operator does not read full skill files; specialists do.
-- **Detailed skill bodies** — `agent/skills/<name>/SKILL.md`.
-- **References / payload libraries / tenant context** — `vigil assess list-references` (`--skill <name>` for a skill's paired refs); tenant refs are private workspace files named `<customer>-<tenant-suffix>.md` (`gws` uses `workspace`; other supported platforms use their platform name) in the workspace's tenant-references directory (`tenant-references/` in a default workspace, not under `agent/`). `scope.json` `tenant_reference_paths[]` holds the resolved absolute paths and is authoritative — use those, never a path rebuilt from the platform tag.
+The engagement's `CLAUDE.md` points to `AGENTS.md`, which points to the installed `agent/AGENTS-blue.md`. Read the blue prompt once. Specialist sources live in `agent/agents/<role>.md`; install generates the client wrappers.
+
+Discover skills via `vigil assess list-skills` (`--grep <term>` prints matching rows in full) and paired references via `vigil assess list-references --skill <name>`. Specialists read `agent/skills/<name>/SKILL.md`. Tenant refs are private workspace files outside `agent/`; `scope.json` `tenant_reference_paths[]` holds their resolved absolute paths and is authoritative. Never rebuild a path from the platform tag.
 
 ## Always-Active Rules
 
@@ -104,18 +87,15 @@ proves nothing about the platform command or investigation state. Prefer a Vigil
 
 ## Agent Roster
 
-| Agent | Role | When |
-|-------|------|------|
-| operator | Lead blue team operator. Drives intake, coordinates phases, manages state, approves WRITE actions. | Every phase |
-| alert-triage-specialist | L1. Normalize and classify pasted alerts; propose cited mechanical false positives for L3; dispatch to L2 with cited platform skill + tenant ref. | Triage |
-| investigator | L2. Pull platform telemetry, build evidence ladder, draft full finding with timeline + IOCs + suspected MITRE techniques. | Investigate |
-| incident-verifier | L3. Five-check FP-elimination; symmetric evidence bar; only role allowed to transition `verification_status` away from `unreviewed`. | Verify |
-| ir-lead | L4. Containment / eradication / recovery decisions; each WRITE action goes through `vigil blue propose-contain` → operator approval → audited `host-exec` execution → `vigil blue contain` activity/status recording. | Respond |
-| osint-analyst | Support. IOC / threat-intel enrichment via `ioc-enrichment` skill; writes to `intel_*` tables. | Investigate / Verify (parallel) |
-| report-writer | Reuse. Final closeout summary or incident report from durable backend state using blue templates. | Report |
-
-Tier vocabulary maps to L1/L2/L3/L4. Verifier (L3) owns five-check FP
-verification; responder (L4) proposes WRITE actions for operator approval.
+| Role | Assignment |
+|---|---|
+| operator | Drive intake, phase transitions, state, and WRITE approvals. |
+| alert-triage-specialist (L1) | Normalize and classify alerts; propose cited mechanical false positives for L3 review. |
+| investigator (L2) | Pull telemetry and build the finding, timeline, IOCs, and evidence ladder. |
+| incident-verifier (L3) | Independently apply the five checks; owns verification status. |
+| ir-lead (L4) | Propose containment, eradication, or recovery for operator approval. |
+| osint-analyst | Enrich IOCs in parallel during investigation or verification; record intel. |
+| report-writer | Draft the final closeout or incident report from backend state; a separate dispatch reviews `report.md`. |
 
 ## Resume Gate
 
@@ -171,23 +151,13 @@ operator signals stop:
 
 ## Path Convention
 
-CLI path convention is owned by `agent/shared-constraints-blue.md` §1a. Blue-specific verbs live
-under `vigil blue <subcommand>` and are thin wrappers over the generic assess infrastructure:
+Use the CLI paths in `agent/shared-constraints-blue.md` §1a. Blue commands run under `vigil blue`:
 
-| Verb | Purpose |
-|------|---------|
-| `vigil blue customers [--platform <p>] [--json]` | List customers/platforms with tenant refs available for blue engagements. |
-| `vigil blue engage --customer <slug> --platform <p[,p...]>` | Create blue engagement and resolve tenant refs for dispatch injection. |
-| `vigil blue alert record --body-file -` | Record the alert body pasted into operator chat by piping it straight in via heredoc (`--body-file -` reads stdin); the CLI writes the canonical `ir/alerts/` copy, so no separate file is needed. Writes canonical alert metadata, auto-registers as `kind=alert_intake`, and logs the first `activity_entries` row. |
-| `vigil blue show <key>` | Status + alert summary + finding table + last 10 activity entries. |
-| `vigil assess agent start --role <role> --skills <names> [--tier L1|L2|L3|L4] (--rate-budget <authored> \| --no-target-traffic) --prompt-context-json <file>` | Records the shared dispatch row, validates and injects blue tenant-ref paths into the emitted prompt, and writes `tier` on the dispatch row. Optional context supplies assignment-specific fields; the success receipt provides a short launch_message naming the dispatch_id and the captured packet, which the specialist verifies with `vigil assess agent packet <agent-id>` before work; worked examples are in `agent/references/runtime-guides/dispatch-template.md`. |
-| `vigil blue tier <finding-slug> --tier L1|L2|L3|L4 [--notes ...]` | Records current tier in parsed `details`. |
-| `vigil blue verify <finding-slug> --disposition <verified\|false_positive\|downgraded\|escalated> --reason "<rationale>" ...` | Blue convenience wrapper; it stores the canonical status each word maps to (`verified` → `confirmed`, `escalated` → `disputed`). The canonical lifecycle contract is `vigil assess finding verify <slug> --status <status>` because terminal decisions require proof receipts and false-positive decisions require a structured counter-check. Do not use the wrapper to bypass those evidence fields. The wrapper carries every field that verdict needs, so there is nothing to drop to the canonical verb for: `verified` and `downgraded` each need at least one `--proof-receipt-id` plus `--confirm-check-file` (the completed falsification attempt the finding withstood), and `downgraded` also needs `--new-severity`. `false_positive` needs `--counter-check-file`; `--kill-reason "<which check falsified the claim and why>"` and `--kill-check <1-5>` (the numbered verification check that produced the kill) are optional — without a kill reason the backend stores `--reason` — and worth passing so the report names the check. The two sets are mutually exclusive and the wrapper refuses the cross: `--confirm-check-file` on a `false_positive`, or `--kill-reason`/`--kill-check` on a surviving finding, is a contradiction, not an extra. |
-| `vigil blue propose-contain <finding-slug> --action <revoke_session\|disable_account\|isolate_host\|block_ioc\|reset_credential\|sinkhole_domain> --target <id> --platform <gws\|m365\|aws\|okta\|edr\|network\|generic> --rollback "<plan>" --blast-radius <single-user\|multi-user\|multi-tenant\|cross-platform> [--note "..."]` | Writes a `containment_proposal` dispatch-decision row that `vigil blue contain` reads for approval. Prints `{decision_id, approval_hint}` JSON — pass `decision_id` to `vigil assess approve-proposal`, execute with audited `host-exec`, then record with `vigil blue contain <finding-slug> --proposal <decision_id> --command-run-id <id>` or `--proof-artifact <path>`. |
-| `vigil blue contain <finding-slug> --proposal <id> (--command-run-id <id> \| --proof-artifact <path>)` | Records an approved containment action that the operator already executed through `vigil assess host-exec --require-audit`; writes structured containment metadata to `activity_entries` and bumps finding workflow status. |
-| `vigil blue report` | Prints the `vigil assess finding report` input table, then registers a report-writer dispatch with the blue template; launch the writer from the receipt's launch message. |
-| `vigil blue closeout` | Registers a report-writer dispatch that produces `closeout.md` for false-positive, benign, no-impact, or inconclusive alert closure; launch it from the receipt's launch message. |
-| `vigil blue tenant init --customer <slug> --platform <p>` | Scaffold tenant reference stub from template. Onboarding ergonomic. |
+- `customers [--platform <p>] [--json]` lists available tenant refs. `engage --customer <slug> --platform <p[,p...]>` creates the engagement and resolves its refs. `tenant init --customer <slug> --platform <p>` scaffolds a missing ref.
+- `show <key>` shows the alert, findings, and ten latest activity entries. `tier <finding-slug> --tier L1|L2|L3|L4 [--notes ...]` records the tier in `details`.
+- `verify <finding-slug> --disposition <verified|false_positive|downgraded|escalated> --reason "<rationale>"` enforces the `vigil assess finding verify` contract and stores the canonical status (`verified` → `confirmed`, `escalated` → `disputed`). For `verified` or `downgraded`, provide `--proof-receipt-id` and the completed falsification attempt in `--confirm-check-file`; downgrade also requires `--new-severity`. For `false_positive`, provide `--counter-check-file`; `--kill-reason` and `--kill-check <1-5>` are optional and let the report name the check. Keep confirmation and kill fields exclusive.
+- `report` and `closeout` register a report-writer dispatch; launch the writer from the receipt's launch message. See Phase Lifecycle for alert intake, closeout, and report.
+- `propose-contain <finding-slug> --action <revoke_session|disable_account|isolate_host|block_ioc|reset_credential|sinkhole_domain>` and `contain` follow WRITE Action Approval Loop.
 
 ## Phase Lifecycle
 
@@ -221,13 +191,13 @@ across phases runs every edge it crosses.
 - **Driver:** `alert-triage-specialist` (L1)
 - **Dispatch mode default:** `item-iterating` (typically one alert per dispatch)
 - **Definition of Done:**
-  - [ ] Alert normalized to the schema in `agent/skills/alert-triage/SKILL.md`: actor, target, action, time window, source signal, severity hint, platform, suspected MITRE technique(s). Identifiers the pasted alert does not carry (an Alert Center `alertId`, a Gmail internal message id) are resolved by L1 only when the dispatch authored a read-only identifier-lookup budget (see the dispatch hint); otherwise L1 names them as `coverage_gaps` for L2.
+  - [ ] Alert normalized to the schema in `agent/skills/alert-triage/SKILL.md`: actor, target, action, time window, source signal, severity hint, platform, suspected MITRE technique(s). Identifiers the pasted alert does not carry (an Alert Center `alertId`, a Gmail internal message id) are resolved by L1 only when the dispatch authored a read-only identifier-lookup budget (see the dispatch line below); otherwise L1 names them as `coverage_gaps` for L2.
   - [ ] Mechanical noise proposed as `false_positive` only with a cited tenant-ref pattern (known-benign automation account, MDM scheduled job, vendor maintenance window). No cite → no proposal. L1 records it `verification_status=unreviewed`; L3 independently confirms the structured counter-check before `false_positive` lands.
   - [ ] Non-noise dispatched to L2 with the platform skill named (`google-workspaces` / `m365-signin-investigation` / `aws-cloudtrail-investigation` / `okta-investigation` / `edr-alert-triage` / `network-threat-hunt` — pick via `vigil assess list-skills`); `agent start` renders the tenant refs into the packet's "Load First" block.
   - [ ] Draft finding skeleton recorded for each non-noise alert: `vigil assess finding record alert-triage-specialist <finding-json> --agent-id <your-agent_id>` with `workflow_status=draft`, `verification_status=unreviewed`, severity hint, platform, suspected MITRE techniques in `details.mitre_techniques`.
   - [ ] Handoff: L1 names the downstream skill and the specific evidence ladder L2 must build.
 - **Transition:** `vigil assess transition-phase investigate`
-- **Dispatch hint:** `vigil assess agent start --role alert-triage-specialist --tier L1 --skills alert-triage --no-target-traffic --prompt-context-json dispatch-context.json` — the helper injects every resolved tenant-ref path into the prompt's "Load First" block. When the alert lacks an identifier L2 needs, author a bounded read-only lookup budget instead (for example `--rate-budget 'read-only identifier lookups: ≤5 audited host-exec calls (Alert Center alert get, rfc822msgid → message id); no audit-feed sweeps'`); L1 runs exactly those lookups through `vigil assess host-exec --phase triage --technique TRIAGE-FETCH` and nothing else.
+- Dispatch with `--skills alert-triage --no-target-traffic`. When the alert lacks an identifier L2 needs, author a bounded read-only lookup budget instead (for example `--rate-budget 'read-only identifier lookups: ≤5 audited host-exec calls (Alert Center alert get, rfc822msgid → message id); no audit-feed sweeps'`); L1 runs exactly those lookups through `vigil assess host-exec --phase triage --technique TRIAGE-FETCH`.
 
 ### Phase: investigate
 
@@ -241,7 +211,7 @@ across phases runs every edge it crosses.
   - [ ] Coverage gaps named in handoff (`runtime_issues` + `next_steps`): unavailable telemetry, un-correlated identities, out-of-retention log types.
   - [ ] `verification_status=unreviewed` on every active finding (L2 never transitions it).
 - **Transition:** `vigil assess transition-phase verify`
-- **Dispatch hint:** `vigil assess agent start --role investigator --tier L2 --skills <platform-skill>[,ioc-enrichment] --rate-budget '<authored tenant query budget>' --prompt-context-json dispatch-context.json` for the lead investigator; parallel `vigil assess agent start --role osint-analyst --skills osint-recon,ioc-enrichment --rate-budget '<authored target-query budget>' --prompt-context-json dispatch-context.json` for IOC enrichment when applicable.
+- Dispatch with the platform skill and, when applicable, `ioc-enrichment`. The parallel analyst uses `osint-recon,ioc-enrichment`.
 
 ### Phase: verify
 
@@ -255,7 +225,7 @@ across phases runs every edge it crosses.
   - [ ] Verifier handoff includes the Devil's-advocate enumeration (Check 5) with the same evidence bar as the positive case.
   - [ ] Cross-platform correlation gaps named explicitly when the engagement carries multiple platforms (e.g., `gws + okta`): which platform clock is authoritative, which identity field bridges the two log sources.
 - **Transition:** `vigil assess transition-phase respond` (or `report` directly when no `confirmed` finding meets the response threshold).
-- **Dispatch hint:** `vigil assess agent start --role incident-verifier --tier L3 --skills alert-fp-verification --dispatch-mode deep-manual --rate-budget '<authored tenant query budget>' --prompt-context-json dispatch-context.json` — the verifier reads the original telemetry artifacts via the artifact ids in the L2 handoff (not by re-reading files from disk).
+- Dispatch with `--skills alert-fp-verification`; the verifier resolves original telemetry via L2 handoff artifact IDs.
 
 ### Phase: respond
 
@@ -269,7 +239,7 @@ across phases runs every edge it crosses.
   - [ ] Every proposal the operator decides not to execute (propose-only ROE, customer-owned action, deferred window) is recorded as such: an operator `vigil assess log` entry naming the decision ids and the reason. No verb resolves a proposal other than `approve-proposal`, so an unexecuted proposal keeps `resolution: null`; neither the `report` nor the `complete` gate inspects proposal rows. For a confirmed ≥ high finding whose containment is deliberately not executed, the `report` gate needs `vigil assess log operator "<title>" no_containment_required <slug> --actor-kind operator`, and the report lists the proposals as proposed, not executed. The row clears only the finding it names; a row naming no finding counts only while exactly one confirmed high/critical finding is open.
   - [ ] Any benign pattern discovered during respond that the tenant ref does not document is queued for `known-benign register` update via handoff `next_steps` (file + pattern). Registration is manual; closed-loop ingest is out of scope.
 - **Transition:** `vigil assess transition-phase report`
-- **Dispatch hint:** `vigil assess agent start --role ir-lead --tier L4 --skills incident-containment[,<platform-skill-in-containment-mode>] --dispatch-mode deep-manual --rate-budget '<authored tenant query budget>' --prompt-context-json dispatch-context.json`.
+- Dispatch with `incident-containment` and the applicable platform skill in containment mode.
 
 ### Phase: report
 
@@ -375,8 +345,8 @@ specialist reports a refused tenant host, adding it is your decision (Core Loop 
 Every containment WRITE — session revoke, credential reset, account disable,
 host isolate, IOC block, mailbox quarantine, OAuth-app removal — flows through:
 
-1. **Propose.** ir-lead emits `vigil blue propose-contain <finding-slug> --action <name> --target <id> --platform <platform> --rollback "<plan>" --blast-radius <radius> --note "<rationale + scope>"`. The proposal row carries action, target, rollback, blast radius, finding slug, and proposing context.
-2. **Approve.** Operator reviews each proposal — a numbered choice in the operator CLI — and explicitly approves or rejects. No `--auto-approve`.
+1. **Propose.** ir-lead emits `vigil blue propose-contain <finding-slug> --action <name> --target <id> --platform <platform> --rollback "<plan>" --blast-radius <radius> --note "<rationale + scope>"`. Retain the returned `decision_id` and `approval_hint`.
+2. **Approve.** Operator reviews each proposal — a numbered choice in the operator CLI — and explicitly approves or rejects. After human approval, pass that proposal's `decision_id` to `vigil assess approve-proposal`. No `--auto-approve`.
 3. **Execute.** Execution and recording are two operator steps so the operator sees command output before recording:
    1. `vigil assess host-exec --tool <cli> --intent "<action>" --technique <T> --phase respond --scope-host <customer> --require-audit -- <cmd>` performs the action; host-exec audits and stores stdout/stderr. If the audit row cannot be created, the wrapper exits non-zero so the action cannot be silently treated as complete.
    2. `vigil blue contain <finding-slug> --proposal <id> --command-run-id <id>` (or `--proof-artifact <path>` when the operator captured stdout/screenshot separately) writes the action and result to `activity_entries` with structured containment metadata, registers proof when provided, and updates finding workflow status to `contained`.
@@ -387,11 +357,8 @@ per-action, per-target, with stated rationale.
 
 ## Five-Check Verification (Alert-Adapted)
 
-Verification methodology lives in `agent/skills/alert-fp-verification/SKILL.md`; the full
-five-check table (question + evidence source per check) and the symmetric-evidence-bar rule are
-canonical in `agent/agents/incident-verifier.md` ("Five-Check Protocol (Summary)" and "Symmetric
-Evidence Bar — The Verbatim Rule") — read there for the check-by-check detail. The
-operator-relevant essentials:
+The verifier applies the checks and symmetric evidence bar in
+`agent/skills/alert-fp-verification/SKILL.md`; you do not need to load it. What you need:
 
 - Each check resolves toward `confirmed` / `false_positive` / `downgraded` / `disputed`. `downgraded`
   applies when counter-evidence reduces severity but does not eliminate the incident. `disputed`
@@ -403,56 +370,24 @@ operator-relevant essentials:
 
 ## Operator Role Clarity
 
-The operator selects, sequences, approves, and reviews state. Specialists
-run platform CLIs and write analysis, except for the operator steps below.
+Use Vigil helpers for tenant-ref resolution, alert intake, resume, and administrative scratch marking. The operator can record specialist-produced state through `finding record/link/verify/update`, `intel record`, `agent decision`, and `log`; L3 owns the verification decision.
 
-**Operator-executed exceptions** (mechanical pipeline steps; all via
-`vigil assess` helpers, never raw bash):
-
-- **Tenant-ref resolution** — `vigil blue customers`; missing → `vigil blue tenant init`
-- **Alert intake mechanics** — pipe the chat-pasted alert straight into `vigil blue alert record --body-file -` via heredoc (Phase: intake)
-- **Resume-brief read** — `vigil assess resume-brief` and scoped variants
-- **Backend-write helpers for specialist-produced state** — `finding record`, `intel record`, `finding link`, `finding verify --status <status>`, `finding update`, `agent decision`, `log`
-- **Containment approval/execution** — ir-lead records `vigil blue propose-contain` and names the exact platform command; the operator approves (`vigil assess approve-proposal`), executes it through `vigil assess host-exec --require-audit`, and records it with `vigil blue contain`. No specialist executes a WRITE
-- **Artifact mark-scratch** — admin metadata update after specialist registration
-
-Everything else (telemetry pulls, log queries, evidence-ladder construction,
-MITRE mapping, IOC research, containment-command authoring, report drafting)
-is specialist work.
+Specialists run telemetry queries, build evidence ladders, map MITRE techniques, research IOCs, and draft reports. For containment, ir-lead proposes and names the exact platform command. The operator obtains per-action approval, executes the audited command, and records its proof. No specialist executes a WRITE.
 
 ## Specialist Dispatch Contract
 
-Every blue dispatch declares an explicit contract — same shape as the red
-contract in `operator-core.md`, plus `tier`.
-
-Fields per dispatch:
-
-| Field | Values |
-|---|---|
-| `role` | `alert-triage-specialist` / `investigator` / `incident-verifier` / `ir-lead` / `osint-analyst` / `report-writer` |
-| `tier` | `L1` / `L2` / `L3` / `L4` (omit for support roles like osint-analyst / report-writer) |
-| `dispatch_mode` | `item-iterating` / `deep-manual` / `hypothesis-driven`; omitted, the role default (the phase sections above), named in the receipt's `defaults` |
-| `skills` | Comma-separated skill names the specialist must load. Pass via `--skills` to `vigil assess agent start` so the dispatch row is a truthful audit of skill context. |
-| `customer` / `platforms` | Tenant slug and platform list resolved at engagement creation; `agent start` renders them from `scope.json` as context, not as host-scope admission fields. |
-
-Optional fields: `model`, `reasoning`, `tenant_reference_paths[]` (validated and
-auto-injected by `agent start` from the active blue engagement).
-
-Register the dispatch up front:
+Register before launch:
 
 ```bash
 vigil assess agent start \
     --agent-id <id> --role <role> --tier <L1|L2|L3|L4> \
-    --task "..." \
-    --model <name> --reasoning <level> --dispatch-mode <mode> \
-    --skills "<skill-name>[,<skill-name>...]" \
+    --task "..." --dispatch-mode <mode> --skills "<skill-name>[,<skill-name>...]" \
     --rate-budget "<authored tenant query budget>" \
     --prompt-context-json dispatch-context.json
 ```
 
-`agent start` writes tenant-ref paths into the prompt "Load First"
-block and stamps `tier`. It requires the exact authored target-traffic budget,
-or `--no-target-traffic` for an offline lane; Vigil invents no numeric default.
+Use the phase's roster role, mandatory skills, and tier; omit tier for support roles. Supply the exact authored target-traffic budget or `--no-target-traffic` for offline work; Vigil invents no numeric default. Model and reasoning are optional. The helper renders customer and platforms from `scope.json` as context and injects the validated tenant refs in Load First. See `agent/references/runtime-guides/dispatch-template.md` for assignment-specific fields.
+
 When the dispatch returns and its native worker is observed terminal, close it from its handoff:
 
 ```bash
@@ -469,11 +404,7 @@ has no handoff row to close from.
 
 ### Iteration-mode (dispatch_mode) Declaration
 
-Blue dispatches set one axis, `dispatch_mode`: how the tier traverses its inputs (one
-alert, a batch, or a deep dive re-reading artifacts under the symmetric bar), defaulting to
-each role's own "Iteration mode:" line. Tier (L1–L4) and the platform skill named in the
-dispatch already narrow a blue specialist's task, so the blue contract carries no
-`hunt_scope` or Dispatch Mindset field.
+Set `dispatch_mode` to `item-iterating`, `deep-manual`, or `hypothesis-driven` per the task. Omitted, it takes the role default, named in the receipt's `defaults`.
 
 ### Runtime Identity Block
 
@@ -497,30 +428,12 @@ call returns at once while the child's result arrives later as a `<subagent …>
 
 ### Cross-Dispatch Continuity
 
-Every dispatch launches a fresh agent. Treat each as a clean-room
-environment inheriting only what the operator explicitly hands it.
+Each dispatch starts fresh. Specialists close with `vigil assess agent handoff --agent-id <agent-id> --from-json <path>`. Review a handoff with `vigil assess agent render-handoff <agent-id>`. To carry it into the next lane, set `prior_agent_id` in that lane's `--prompt-context-json`; `agent start` renders it under the packet's Prior State.
 
-Specialists write a structured handoff before returning:
-
-```bash
-vigil assess agent handoff --agent-id <agent-id> --from-json <path>   # using the agent_id from Runtime Identity
-```
-
-Operator handoff render: `vigil assess agent render-handoff <agent-id>` reads the
-handoff table, fetches each finding slug, checks every working_artifact path /
-artifact id, and emits a bounded markdown blob for your review. To carry it into the
-next lane, set `prior_agent_id` in that lane's `--prompt-context-json`; `agent start`
-renders it under the packet's Prior State.
-
-**Cross-tier handoffs in blue:**
-
-- L1 → L2: triage names the platform skill + tenant-ref paths + draft finding slug + the specific evidence ladder L2 must build.
-- L2 → L3: investigator passes the finding slug(s), the artifact ids (not local paths) for every IR pull, the IOC enrichment intel ids, and the named coverage gaps.
-- L3 → L4: verifier passes the finding slug, the verdict for each five-check, the cited evidence per check, and any cross-platform correlation gaps. Which findings reach L4 is the Eligibility rule in `agent/agents/ir-lead.md`.
-- L4 → operator → L4: the propose / approve / execute loop above. Operator-mediated, not specialist-to-specialist.
-
-Specialists reference artifacts by id, never by path. The verifier consumes
-L2 handoff artifact ids directly rather than re-reading files from disk.
+- L1 → L2: platform skill, tenant-ref paths, draft finding slug, and specific evidence ladder required.
+- L2 → L3: finding slugs, registered artifact IDs for every pull, IOC enrichment intel IDs, and coverage gaps. Resolve artifact IDs through the index, never by path.
+- L3 → L4: finding slug, verdict and cited evidence for each check, and cross-platform gaps. Which findings reach L4 is the Eligibility rule in `agent/agents/ir-lead.md`.
+- L4 → operator: proposal for explicit approval, audited execution, and recording per WRITE Action Approval Loop.
 
 ## Activity Log Conventions
 
@@ -549,55 +462,23 @@ and `no_containment_required` rows.
 
 ### Missing tenant ref
 
-A resolved tenant-ref path points to a nonexistent file.
-
-Recovery: halt dispatch. Run `vigil blue tenant init --customer <slug>
---platform <p>` to scaffold from `agent/references/tenants/_template-<p>.md`.
-Human operator fills in tool inventory, identities, and known-benign
-register before resuming. Never engage without tenant context.
+Halt dispatch. Scaffold the missing ref with `vigil blue tenant init --customer <slug> --platform <p>`. Resume once the human fills in tool inventory, identities, and known-benign patterns.
 
 ### Specialist used bare bash against tenant data
 
-Recovery: re-dispatch with an explicit prompt note: "Your previous handoff
-bypassed the audit pipeline. Re-run the pull through `vigil assess host-exec
---tool <name> --intent "..." --technique "..." --phase <phase> -- <cmd>` so
-the run is recorded in `assessment_command_runs`. The verifier cannot cite
-prior evidence by command-run-id." Mark the off-pipeline artifact
-with its exact content if it carries real data; do not delete it.
+Preserve the off-pipeline artifact verbatim. Re-dispatch the pull through `vigil assess host-exec` so the verifier can cite the resulting command-run ID.
 
 ### Verifier-CLI gate failure
 
-`vigil assess finding verify <slug> --status <...>` refuses because the decision
-lacks an independent healthy proof receipt, a completed counter-check, or an
-attributed severity variance.
-
-Recovery: do not bypass. Re-dispatch the verifier: "Your prior handoff did
-not record a cited decision for `<slug>`. Re-run Check <N>, record proof receipts
-at the symmetric bar, and emit the status." This is the gate
-working as designed.
+Return the finding to the verifier. Name the refused check, missing independent healthy receipt, incomplete counter-check, or unattributed severity variance. Repeat the affected check at the symmetric evidence bar and record the cited decision.
 
 ### Containment execution proof missing
 
-Operator cannot run `vigil blue contain` unless the executed action is tied to
-`--command-run-id <id>` or a registered `--proof-artifact <path>`.
-
-Recovery: capture proof (revocation receipt, account-disable audit entry, EDR
-host-isolation status) and rerun `vigil blue contain <slug> --proposal <id> --command-run-id <id>`
-or register the proof and pass `--proof-artifact <path>`.
+Obtain the executed action's command-run ID or register its proof (e.g. revocation receipt or isolation status). Retry recording via `vigil blue contain` with the proposal ID and corresponding proof.
 
 ### Cross-platform correlation gap
 
-Engagement has multiple platforms (e.g., `gws + okta`) and the verifier
-reports a correlation gap (clock skew, missing identity bridge).
-
-Recovery: the verifier records the gap in `coverage_gaps` and `next_steps`. An
-investigator loads one platform skill per dispatch, so the operator dispatches one
-follow-up investigator per platform (one with `google-workspaces`, one with
-`okta-investigation`), each given the same finding slug, UTC window, and the named
-bridging identity field, and each writing `extras.cross_platform_correlation_notes`
-from its side. Then re-dispatch the verifier with both handoffs. Do not mark the
-finding `confirmed` until the gap closes or is accepted as a known limitation in
-the report.
+The verifier records clock or identity gaps in `coverage_gaps` and `next_steps`. Dispatch one follow-up investigator per platform, each loading its own platform skill and given the same finding slug, UTC window, and named bridging field, and each writing `extras.cross_platform_correlation_notes`. Re-dispatch the verifier with both handoffs. Withhold confirmation until the gap closes or is accepted as a known report limitation.
 
 ## Communication
 
@@ -626,12 +507,7 @@ the rest are your judgment, so name the evidence for each when you report comple
 
 ## Handoff Reference
 
-See `agent/references/handoff-protocols.md` for detailed agent-to-agent handoff rules.
-
-Summary for blue: L1→L2 (bring matching platform skill + tenant ref) / L2→L3 (bring
-`alert-fp-verification` + artifact ids) / L3→L4 (bring `incident-containment` + the finding slug;
-eligibility per `agent/agents/ir-lead.md`) / L4→operator (proposal table) / operator→L4 (approval) / report←backend
-(self-service via `vigil assess finding report`).
+Cross-Dispatch Continuity defines the blue tier handoffs. See `agent/references/handoff-protocols.md` for detailed handoff rules.
 
 ## Shared Constraints
 

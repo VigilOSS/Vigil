@@ -5,6 +5,14 @@ versioning follows [Semantic Versioning][semver].
 
 Durable design decisions live in [`docs/adr/`](docs/adr/).
 
+## [2.19.2] - 2026-12-27
+
+### Changed
+
+- Submission QC, Blue, alert-triage, incident-verification and remediation prompts are shorter. Report writers
+  follow one authoring procedure in the report-generation skill, and submission QC loads only the sections it
+  checks against.
+
 ## [2.19.1] - 2026-12-26
 
 ### Fixed

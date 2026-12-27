@@ -16,10 +16,9 @@ deliverable is a per-finding submission rendered by `vigil assess export submiss
 Closeout" below). The `report.md` structure serves on-demand internal summaries, when an operator or
 client wants one narrative document. Blue incident reporting follows "Blue Mode" at the bottom.
 
-**Dispatched in per-finding submission mode? Read only two sections:** "Proof Standard by Finding
-Class" and "Submission-First Closeout". Everything from "Report Structure (Internal Report — On-Demand
-Only)" through "Publish After QA Pass" applies only when the operator dispatched internal-report or
-blue mode.
+Submission authors read “Proof Standard by Finding Class” and “Submission-First Closeout”.
+Submission QC reads “Proof Standard by Finding Class” and follows its role's QC procedure.
+Internal-report and blue dispatches use their respective procedures below.
 
 ## Query Backend First (internal report / blue only)
 
@@ -73,10 +72,8 @@ submission QC by a second report-writer, a cold reproduction rehearsal and any p
 a verifier, and blind triage for Medium and above. `agent/phases/phase-8-report.md` owns their order.
 
 Canonical finding state owns claims, proof, and corrections. `agent/references/submission-format.md`
-owns the layout, field mapping, and recipient-specific capture; `agent/agents/report-writer.md`
-"Mandatory Closing Sequence" owns the writer's procedure, including the fabrication boundary; `vigil
-assess contract export submission` owns the executable options and gates. This section holds the
-write-back shape that procedure points to.
+owns layout, field mapping, and recipient-specific capture. The following procedure covers
+authoring through handoff. `vigil assess contract export submission` owns export options and gates.
 
 Use `finding update --payload-file <path.json>` for prose, code, quotes, and newlines, because a file
 has no shell quoting to corrupt. A patch uses `details` (never `details_json`), merges those keys, and
@@ -108,6 +105,50 @@ finding-linked artifact named by `evidence_ref`. Linked runs come from explicit 
 search narrowly for a missing reproducing run and link it before writing. A changed claim is settled by
 an independent claim-equivalence review or fresh verification, recorded on the finding where every
 render reads it.
+
+### Author the packet and hand it off
+
+1. **Check proof before editing.** Apply “Proof Standard by Finding Class”. Fabrication
+   boundary: each command, argv, and response value in `steps_to_reproduce` must trace to a recorded `repro_runs` ID. For
+   `reproduction_basis=source`, each file, line, and excerpt must trace to an observation in the
+   proof receipts. Return `QA BLOCKED` for missing proof or steps, or unbound or reused
+   `<PLACEHOLDER>` values. Within that evidence you may reword, renumber, merge, label, add
+   `**Expect:**` lines, or drop steps. Preserve all runs. Independent rehearsal checks the final steps.
+2. **Render the draft.** Run `vigil assess export submission <slug> --platform <p> --draft`.
+   Each render registers its dispatch as a writer. Check the resolved ID in stderr and pass
+   `--agent-id` when necessary. When the operator selected a recipient-specific body, check it
+   against the current finding and pass `--body <path>` on every render. Captured `--guidance`
+   carries forward. For GHSA use `details.ghsa` per `templates/ghsa.md`. Collect the draft markers,
+   hygiene warnings, and blockers.
+3. **Correct the finding.** Resolve markers from backend evidence. Use OPERATOR DETAILS and a
+   targeted `vigil assess command-run list --q "<url/param>"`. Link missing reproducing runs
+   with `vigil assess finding link`. Attribute every write to your dispatch using the payload
+   above. Check each write's `verification_effect`:
+   - `keep`: continue.
+   - `claim_review`: finish wording edits. Independent review compares the final claim after QC.
+   - `invalidate`: stop and notify the operator. The verdict needs fresh proof.
+
+   These edits reset the verdict, so leave them to the operator: severity, CWE, `defect_family`,
+   `root_cause_key`, `canonical_location`, `auth_context`; adding, removing or re-versioning a CVSS
+   vector, or changing its band or an exploitability metric; clearing `evidence_ref`; removing a
+   proof field (`evidence`, `impact`, `steps_to_reproduce`, `repro_runs`, `poc_*`, `crash_input`,
+   `asan_report`), including when moving prose out of Evidence. A change to what the finding claims
+   also goes to the operator.
+4. **Check the rendered body.** Re-render with the same platform and `--draft`. After an authored
+   render, repeat `--body <path>` with the updated text or select `--from-finding` to render the
+   finding. Hand edits to workspace files block re-rendering. Draft renders the external body even
+   while readiness blocks `--prepare`. Apply the full pre-submission checklist, resolve every hygiene warning,
+   and run the deployment-shape audit for claimed CVSS ≥ 8.0. Fix the finding and re-render.
+5. **Build the packet.** Run `vigil assess export triage-packet <slug>` with one
+   `--attachment-id` per intended attachment. QC, claim review, and blind triage judge this packet.
+6. **Hand off.** Return `QA PASS` with writer dispatch ID, packet ID, and pending reviews:
+   independent submission QC and cold rehearsal for every packet, claim equivalence when GET shows
+   `verification_audit.claim_review_pending`, and blind triage for Medium and above. Record no
+   decision. On redispatch after blocked QC or non-`Accept` triage, correct cited wording and
+   repeat steps 3–6. Return `QA BLOCKED` for objections to evidence or severity.
+7. Run `vigil assess agent handoff --agent-id <agent-id> --from-json <path>`. Set
+   `working_artifacts` to include `submissions/<slug>/submission.md` and put `qa_status`,
+   `packet_id`, and `pending_reviews` inside `extras`.
 
 ## Report Structure (Internal Report — On-Demand Only)
 
@@ -343,8 +384,8 @@ carries stale text is a `QA BLOCKED` reason.
 
 ## Post-Generation Self-Review
 
-Runs against either deliverable: `report.md`, or a drafted `submissions/<slug>/submission.md` (the
-writer's checklist step in `agent/agents/report-writer.md`). The check items are the one
+Runs against either deliverable: `report.md`, or a drafted `submissions/<slug>/submission.md` (step
+4 of "Author the packet and hand it off" above). The check items are the one
 pre-submission / report QA checklist in `agent/references/submission-format.md`, its rows tagged
 `[both]` / `[submission]` / `[report]`: apply the `[both]` and `[report]` rows to `report.md` and every
 applicable row to a submission. The writer's self-check and both independent QC modes run that one

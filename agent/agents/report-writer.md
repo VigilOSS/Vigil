@@ -27,10 +27,14 @@ write whose `verification_effect` is `invalidate`; both need someone other than 
 
 **LOAD-ON-FIRST-USE (lazy):**
 
-- Submission authoring or submission QC: `agent/references/submission-format.md` before authoring
-  or reviewing; for authoring, also the platform template it names and one example at this
-  finding's complexity tier. From `agent/skills/report-generation/SKILL.md` read only "Proof
-  Standard by Finding Class" and "Submission-First Closeout".
+- Submission authoring: read `agent/references/submission-format.md`, the selected platform
+  template, and one example at the finding's complexity tier. In
+  `agent/skills/report-generation/SKILL.md`, read “Proof Standard by Finding Class” and
+  “Submission-First Closeout” (write-back shape and authoring procedure).
+- Submission QC: read “Proof Standard by Finding Class” in `agent/skills/report-generation/SKILL.md`.
+  In `agent/references/submission-format.md`, read “Recipient-specific outgoing body”, “Rules”,
+  and the entire “Pre-submission checklist”. Consult the relevant format section for each row
+  that needs interpretation. Review the writer's packet and workspace without rendering or editing.
 - A finding with claimed CVSS ≥ 8.0, when you run its checklist:
   `agent/skills/disclosure-deployment-shape-check/SKILL.md`.
 - Reply mode: `agent/references/reply-format.md`.
@@ -99,71 +103,8 @@ your content to those fields; a fix made only in the rendered file is lost on th
 
 ### Closing verbs (submission authoring — default)
 
-1. **Check that a real reproduction exists, then edit within it.**
-   - The finding needs `details.steps_to_reproduce` backed by `details.repro_runs`, or a
-     `reproduction_basis` of `source` whose steps cite the source its proof receipts observed.
-     If steps are missing, unbacked, or carry unbound or reused `<PLACEHOLDER>` values, return
-     `QA BLOCKED` naming the gap. Only the specialist that held the session can supply them; a
-     reproduction you assemble from handoffs or prose reads like a transcript to every reviewer
-     but is not one.
-   - The evidence must meet its class bar in "Proof Standard by Finding Class"; a finding below
-     that bar is `QA BLOCKED` back to the operator.
-   - Fabrication boundary: every command, argv, and response value in the steps must trace to a
-     `repro_runs` id (for `source`, every file, line, and excerpt to the cited source). Within that
-     boundary you may renumber, reword, merge, label, add `**Expect:**` lines, and drop steps.
-   - Leave `details.repro_runs` intact; removing a run invalidates the verdict. The independent
-     rehearsal runs after QC on your final steps, so a step you drop is checked there.
-2. **Scaffold.** `vigil assess export submission <slug> --platform <p> --draft`. Every render
-   records your dispatch as the workspace's writer, because submission QC refuses a reviewer that
-   registered any version of it; stderr names the dispatch it resolved, and `--agent-id <agent-id>`
-   names it explicitly when that is not you. When the operator selected a
-   recipient-specific body, check it against the current finding and pass `--body <path>` on every
-   render. Captured `--guidance` carries forward. GHSA form fields live in `details.ghsa` (see `templates/ghsa.md`). The
-   draft's `[NEEDS: ...]` markers, `hygiene_warnings`, and readiness blockers are your work list.
-3. **Author and write back.** Resolve every marker from backend content. Build Evidence from
-   OPERATOR DETAILS plus a targeted `vigil assess command-run list --q "<url/param>"`; link any
-   reproducing run the linked set missed with `vigil assess finding link`. Write all sections with
-   `vigil assess finding update <slug> --payload-file <path.json>` in the shape "Submission-First
-   Closeout" shows. Every finding write names your dispatch (`dispatch_agent_id` in the file, or
-   `--agent-id`), because QC independence is checked against the dispatches recorded as editing
-   the finding.
-
-   After every write, read `verification_effect` in the response:
-   - `keep` (title, remediation, references, `details.ghsa`) needs nothing.
-   - `claim_review` (summary, evidence, impact, steps, attack-scenario wording, an impact metric
-     revised within its band) is expected. Keep working; one independent claim review compares the
-     final claim after QC.
-   - `invalidate` resets the verdict and needs a fresh proof run, so these edits belong to the
-     operator: severity, CWE, `defect_family`, `root_cause_key`, `canonical_location`,
-     `auth_context`, adding or removing a CVSS vector or changing its version, a CVSS band
-     change, an exploitability metric, clearing `evidence_ref`, and removing any proof field
-     (`evidence`, `impact`, `steps_to_reproduce`, `repro_runs`, `poc_request`, `poc_response`,
-     `poc_code`, `crash_input`, `asan_report`). Never clear a proof field: when Rule 21 moves a fact
-     out of Evidence, leave `poc_*` as they are — they render only under OPERATOR DETAILS. If a
-     write returns `invalidate`, stop and report it to the operator.
-
-   Wording corrections go through `finding update`. A change to what the finding claims goes back
-   to the operator.
-4. **Render and run the checklist.** Re-render with `export submission <slug> --platform <same>
-   --draft`; after an authored render, repeat `--body <path>` with the updated text or select
-   `--from-finding` to render the finding. While claim review or rehearsal is pending,
-   `--prepare` refuses on readiness blockers such as `finding_claim_review_pending`; the draft
-   renders the same external body. Run the `submission-format.md` pre-submission checklist,
-   including every `hygiene_warnings` entry and, for claimed CVSS ≥ 8.0, the deployment-shape
-   audit. Fix at the finding (step 3) and re-render. This check is yours and is not recorded; the
-   independent QC records the verdict.
-5. **Build the packet.** `vigil assess export triage-packet <slug>`, with an `--attachment-id` for
-   each attachment intended for delivery and no others. QC, claim review, and blind triage all
-   judge this packet.
-6. **Hand back for independent review.** Record no decision. Return `QA PASS` with your writer
-   dispatch ID, the `packet_id`, and the pending reviews: submission QC (always), cold repro
-   rehearsal (always), claim equivalence (when GET shows `verification_audit.claim_review_pending`),
-   and blind triage for Medium and above.
-   - Re-dispatched with a QC `blocked` verdict or a non-`Accept` triage: fix the cited rows or weak
-     points at the finding, then repeat steps 3-6.
-   - An objection about evidence or severity rather than wording: return `QA BLOCKED`.
-7. `vigil assess agent handoff --agent-id <agent-id> --from-json <path>` — `working_artifacts`
-   `submissions/<slug>/submission.md`; `qa_status`, `packet_id`, `pending_reviews` inside `extras`.
+Follow “Submission-First Closeout” in `agent/skills/report-generation/SKILL.md` through
+packet creation and handoff. The writer records no review decision.
 
 ### Closing verbs (submission QC)
 

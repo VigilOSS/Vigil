@@ -8,7 +8,8 @@ category: Disclosure & Reporting Formats
 
 The format for a finding closed out as a standalone submission: a Bugcrowd or HackerOne report, a
 GitHub private advisory, or a direct vendor writeup. The house layout is the default; operator-selected
-recipient guidance may change presentation. The authoring, QC, and publish procedure is
+recipient guidance may change presentation. The authoring procedure is
+`agent/skills/report-generation/SKILL.md` "Submission-First Closeout"; QC and publish are
 `agent/agents/report-writer.md` "Mandatory Closing Sequence".
 
 ## Platform selector
@@ -49,7 +50,7 @@ checks readiness but cannot tell whether custom prose includes every material fa
 fields below. Under the second `---`, OPERATOR DETAILS consolidates finding metadata, hygiene
 warnings, structured proof, linked command runs, and **Reproduction runs** (the real argv of
 `details.repro_runs`, in step order), which Steps to Reproduce must trace to under the fabrication
-boundary in report-writer step 1.
+boundary in "Submission-First Closeout" step 1.
 
 Fix content in the finding and re-render; an edit to the rendered file is lost. A re-render rewrites
 only workspace files matching the last render in `submission-context.json`, never the finding; a

@@ -17,12 +17,12 @@ disclosure for a confirmed finding with end-to-end proof; a standalone writeup u
 These sections, in this order. The bracketed counts are ceilings, not targets.
 
 ```
-Subject: <one-line technical summary — no severity, no CVE, no hype>
+Subject: <technical summary under 80 characters — omit severity, CVE and hype>
 
 Hi <security-team>,
 
 <2-4 sentence summary. What the bug is, where it is, what an attacker gets.
-No preamble, no "I discovered...".>
+State non-default configuration, architecture or access prerequisites up front.>
 
 
 AFFECTED CODE
@@ -68,7 +68,7 @@ CVSS
 ====
 
   <Complete CVSS v3.1 or v4.0 base vector — score (SEVERITY)
-  - AV:X  -- reason, one line per factor that is not obvious>
+  - AV:X  -- one-line justification for each factor>
 
 AFFECTED VERSIONS
 =================
@@ -83,26 +83,16 @@ Credit: <name> - <email>
 
 ## Rules
 
-All writing rules from `agent/rules/reporting.md` apply. Leave out ruled-out attack variants, probe
-counts, and telemetry, and do not tell the recipient how to interpret the finding; a control test that
-establishes causality is proof and stays (Rule 20).
+Apply `agent/rules/reporting.md`. Keep causal controls. Omit ruled-out variants, probe counts,
+telemetry, and commentary telling the recipient how to interpret the finding.
 
-1. **Subject:** technical summary under 80 characters; no severity, CVE number, or "URGENT".
-2. **Honest scoping up front:** say so when the attack needs non-default config, a local filesystem,
-   or 32-bit only. An overstated vector damages credibility and delays triage.
-3. **Control test:** when the finding bypasses a security gate, show the gate working first, then the
-   bypass, so the omission is self-evident.
-4. **One finding per email** unless findings share a root cause. Related bugs (the same bug in two
-   files, a delivery chain plus the corruption it enables) share one email as numbered sub-issues: a
-   "TWO SUB-ISSUES" / "THREE SUB-ISSUES" section after the summary, each sub-issue headed with its
-   file:line and carrying its own affected code and root cause; IMPACT, REPRODUCTION, and SUGGESTED
-   FIX then cover them together.
-5. **CVSS justification per factor**, so the triage team cannot silently rescore without engaging
-   with the reasoning.
-6. **Plaintext:** 2-space indented code, no markdown fences or formatting; these go to mailing lists.
-7. **Length:** under 120 lines for one finding, 150 for multi-issue. The body is self-contained and
-   the PoC supplementary.
-8. **Credit line always:** `Credit: Full Name - email@domain`.
+Write one self-contained plaintext email per root cause. For related sub-issues, insert a numbered
+“TWO SUB-ISSUES” (or appropriate count) section after the summary. Give each its file:line,
+affected code, and root cause. Share Impact, Reproduction, and Suggested Fix across them.
+
+Keep single-finding emails under 120 lines and multi-issue emails under 150. Use two-space code
+indentation and plain text throughout. Attach the PoC as supplementary material and always end
+with the credit line shown above.
 
 ## Example
 
