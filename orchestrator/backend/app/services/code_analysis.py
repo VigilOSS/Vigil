@@ -706,19 +706,30 @@ def _record_source_generation(
             promoted_at=promoted_at,
         )
         return
-    placeholders = ",".join("?" for _ in staged_paths)
-    file_rows = connection.execute(
-        f"""
-        SELECT id, file_path, file_hash, language, loc, header_snippet,
-               git_churn_score, has_past_cve_fix
-        FROM code_files
-        WHERE engagement_id = ? AND repo_id = ?
-          AND retired_at IS NULL
-          AND file_path IN ({placeholders})
-        ORDER BY file_path
-        """,
-        (engagement_id, repo_id, *sorted(staged_paths)),
-    ).fetchall()
+    # Bind the staged paths in batches: SQLite caps parameters per statement,
+    # and a large repository admits more files than one IN (...) list can hold.
+    ordered_paths = sorted(staged_paths)
+    batch_size = max(
+        1, connection.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 2
+    )
+    file_rows = []
+    for start in range(0, len(ordered_paths), batch_size):
+        batch = ordered_paths[start : start + batch_size]
+        placeholders = ",".join("?" for _ in batch)
+        file_rows.extend(
+            connection.execute(
+                f"""
+                SELECT id, file_path, file_hash, language, loc, header_snippet,
+                       git_churn_score, has_past_cve_fix
+                FROM code_files
+                WHERE engagement_id = ? AND repo_id = ?
+                  AND retired_at IS NULL
+                  AND file_path IN ({placeholders})
+                ORDER BY file_path
+                """,
+                (engagement_id, repo_id, *batch),
+            ).fetchall()
+        )
     if len(file_rows) != len(staged_paths):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
